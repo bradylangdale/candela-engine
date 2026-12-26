@@ -15,6 +15,13 @@
      term showed), a uniform HDR env term (#42 smokeEnvSource,
      radiance 1.0), and a key directional light with a 1024 shadow
      map so the box/quad/monkey cast visible shadows on the ground.
+     Material deviation recorded on #46 (PM flag on PR #137,
+     non-blocking): the PM addendum (comment 8102056200) recorded
+     baseColor 0.72, 0.18, 0.85 / metalness 0.8 / roughness 0.35,
+     but the shipped monkey is baseColor 0.55, 0.10, 0.90 /
+     metalness 0.3 / roughness 0.5 (deepened violet, see
+     MONKEY_MATERIAL below); placement, loader, and counters are
+     as specified — only the PBR factors differ.
      Headless CI check lives in packages/engine/src/smoke-demo.test.ts;
      this page is the visual proof. Machine-readable result every
      frame: window.__lumen / __lumenFps / __lumenDrawCalls /
