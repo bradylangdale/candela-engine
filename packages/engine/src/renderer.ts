@@ -40,10 +40,10 @@ import {
   type PointLight,
 } from "./clusters";
 import type { Backend, BufferHandle, RenderDevice } from "./device";
+import type { PrefilteredEnv } from "./env";
 import type { Mat4, Vec3 } from "./math";
 import type { Node } from "./node";
 import { type PBRParams, resolveColorTarget } from "./pbr";
-import type { PrefilteredEnv } from "./env";
 import type { GeometryData } from "./primitives";
 import { glslPbrFor, type PBRShaderOptions, wgslPbrFor } from "./shaders";
 
@@ -292,9 +292,7 @@ export class ForwardPlusRenderer {
     });
     const shaderOptions: PBRShaderOptions = {
       ldr: !target.hdr,
-      ...(this.env
-        ? { ibl: true, iblMaxLevel: this.env.maxLevel }
-        : {}),
+      ...(this.env ? { ibl: true, iblMaxLevel: this.env.maxLevel } : {}),
     };
     const shaderSource =
       this.device.kind === "webgpu"
