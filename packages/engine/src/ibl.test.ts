@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { type Capabilities, createRenderDevice } from "./device";
 import {
   EnvCache,
+  type EquirectSource,
   environmentRadiance,
   prefilterEquirectangular,
-  type EquirectSource,
 } from "./env";
 import { Node } from "./node";
 import { createBoxGeometry } from "./primitives";
@@ -76,7 +76,11 @@ describe("M2-1 IBL (#142) — CPU reference is visibly environment-lit", () => {
       floatTarget: true,
       maxLevels: 2,
     });
-    const params = { albedo: [1, 1, 1] as [number, number, number], metalness: 1, roughness: 0.2 };
+    const params = {
+      albedo: [1, 1, 1] as [number, number, number],
+      metalness: 1,
+      roughness: 0.2,
+    };
     const up = environmentRadiance([0, 1, 0], [0, 1, 0], params, env);
     const down = environmentRadiance([0, -1, 0], [0, -1, 0], params, env);
     expect(up[0]).toBeGreaterThan(down[0] * 3);
@@ -94,14 +98,29 @@ describe("M2-1 IBL (#142) — CPU reference is visibly environment-lit", () => {
     // Reflect direction straight up hits the bright sky at the mirror
     // level; the roughest mip averages sky+ground and is dimmer per
     // unit along the same direction.
-    const sharp = environmentRadiance([0, 1, 0], [0, 1, 0], { albedo: [1, 1, 1], metalness: 1, roughness: 0.05 }, env);
-    const rough = environmentRadiance([0, 1, 0], [0, 1, 0], { albedo: [1, 1, 1], metalness: 1, roughness: 0.95 }, env);
+    const sharp = environmentRadiance(
+      [0, 1, 0],
+      [0, 1, 0],
+      { albedo: [1, 1, 1], metalness: 1, roughness: 0.05 },
+      env,
+    );
+    const rough = environmentRadiance(
+      [0, 1, 0],
+      [0, 1, 0],
+      { albedo: [1, 1, 1], metalness: 1, roughness: 0.95 },
+      env,
+    );
     expect(sharp[0]).not.toBeCloseTo(rough[0], 3);
   });
 
   it("EnvCache reuses one chain per scene key (no second prefilter)", () => {
     const cache = new EnvCache();
-    const opts = { baseResolution: 4, samples: 4, floatTarget: true, maxLevels: 1 };
+    const opts = {
+      baseResolution: 4,
+      samples: 4,
+      floatTarget: true,
+      maxLevels: 1,
+    };
     const a = cache.get("scene-1", gradientSource(), opts);
     const b = cache.get("scene-1", gradientSource(), opts); // hit: no re-prefilter
     expect(b).toBe(a);
