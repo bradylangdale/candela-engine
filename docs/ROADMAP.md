@@ -19,10 +19,12 @@
 - [ ] Smoke demo proving the exit criterion — #46 (M1 gate; browser demo page merged #67, headless fps 60/drawCalls 2 indicative only; needs manual desktop Chrome + iPhone verification + perf note). Nightly Android emulator closed via #66 + #69 (#57; live runs green 51698264128 / 51700704055)
 
 ## M2 — Lighting & GI
-- [ ] Cascaded shadow maps + PCF
-- [ ] Light probes + offline bake (lightmaps)
-- [ ] SSAO + clustered lights (WebGPU), dynamic probes
-- [ ] Tier 2 compute reflections (WebGPU, desktop)
+- Plan filed 2026-12-26: decision issue #141, build issues #142–#146 (only #142 Ready; rest Backlog). Defaults (ADR-008 Proposed): IBL reuses the #42 prefiltered mip chain; probe budget ≤1024/scene, manual + baked; CSM 4 cascades reusing the M1 shadow pass; SSAO Tier 1 only; offline bake. Tier 0/1 only — no Tier 2, no dynamic probes in M2.
+- [ ] IBL from the #42 prefiltered mip chain — #142
+- [ ] Light probes (manual + baked) + offline bake (lightmaps) — #143, #146
+- [ ] Cascaded shadow maps + PCF (4 cascades) — #144
+- [ ] SSAO (Tier 1, WebGPU) — #145
+- [ ] Tier 2 compute reflections (WebGPU, desktop) — post-M2 stretch, not in #142–#146
 
 ## M3 — Physics
 - [ ] Rapier world, fixed-step accumulator, interpolation

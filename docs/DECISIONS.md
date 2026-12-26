@@ -49,6 +49,25 @@ chosen, awaiting Brady's sign-off; **Accepted** = locked.
 - Alternative rejected: Electron-only (no mobile) and native C++
   (two renderers, two everything).
 
+## ADR-008 — M2 Lighting defaults: IBL from #42, probe/CSM budgets, bake offline
+- **Status:** Proposed (defaults carried from decision issue #141; Brady overrides in-thread)
+- IBL reuses the #42 prefiltered cubemap mip chain (equirect → prefiltered,
+  cached) as the irradiance/PMREM source — no re-precompute, no new HDRI
+  source (locked #47: polyhaven/hdri-skies 1k–2k).
+- Probes: Tier 0/1 only (per SCOPE/ADR-003). **Budget default: ≤1024
+  probes per scene, manual placement, baked offline** — no runtime GI
+  solve. Second-order SH, half-float ≈54 bytes/probe (1024 ≈55 KiB),
+  well under the 8192-probe interactive-bake guardrail in prior art.
+- Shadows: **CSM cascade count default: 4** (the standard default/max in
+  Babylon.js and Spline, 2–4 range), practical split, PCF, reusing the
+  M1 shadow pass; directional lights only.
+- SSAO: Tier 1 only (WebGPU lane); WebGL2/mobile stays Tier 0.
+- Bake: offline light-bake tool producing static irradiance/shadow data
+  consumed by the demo; no editor (stretch).
+- Perf budget cited (docs/SCOPE.md): desktop ≥60 fps @1080p, mobile
+  ≥30 fps @720p, <100 draw calls. Build issues #142–#146 are
+  dependency-ordered on these defaults; #142 is the only Ready head.
+
 ## ADR-007 — Project management: GitHub only (for now)
 - **Status:** Accepted
 - Issues + Projects (board) + Milestones + labels + PR templates
