@@ -22,17 +22,29 @@
 /** Tonemap mode baked into a shader: aces, neutral, or agx. */
 export type ShaderTonemapMode = "aces" | "neutral" | "agx";
 
-/** Options for generating PBR shaders (LDR baking, tonemap). */
+/** Options for generating PBR shaders (LDR baking, tonemap, IBL). */
 export interface PBRShaderOptions {
   /** rgba8unorm fallback: bake tonemap + sRGB encode into the shader. */
   ldr: boolean;
   /** Debug-flag tonemap; ACES unless explicitly selected. */
   tonemap?: ShaderTonemapMode;
+  /**
+   * M2-1 (#142): sample the #42 prefiltered cubemap mip chain as IBL
+   * (specular by roughness LOD, diffuse from the roughest mip), mirroring
+   * `environmentRadiance` in `env.ts`. The chain is uploaded once per
+   * scene (EnvCache) — this only selects the sampling code, never a
+   * per-frame prefilter pass.
+   */
+  ibl?: boolean;
+  /** Mip-chain maxLevel baked into the IBL code. Default 5. */
+  iblMaxLevel?: number;
 }
 
 const WGSL_COMMON = `
 const LUMEN_LDR_PLACEHOLDER: bool = false;
 const LUMEN_TONEMAP_PLACEHOLDER: i32 = 0; // 0=ACES 1=Neutral 2=AgX
+const LUMEN_IBL_PLACEHOLDER: bool = false;
+const LUMEN_IBL_MAX_LEVEL_PLACEHOLDER: i32 = 0;
 const MAX_LIGHTS: i32 = 16;
 
 struct Light {
@@ -118,6 +130,28 @@ fn ggxSmithG1(nDotX: f32, alpha: f32) -> f32 {
 fn schlickFresnel(f0: f32, vDotH: f32) -> f32 {
   return f0 + (1.0 - f0) * pow(1.0 - clamp(vDotH, 0.0, 1.0), 5.0);
 }
+// M2-1 (#142): roughness -> cube-mip LOD, inverse of lodToRoughness in
+// env.ts (level 0 = mirror, maxLevel = roughness 1). Float LOD lets the
+// GPU interpolate between mips; the CPU reference rounds the same map.
+fn roughnessToLod(roughness: f32) -> f32 {
+  return clamp(roughness, 0.0, 1.0) * f32(LUMEN_IBL_MAX_LEVEL);
+}
+// IBL from the cached #42 prefiltered chain: specular reflects the view
+// direction about the normal and samples by roughness; diffuse samples
+// the roughest mip along the normal, scaled (1-metalness)*albedo/PI.
+// Mirrors environmentRadiance() in env.ts (AO applied by the caller).
+fn sampleIbl(envTex: texture_cube<f32>, envSampler: sampler,
+             normal: vec3f, viewDir: vec3f, baseColor: vec3f,
+             metalness: f32, roughness: f32) -> vec3f {
+  let ndv = max(dot(normal, viewDir), 0.0);
+  let reflectDir = normalize(-viewDir + 2.0 * ndv * normal);
+  let specular = textureSampleLevel(envTex, envSampler, reflectDir, roughnessToLod(roughness)).rgb;
+  let diffuse = textureSampleLevel(envTex, envSampler, normal, f32(LUMEN_IBL_MAX_LEVEL)).rgb;
+  let f0 = baseColor * metalness + vec3f(0.04) * (1.0 - metalness);
+  let spec = specular * vec3f(schlickFresnel(f0.x, ndv), schlickFresnel(f0.y, ndv), schlickFresnel(f0.z, ndv));
+  let diff = (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * diffuse;
+  return spec + diff;
+}
 fn perturbNormal(tangent: vec3f, normal: vec3f, sampled: vec3f) -> vec3f {
   let n = normalize(sampled * 2.0 - vec3f(1.0));
   let t = normalize(tangent);
@@ -136,7 +170,9 @@ fn fs_main(in: VertexOutput,
            @group(0) @binding(8) material: Material,
            @group(0) @binding(9) lights: array<Light, MAX_LIGHTS>,
            @group(0) @binding(10) lightCount: i32,
-           @group(0) @binding(11) cameraPos: vec3f) -> @location(0) vec4f {
+           @group(0) @binding(11) cameraPos: vec3f,
+           @group(0) @binding(12) envTex: texture_cube<f32>,
+           @group(0) @binding(13) envSampler: sampler) -> @location(0) vec4f {
   let baseColor = srgbToLinear(textureSampled(baseColorTex, texSampler, in.uv).rgb) * material.baseColorFactor.rgb;
   let normal = perturbNormal(in.worldTangent, normalize(in.worldNormal),
                              textureSampled(normalTex, texSampler, in.uv).rgb);
@@ -164,6 +200,9 @@ fn fs_main(in: VertexOutput,
     let diffuse = (1.0 - metalness) * baseColor * (1.0 / 3.14159265);
     radiance += ao * (diffuse + spec) * lights[i].color * nDotL;
   }
+  if (LUMEN_IBL) {
+    radiance += ao * sampleIbl(envTex, envSampler, normal, viewDir, baseColor, metalness, roughness);
+  }
   if (LUMEN_LDR_PLACEHOLDER) {
     return vec4f(linearToSrgb(applyTonemap(radiance)), 1.0);
   }
@@ -175,6 +214,9 @@ const GLSL_COMMON = `
 #version 300 es
 precision highp float;
 precision highp sampler2D;
+#ifndef LUMEN_IBL_MAX_LEVEL
+#define LUMEN_IBL_MAX_LEVEL 0
+#endif
 const int MAX_LIGHTS = 16;
 
 struct Light {
@@ -202,6 +244,7 @@ uniform sampler2D uNormalTex;
 uniform sampler2D uRoughnessTex;
 uniform sampler2D uMetalnessTex;
 uniform sampler2D uAoTex;
+uniform samplerCube uEnvTex; // #42 prefiltered mip chain (M2-1 IBL)
 uniform Material uMaterial;
 uniform Light uLights[MAX_LIGHTS];
 uniform int uLightCount;
@@ -250,6 +293,26 @@ float ggxSmithG1(float nDotX, float alpha) {
 float schlickFresnel(float f0, float vDotH) {
   return f0 + (1.0 - f0) * pow(1.0 - clamp(vDotH, 0.0, 1.0), 5.0);
 }
+// M2-1 (#142): roughness -> cube-mip LOD, inverse of lodToRoughness in
+// env.ts (level 0 = mirror, maxLevel = roughness 1). Float LOD lets the
+// GPU interpolate between mips; the CPU reference rounds the same map.
+float roughnessToLod(float roughness) {
+  return clamp(roughness, 0.0, 1.0) * float(LUMEN_IBL_MAX_LEVEL);
+}
+// IBL from the cached #42 prefiltered chain: specular reflects the view
+// direction about the normal and samples by roughness; diffuse samples
+// the roughest mip along the normal, scaled (1-metalness)*albedo/PI.
+// Mirrors environmentRadiance() in env.ts (AO applied by the caller).
+vec3 sampleIbl(vec3 normal, vec3 viewDir, vec3 baseColor, float metalness, float roughness) {
+  float ndv = max(dot(normal, viewDir), 0.0);
+  vec3 reflectDir = normalize(-viewDir + 2.0 * ndv * normal);
+  vec3 specular = textureLod(uEnvTex, reflectDir, roughnessToLod(roughness)).rgb;
+  vec3 diffuse = textureLod(uEnvTex, normal, float(LUMEN_IBL_MAX_LEVEL)).rgb;
+  vec3 f0 = baseColor * metalness + vec3(0.04) * (1.0 - metalness);
+  vec3 spec = specular * vec3(schlickFresnel(f0.x, ndv), schlickFresnel(f0.y, ndv), schlickFresnel(f0.z, ndv));
+  vec3 diff = (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * diffuse;
+  return spec + diff;
+}
 vec3 perturbNormal(vec3 tangent, vec3 normal, vec3 sampled) {
   vec3 n = normalize(sampled * 2.0 - vec3(1.0));
   vec3 t = normalize(tangent);
@@ -284,7 +347,10 @@ void main() {
     vec3 diffuse = (1.0 - metalness) * baseColor * (1.0 / 3.14159265);
     radiance += ao * (diffuse + spec) * uLights[i].color * nDotL;
   }
-  #ifdef LUMEN_LDR
+#ifdef LUMEN_IBL
+  radiance += ao * sampleIbl(normal, viewDir, baseColor, metalness, roughness);
+#endif
+#ifdef LUMEN_LDR
     fragColor = vec4(linearToSrgb(applyTonemap(radiance)), 1.0);
   #else
     fragColor = vec4(radiance, 1.0); // HDR: linear, tonemap at display
@@ -302,7 +368,7 @@ const tonemapDefine = (mode: ShaderTonemapMode): string =>
       ? "#define LUMEN_TONEMAP_NEUTRAL"
       : "#define LUMEN_TONEMAP_AGX";
 
-/** WGSL PBR shader with LDR/HDR + tonemap defines baked in. */
+/** WGSL PBR shader with LDR/HDR + tonemap + IBL defines baked in. */
 export function wgslPbrFor(opts: PBRShaderOptions = { ldr: false }): string {
   return WGSL_COMMON.replace(
     "const LUMEN_LDR_PLACEHOLDER: bool = false;",
@@ -312,13 +378,26 @@ export function wgslPbrFor(opts: PBRShaderOptions = { ldr: false }): string {
       "const LUMEN_TONEMAP_PLACEHOLDER: i32 = 0; // 0=ACES 1=Neutral 2=AgX",
       `const LUMEN_TONEMAP: i32 = ${tonemapToCode(opts.tonemap ?? "aces")}; // 0=ACES 1=Neutral 2=AgX`,
     )
+    .replace(
+      "const LUMEN_IBL_PLACEHOLDER: bool = false;",
+      `const LUMEN_IBL: bool = ${opts.ibl ? "true" : "false"};`,
+    )
+    .replace(
+      "const LUMEN_IBL_MAX_LEVEL_PLACEHOLDER: i32 = 0;",
+      `const LUMEN_IBL_MAX_LEVEL: i32 = ${opts.ibl ? (opts.iblMaxLevel ?? 5) : 0};`,
+    )
     .replaceAll("LUMEN_LDR_PLACEHOLDER", "LUMEN_LDR")
-    .replaceAll("LUMEN_TONEMAP_PLACEHOLDER", "LUMEN_TONEMAP");
+    .replaceAll("LUMEN_TONEMAP_PLACEHOLDER", "LUMEN_TONEMAP")
+    .replaceAll("LUMEN_IBL_PLACEHOLDER", "LUMEN_IBL")
+    .replaceAll("LUMEN_IBL_MAX_LEVEL_PLACEHOLDER", "LUMEN_IBL_MAX_LEVEL");
 }
 
-/** GLSL ES 3.0 PBR shader with LDR/HDR + tonemap defines baked in. */
+/** GLSL ES 3.0 PBR shader with LDR/HDR + tonemap + IBL defines baked in. */
 export function glslPbrFor(opts: PBRShaderOptions = { ldr: false }): string {
-  const prefix = `${opts.ldr ? "#define LUMEN_LDR\n" : ""}${tonemapDefine(opts.tonemap ?? "aces")}\n`;
+  const iblPrefix = opts.ibl
+    ? `#define LUMEN_IBL\n#define LUMEN_IBL_MAX_LEVEL ${opts.iblMaxLevel ?? 5}\n`
+    : "";
+  const prefix = `${opts.ldr ? "#define LUMEN_LDR\n" : ""}${iblPrefix}${tonemapDefine(opts.tonemap ?? "aces")}\n`;
   return prefix + GLSL_COMMON;
 }
 
