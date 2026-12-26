@@ -12,11 +12,12 @@ closes the milestone.
 
 - `apps/web/demo.html` in headless Chrome (SwiftShader, WebGL 2.0):
   30 frames via `scripts/demo-check.mjs --profile webgpu-vulkan`
-  (2026-12-26, main `3310742`): `__lumen = {fps: 48, drawCalls: 4,
+  (2026-12-26, main `e218e1d`): `__lumen = {fps: 49, drawCalls: 4,
   frame: 30, triangles: 3952, ok: true, shadow: true, error: null,
   errors: []}`; pixelCheck 356,597 non-clear pixels / 867 distinct
   colours; WebGPU lane probe present (SwiftShader fallback,
-  high-performance, readback [1,2,3,4], no errors). `__lumenMonkey`
+  high-performance, readback [1,2,3,4], no errors). A prior run on
+  main `3310742` gave fps 48 with identical pixelCheck. `__lumenMonkey`
   proves the runtime glTF loader: `Suzanne`, vertexCount 11808,
   triangleCount 3936, scale 0.6, offset [-1.6, -0.6152345895767212, 0]
   (left of the cube, on the ground), material baseColor
@@ -42,14 +43,19 @@ closes the milestone.
 - Draw calls: **4** (box 12 + glTF quad 2 + ground 2 + Suzanne monkey
 3936 = 3952 triangles, main pass only; shadow pass excluded) — well
 under the <100 budget on both tiers, headless-verified 2026-12-26 on
-main `3310742`.
+main `e218e1d`.
 
-## Pending Brady manual run (M1 sign-off)
+## Sign-off record (2026-12-26) — both legs recorded
+
+Per Brady (comment 8102001768), the desktop leg is run by the agent
+on this machine and Brady confirms only on iPhone. Both are now
+recorded; PM closes #46 / M1 on this evidence, not on merged PRs
+alone.
 
 | Device | Resolution | fps | draw calls | Date / notes |
 |---|---|---|---|---|
-| Desktop Chrome | 1080p | — | 4 (expected) | pending — desktop headless run by agent on main `3310742` (fps 48 SwiftShader, drawCalls 4, triangles 3952, 2026-12-26) |
-| iPhone smoke | — | — | 4 (expected) | pending — labelled iPhone, not a mid-range Android proof |
+| Desktop Chrome | 1080p | 49 (SwiftShader headless) | 4 | agent-verified 2026-12-26 on main `e218e1d` — `demo-check --profile webgpu-vulkan` ok:true, failures:[], triangles 3952, pixelCheck 356,597 / 867, WebGPU readback [1,2,3,4]; software-render sanity number, not a device measurement (see above) |
+| iPhone smoke | — | — (not reported) | — (not reported) | passing — Brady, 2026-12-26 22:09Z, issue comment 8104475245 ("iPhone test is passing!"), after PR #137 merged; labelled iPhone, not a mid-range Android proof |
 
 Open `apps/web/demo.html`, wait for `PERF_JSON` in `#out`, then
 record `fps`/`drawCalls` from `window.__lumen` (fps, drawCalls,
