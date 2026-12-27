@@ -36,6 +36,7 @@ single face straight-on.</p>
 <script type="module">
 import { FACE_COLORS, FACE_NORMALS, sub, norm, lookAt, perspective, multiply, cubeGeometry } from './shared.js';
 import { equirectSample, faceDir, downsample, LEVELS, buildEnvChain } from './shared.js';
+import { fixedCameraMatrices } from './shared.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
@@ -58,19 +59,7 @@ const faceView = FACE_NORMALS[faceParam] ? faceParam : null;
 // Shared env chain: levelPixels[lvl][face] (levels 64/32/16/8/4).
 
 // Camera: ?face= straight-on, else the three-face visual-gate view.
-function cameraMatrices() {
-  let eye, up;
-  if (faceView) {
-    const n = FACE_NORMALS[faceView];
-    eye = n.map(v => v * 5);
-    up = (faceView === '+Y' || faceView === '-Y') ? [0, 0, -1] : [0, 1, 0];
-  } else {
-    const az = Math.PI / 4, polar = 1.2, dist = 5;
-    eye = [dist * Math.sin(polar) * Math.cos(az), dist * Math.cos(polar), dist * Math.sin(polar) * Math.sin(az)];
-    up = [0, 1, 0];
-  }
-  return { eye, vp: multiply(perspective(Math.PI/3, 1, 0.1, 100), lookAt(eye, [0,0,0], up)) };
-}
+const cameraMatrices = () => fixedCameraMatrices(faceView);
 if (api === 'webgpu') {
   const canvas = document.querySelector('#gl');
   if (!navigator.gpu) {
