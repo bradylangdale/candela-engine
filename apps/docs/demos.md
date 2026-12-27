@@ -9,6 +9,8 @@ contract the same way.
 
 | Demo | What it proves | Issue |
 |---|---|---|
+| [M4 Python bridge demo](../demos/m4/index.html) | Pyodide worker + `lumen` module: Python spawns, moves, and rotates a box | #176 |
+| [M3 physics demo](../demos/m3/index.html) | Rapier debug draw + physics-driven camera on both lanes — the M3 gate | #169 |
 | [M2 combined demo](../demos/m2/index.html) | IBL + probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page | #154 |
 | [M2 IBL](../demos/m2/ibl.html) | Image-based lighting, prefiltered mip chain | #142 |
 | [M2 light probes](../demos/m2/probes.html) | SH2 light probes (manual + baked) | #143 |

@@ -9,14 +9,17 @@ rendering with tiered global illumination, rigid-body physics, and a real
 **Python interpreter for runtime scripting** — one codebase for
 **web, desktop, and mobile**.
 
-Status: **M2 Lighting & GI complete** — M0 spikes (#2–#5), M1 Core
-(#39–#46), and the M2 build (#142–#146, sign-off #154/PR #156) are
-closed, and the repo-wide refactor (#158, PRs #160–#164) deduped the
-M2 demos onto a shared helper module — the last identical duplicate
-(`drawPass`, #164) landed with #158 closed. **M3 Physics (Rapier) is next.**
+Status: **M3 Physics complete** — M0 spikes (#2–#5), M1 Core
+(#39–#46), M2 build (#142–#146, sign-off #154/PR #156), and M3
+Physics (#166–#169, gate PR #174) are closed; the repo-wide refactor
+(#158, PRs #160–#164) deduped the M2 demos onto a shared helper
+module. **M4 Python scripting is in progress** — bridge core #176
+(PR #181) landed; typed API #177, hot reload #178, and the demo
+gate #179 are next.
 Engine packages (`packages/engine`, `packages/physics`,
 `packages/python-bridge`), the M1 smoke demo (`apps/web/demo.html`),
-and the combined M2 demo (`apps/web/m2-demo.html`) all run with CI,
+the combined M2 demo (`apps/web/m2-demo.html`), and the M3 physics
+demo (`apps/web/physics-demo.html`) all run with CI,
 visual gate, and docs site green on `main`. Docs site live at
 <https://bradylangdale.github.io/lumen-engine/> — demo pages are
 embedded there under `demos/`, API reference under `reference/`.
@@ -34,6 +37,8 @@ and a final `DEMO_JSON`/`PERF_JSON` line; M0 spikes publish their
 
 | Demo | What it proves | Issue |
 |---|---|---|
+| [M4 Python bridge demo](https://bradylangdale.github.io/lumen-engine/demos/m4/index.html) | Pyodide worker + `lumen` module: Python spawns, moves, and rotates a box | #176 |
+| [M3 physics demo](https://bradylangdale.github.io/lumen-engine/demos/m3/index.html) | Rapier debug draw + physics-driven camera on both lanes — the M3 gate | #169 |
 | [M2 combined demo](https://bradylangdale.github.io/lumen-engine/demos/m2/index.html) | IBL + light probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page | #154 |
 | [M1 smoke demo](https://bradylangdale.github.io/lumen-engine/demos/smoke/index.html) | PBR box + glTF quad, orbit camera, forward+, HDR env | #46 |
 | [M2 IBL](https://bradylangdale.github.io/lumen-engine/demos/m2/ibl.html) | Image-based lighting, prefiltered mip chain | #142 |
