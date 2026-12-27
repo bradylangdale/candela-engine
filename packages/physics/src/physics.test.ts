@@ -218,7 +218,8 @@ describe("PhysicsWorld M3-3 collision events", () => {
     single.world.onCollision((e) => {
       if (e.added) addedCount += 1;
     });
-    for (let i = 0; i < 120 && addedCount === 0; i++) single.world.advance(FIXED);
+    for (let i = 0; i < 120 && addedCount === 0; i++)
+      single.world.advance(FIXED);
     expect(addedCount).toBe(1);
     single.world.free();
   });
