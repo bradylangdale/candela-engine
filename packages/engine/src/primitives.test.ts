@@ -21,7 +21,7 @@ describe("createBoxGeometry", () => {
         box.normals[v * 3 + 1],
         box.normals[v * 3 + 2],
       ];
-      expect(Math.hypot(n[0]!, n[1]!, n[2]!)).toBeCloseTo(1);
+      expect(Math.hypot(n[0] ?? 0, n[1] ?? 0, n[2] ?? 0)).toBeCloseTo(1);
       faceNormals.add(n.join(","));
     }
     expect(faceNormals.size).toBe(6);
@@ -32,9 +32,9 @@ describe("createBoxGeometry", () => {
 
   it("keeps positions inside the requested extents and UVs in 0..1", () => {
     for (let i = 0; i < box.positions.length; i += 3) {
-      expect(Math.abs(box.positions[i]!)).toBeLessThanOrEqual(1);
-      expect(Math.abs(box.positions[i + 1]!)).toBeLessThanOrEqual(1);
-      expect(Math.abs(box.positions[i + 2]!)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box.positions[i] ?? 0)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box.positions[i + 1] ?? 0)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box.positions[i + 2] ?? 0)).toBeLessThanOrEqual(1);
     }
     for (const uv of box.uvs) {
       expect(uv).toBeGreaterThanOrEqual(0);
@@ -46,8 +46,8 @@ describe("createBoxGeometry", () => {
     const wide = createBoxGeometry(4, 1, 2);
     expect(wide.vertexCount).toBe(24);
     for (let v = 0; v < 24; v++) {
-      expect(Math.abs(wide.positions[v * 3]!)).toBeLessThanOrEqual(2);
-      expect(Math.abs(wide.positions[v * 3 + 1]!)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(wide.positions[v * 3] ?? 0)).toBeLessThanOrEqual(2);
+      expect(Math.abs(wide.positions[v * 3 + 1] ?? 0)).toBeLessThanOrEqual(0.5);
     }
     for (const index of wide.indices) expect(index).toBeLessThan(24);
   });
@@ -63,37 +63,38 @@ describe("createBoxGeometry", () => {
     // normal (dot > 0). Catches the +Y/-Y faces that were wound
     // opposite their normals (dot -4 at unit extents).
     const pos = (i: number) => [
-      box.positions[i * 3]!,
-      box.positions[i * 3 + 1]!,
-      box.positions[i * 3 + 2]!,
+      box.positions[i * 3] ?? 0,
+      box.positions[i * 3 + 1] ?? 0,
+      box.positions[i * 3 + 2] ?? 0,
     ];
     const nor = (i: number) => [
-      box.normals[i * 3]!,
-      box.normals[i * 3 + 1]!,
-      box.normals[i * 3 + 2]!,
+      box.normals[i * 3] ?? 0,
+      box.normals[i * 3 + 1] ?? 0,
+      box.normals[i * 3 + 2] ?? 0,
     ];
+    const at = (a: number[], i: number) => a[i] ?? 0;
     const cross = (a: number[], b: number[]) => [
-      a[1]! * b[2]! - a[2]! * b[1]!,
-      a[2]! * b[0]! - a[0]! * b[2]!,
-      a[0]! * b[1]! - a[1]! * b[0]!,
+      at(a, 1) * at(b, 2) - at(a, 2) * at(b, 1),
+      at(a, 2) * at(b, 0) - at(a, 0) * at(b, 2),
+      at(a, 0) * at(b, 1) - at(a, 1) * at(b, 0),
     ];
     const sub = (a: number[], b: number[]) => [
-      a[0]! - b[0]!,
-      a[1]! - b[1]!,
-      a[2]! - b[2]!,
+      at(a, 0) - at(b, 0),
+      at(a, 1) - at(b, 1),
+      at(a, 2) - at(b, 2),
     ];
     const facesSeen = new Set<string>();
     for (let t = 0; t < box.triangleCount; t++) {
       const [i0, i1, i2] = [
-        box.indices[t * 3]!,
-        box.indices[t * 3 + 1]!,
-        box.indices[t * 3 + 2]!,
+        box.indices[t * 3] ?? 0,
+        box.indices[t * 3 + 1] ?? 0,
+        box.indices[t * 3 + 2] ?? 0,
       ] as [number, number, number];
       const cr = cross(sub(pos(i1), pos(i0)), sub(pos(i2), pos(i0)));
       const n = nor(i0);
-      expect(cr[0]! * n[0]! + cr[1]! * n[1]! + cr[2]! * n[2]!).toBeGreaterThan(
-        0,
-      );
+      expect(
+        at(cr, 0) * at(n, 0) + at(cr, 1) * at(n, 1) + at(cr, 2) * at(n, 2),
+      ).toBeGreaterThan(0);
       facesSeen.add(n.join(","));
     }
     expect(facesSeen.size).toBe(6);

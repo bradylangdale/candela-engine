@@ -12,6 +12,9 @@
 //    window.__lumenWebGPUProbe() — requestAdapter retry, adapter.info +
 //    isFallbackAdapter + powerPreference, uncaptured-error + validation
 //    error scope around setup/frame 1, buffer.mapAsync readback.
+//    Then window.__lumenWebGPUShadowProof() (#144): a real WGSL render —
+//    shadow pass + PCF4 ground + occluder cube into an offscreen target,
+//    copyTextureToBuffer readback, counts shadowed/lit/cube pixels.
 // Usage: node scripts/demo-check.mjs [--url URL] [--profile webgpu|webgpu-vulkan|webgpu-native]
 //        [--out FILE] [--min-frames N] [--timeout-ms N]
 // No repo dependency: puppeteer-core + preinstalled Chrome (CHROME_PATH).
@@ -88,6 +91,14 @@ async function webgpuLane() {
     if (probe.present && probe.readback?.join(',') !== '1,2,3,4')
       fail(`webgpu: mapAsync readback=${JSON.stringify(probe.readback)} != [1,2,3,4]`);
     if (probe.deviceLost) fail(`webgpu: device lost (${probe.deviceLost})`);
+    const shadow = await page.evaluate(() => window.__lumenWebGPUShadowProof());
+    record.lanes.webgpu.shadow = shadow;
+    if (!shadow.present) fail(`webgpu shadow: ${shadow.reason ?? 'no adapter'}`);
+    if (shadow.present && shadow.device !== true) fail(`webgpu shadow: device=${shadow.device} (${shadow.error ?? 'no error captured'})`);
+    if (shadow.errors?.length) fail(`webgpu shadow: errors ${JSON.stringify(shadow.errors)}`);
+    if (!(shadow.shadowedPixels > 0)) fail(`webgpu shadow: shadowedPixels=${shadow.shadowedPixels} — PCF4 shadow pass produced no shadowed ground`);
+    if (!(shadow.litPixels > 0)) fail(`webgpu shadow: litPixels=${shadow.litPixels} — no lit ground`);
+    if (!(shadow.cubePixels > 0)) fail(`webgpu shadow: cubePixels=${shadow.cubePixels} — occluder cube not drawn`);
   } finally { await browser.close(); }
 }
 
