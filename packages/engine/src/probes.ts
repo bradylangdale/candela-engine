@@ -74,22 +74,32 @@ function solveNormalEquations(a: number[][], b: number[][]): number[][] {
   const aug: number[][] = a.map((row, i) => [...row, ...(b[i] ?? [])]);
   for (let col = 0; col < n; col++) {
     let pivot = col;
-    for (let r = col + 1; r < n; r++)
-      if (Math.abs(aug[r]![col]!) > Math.abs(aug[pivot]![col]!)) pivot = r;
-    if (Math.abs(aug[pivot]![col]!) < 1e-12)
-      throw new Error(`bakeProbe: singular normal equations at ${col}`);
-    [aug[col], aug[pivot]] = [aug[pivot]!, aug[col]!];
     for (let r = col + 1; r < n; r++) {
-      const f = aug[r]![col]! / aug[col]![col]!;
-      for (let k = col; k < n + m; k++) aug[r]![k]! -= f * aug[col]![k]!;
+      if (Math.abs(aug[r]?.[col] ?? 0) > Math.abs(aug[pivot]?.[col] ?? 0))
+        pivot = r;
+    }
+    if (Math.abs(aug[pivot]?.[col] ?? 0) < 1e-12)
+      throw new Error(`bakeProbe: singular normal equations at ${col}`);
+    const pivotRow = aug[pivot];
+    aug[pivot] = aug[col] ?? [];
+    aug[col] = pivotRow ?? [];
+    for (let r = col + 1; r < n; r++) {
+      const row = aug[r];
+      const pivRow = aug[col];
+      if (!row || !pivRow) continue;
+      const f = (row[col] ?? 0) / (pivRow[col] ?? 1);
+      for (let k = col; k < n + m; k++)
+        row[k] = (row[k] ?? 0) - f * (pivRow[k] ?? 0);
     }
   }
   const x: number[][] = Array.from({ length: n }, () => new Array(m).fill(0));
   for (let c = 0; c < n; c++) {
     for (let k = n - 1; k >= 0; k--) {
-      let s = aug[k]![n + c]!;
-      for (let j = k + 1; j < n; j++) s -= aug[k]![j]! * x[j]![c]!;
-      x[k]![c] = s / aug[k]![k]!;
+      let s = aug[k]?.[n + c] ?? 0;
+      for (let j = k + 1; j < n; j++)
+        s -= (aug[k]?.[j] ?? 0) * (x[j]?.[c] ?? 0);
+      const xk = x[k];
+      if (xk) xk[c] = s / (aug[k]?.[k] ?? 1);
     }
   }
   return x;
@@ -117,7 +127,8 @@ export function bakeProbe(
       const ndw = n[0] * w[0] + n[1] * w[1] + n[2] * w[2];
       if (ndw <= 0) continue;
       const l = radiance(w);
-      for (let c = 0; c < 3; c++) acc[c]! += l[c]! * ndw * dOmega;
+      for (let c = 0; c < 3; c++)
+        acc[c] = (acc[c] ?? 0) + (l[c] ?? 0) * ndw * dOmega;
     }
     return acc;
   });
@@ -129,16 +140,23 @@ export function bakeProbe(
     new Array(3).fill(0),
   );
   for (let e = 0; e < evals.length; e++) {
-    const basis = sh2Basis(evals[e]!);
+    const evalNormal = evals[e];
+    if (!evalNormal) continue;
+    const basis = sh2Basis(evalNormal);
     for (let i = 0; i < SH2_COEFFS; i++) {
-      for (let j = 0; j < SH2_COEFFS; j++) ata[i]![j]! += basis[i]! * basis[j]!;
-      for (let c = 0; c < 3; c++) atb[i]![c]! += basis[i]! * target[e]![c]!;
+      const ataRow = ata[i];
+      const atbRow = atb[i];
+      if (!ataRow || !atbRow) continue;
+      for (let j = 0; j < SH2_COEFFS; j++)
+        ataRow[j] = (ataRow[j] ?? 0) + (basis[i] ?? 0) * (basis[j] ?? 0);
+      for (let c = 0; c < 3; c++)
+        atbRow[c] = (atbRow[c] ?? 0) + (basis[i] ?? 0) * (target[e]?.[c] ?? 0);
     }
   }
   const solved = solveNormalEquations(ata, atb);
   const coeffs = new Float32Array(SH2_COEFFS * 3);
   for (let i = 0; i < SH2_COEFFS; i++)
-    for (let c = 0; c < 3; c++) coeffs[i * 3 + c] = solved[i]![c]!;
+    for (let c = 0; c < 3; c++) coeffs[i * 3 + c] = solved[i]?.[c] ?? 0;
   return coeffs;
 }
 
@@ -156,7 +174,8 @@ export function sampleSH2(
   const basis = sh2Basis([n[0] / len, n[1] / len, n[2] / len]);
   const out: [number, number, number] = [0, 0, 0];
   for (let i = 0; i < SH2_COEFFS; i++)
-    for (let c = 0; c < 3; c++) out[c]! += coeffs[i * 3 + c]! * basis[i]!;
+    for (let c = 0; c < 3; c++)
+      out[c] = (out[c] ?? 0) + (coeffs[i * 3 + c] ?? 0) * (basis[i] ?? 0);
   return out;
 }
 
@@ -164,7 +183,7 @@ export function sampleSH2(
 export function toHalfFloat(value: number): number {
   const buffer = new ArrayBuffer(4);
   new Float32Array(buffer)[0] = value;
-  const bits = new Uint32Array(buffer)[0]!;
+  const bits = new Uint32Array(buffer)[0] ?? 0;
   const sign = (bits >> 16) & 0x8000;
   const exp = ((bits >> 23) & 0xff) - 112;
   const frac = bits & 0x7fffff;
@@ -199,7 +218,7 @@ export function createProbe(position: Vec3, coeffs: Float32Array): LightProbe {
     );
   const stored = new Float32Array(SH2_COEFFS * 3);
   for (let i = 0; i < stored.length; i++)
-    stored[i] = fromHalfFloat(toHalfFloat(coeffs[i]!));
+    stored[i] = fromHalfFloat(toHalfFloat(coeffs[i] ?? 0));
   return {
     position: [position[0], position[1], position[2]],
     coefficients: stored,
