@@ -73,7 +73,9 @@ async function runWebGPU(browser, rough) {
   const entry = { rough, ok: false, failures: [], lumen: null, meanLum: null };
   try {
     await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
+    // Fail fast on a dead lane: demo sets __lumen.initError instead of
+    // ever incrementing __lumenFrame when async init throws.
+    await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout: timeoutMs }, minFrames);
     entry.lumen = await page.evaluate(() => window.__lumen);
     const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
@@ -82,6 +84,7 @@ async function runWebGPU(browser, rough) {
     if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);
     if (L.mipLevels !== 5) entry.failures.push(`mipLevels=${L.mipLevels} != 5`);
     if (L.roughness !== rough) entry.failures.push(`roughness=${L.roughness} != ${rough}`);
+    if (!L.initError) {
     const sample = await page.evaluate(() => window.__lumenSample());
     let sum = 0, n = 0;
     for (let i = 0; i < sample.px.length; i += 4) {
@@ -90,6 +93,7 @@ async function runWebGPU(browser, rough) {
     }
     entry.meanLum = +(n ? sum / n / 255 : 0).toFixed(4);
     if (!(entry.meanLum > 0.02)) entry.failures.push(`meanLum=${entry.meanLum} <= 0.02 (background only?)`);
+    }
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }
   await page.close();
   entry.ok = entry.failures.length === 0;
@@ -153,7 +157,7 @@ try {
   rough = await run(webgl2, 0.9);
   faceResults = await runFaces(webgl2);
 } finally { await webgl2.close(); }
-const webgpu = await puppeteer.launch(launchOptions('webgpu'));
+const webgpu = await puppeteer.launch(launchOptions('webgpu-vulkan'));
 try {
   wgGlossy = await runWebGPU(webgpu, 0.05);
   wgRough = await runWebGPU(webgpu, 0.9);

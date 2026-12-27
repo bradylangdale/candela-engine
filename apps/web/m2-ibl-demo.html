@@ -175,6 +175,7 @@ if (api === 'webgpu') {
     window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no navigator.gpu', roughness, mipLevels: 0, api };
   } else {
     (async () => {
+      try {
       const adapter = await navigator.gpu.requestAdapter();
       if (!adapter) { window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no adapter', roughness, mipLevels: 0, api }; return; }
       const device = await adapter.requestDevice();
@@ -241,13 +242,22 @@ if (api === 'webgpu') {
         { binding: 2, resource: sampler },
       ]});
       const depthTex = device.createTexture({ size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+      // Frame target for both renderFrame and __lumenSample. Dawn on the
+      // SwiftShader-Vulkan lane breaks every later mapAsync once
+      // getCurrentTexture() is called ("A valid external Instance
+      // reference no longer exists"), so the lane never touches the
+      // swapchain — the canvas stays blank, the gate reads frameTex.
+      const frameTex = device.createTexture({ size: [canvas.width, canvas.height], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
       const { eye, vp } = cameraMatrices();
       uniformData.set(vp, 0);
       uniformData[16] = eye[0]; uniformData[17] = eye[1]; uniformData[18] = eye[2];
       uniformData[20] = roughness; uniformData[21] = LEVELS.length - 1; // params at float offset 20 (mat4 + vec3 padded to vec4)
       let frame = 0;
+      let sampling = false; // __lumenSample pauses the loop so its copy/map is not raced by renderFrame submits
       function renderFrame() {
-        const tex = context.getCurrentTexture();
+        if (sampling) return;
+        try {
+        const tex = frameTex;
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }], depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
         device.queue.writeBuffer(uniformBuffer, 0, uniformData.buffer);
@@ -260,9 +270,12 @@ if (api === 'webgpu') {
         window.__lumenFrame = frame;
         window.__lumen = { frame, drawCalls: 1, triangles: 12, ok: !uncaptured, glError: uncaptured ?? null, roughness, mipLevels: LEVELS.length, api };
         requestAnimationFrame(renderFrame);
+        } catch (e) { window.__renderErr = String(e?.message ?? e); }
       }
       window.__lumenSample = async () => {
-        const tex = device.createTexture({ size: [canvas.width, canvas.height], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+        sampling = true;
+        try {
+        const tex = frameTex;
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }], depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
         device.queue.writeBuffer(uniformBuffer, 0, uniformData.buffer);
@@ -274,18 +287,24 @@ if (api === 'webgpu') {
         const buffer = device.createBuffer({ size: bytesPerRow * canvas.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
         encoder.copyTextureToBuffer({ texture: tex, mipLevel: 0 }, { buffer, bytesPerRow, rowsPerImage: canvas.height }, [canvas.width, canvas.height, 1]);
         device.queue.submit([encoder.finish()]);
-        await buffer.mapAsync(1); // GPUMapMode.READ, sequential, offset 0
+        await buffer.mapAsync(GPUMapMode.READ, 0, buffer.size); // sequential, offset 0
         const src = new Uint8Array(buffer.getMappedRange());
         const px = new Array(canvas.width * canvas.height * 4);
         for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
           const si = y * bytesPerRow + x * 4, di = (y * canvas.width + x) * 4;
           px[di] = src[si + 2]; px[di + 1] = src[si + 1]; px[di + 2] = src[si]; px[di + 3] = src[si + 3]; // BGRA -> RGBA
         }
-        buffer.unmap(); buffer.destroy(); tex.destroy();
+        buffer.unmap();
         return { w: canvas.width, h: canvas.height, px };
+        } finally { sampling = false; renderFrame(); }
       };
       renderFrame();
       log('READY roughness=' + roughness + ' mipLevels=' + LEVELS.length);
+      } catch (e) {
+        // Dead lane fails fast with a reason instead of leaving
+        // __lumenFrame unset until the check's timeout (CI #149).
+        window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: String(e?.message ?? e), roughness, mipLevels: 0, api, initError: true };
+      }
     })();
   }
 } else {
