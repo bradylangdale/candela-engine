@@ -3,9 +3,12 @@ import {
   createIdCounter,
   decodeStatePacket,
   encodeStatePacket,
+  InputRegistry,
   LoadOnceGuard,
   normalizeError,
+  PhysicsRegistry,
   SceneRegistry,
+  TickRegistry,
 } from "./plan";
 import { buildWorkerSource, PYODIDE_VERSION } from "./worker-source";
 
@@ -93,5 +96,95 @@ describe("worker source", () => {
     expect(source).toContain("lumen = _types.SimpleNamespace");
     expect(source).toContain("def spawn");
     expect(source).toContain("Float32Array");
+  });
+
+  it("injects the M4-2 typed API: physics.add_body, input.on, animate", () => {
+    const source = buildWorkerSource();
+    expect(source).toContain("def add_body");
+    expect(source).toContain("def on_event");
+    expect(source).toContain("_LumenInput");
+    expect(source).toContain("_register_animate");
+    expect(source).toContain("_run_tick_counted");
+    expect(source).toContain("kind === 'tick'");
+    expect(source).toContain("kind === 'event'");
+  });
+});
+
+describe("PhysicsRegistry", () => {
+  it("adds a body, integrates velocity under gravity, reads position back", () => {
+    const reg = new PhysicsRegistry();
+    const floor = reg.addBody("box", [4, 0.2, 4], {
+      position: [0, -1, 0],
+      fixed: true,
+    });
+    expect(floor.id).toBe("body-1");
+    const ball = reg.addBody("sphere", [0.5], {
+      position: [0, 3, 0],
+      linvel: [1.5, 0, 0],
+    });
+    expect(ball.id).toBe("body-2");
+    reg.step(1 / 60);
+    const vel = reg.getVelocity(ball.id);
+    expect(vel[0]).toBeCloseTo(1.5);
+    expect(vel[1]).toBeCloseTo(-9.81 / 60, 5);
+    const pos = reg.getPosition(ball.id);
+    expect(pos[0]).toBeCloseTo(1.5 / 60, 5);
+    expect(pos[1]).toBeCloseTo(3 - (9.81 / 60) * (1 / 60), 4);
+    expect(reg.stepCount).toBe(1);
+  });
+
+  it("fires collision and contact-force events on contact, then removed", () => {
+    const reg = new PhysicsRegistry();
+    reg.addBody("box", [4, 0.2, 4], { position: [0, -1, 0], fixed: true });
+    const ball = reg.addBody("sphere", [0.5], {
+      position: [0, 0.2, 0],
+      linvel: [0, 0, 0],
+    });
+    const collisions: string[] = [];
+    const forces: number[] = [];
+    reg.onCollision((e) => collisions.push(`${e.added}:${e.bodyA}:${e.bodyB}`));
+    reg.onContactForce((e) => forces.push(e.totalForceMagnitude));
+    reg.step(1 / 60);
+    expect(collisions).toContain(`true:body-1:body-2`);
+    expect(forces.length).toBeGreaterThan(0);
+    expect(forces[0]).toBeGreaterThan(0);
+    expect(reg.getPosition(ball.id)[1]).toBeGreaterThanOrEqual(0.5 - 1e-9);
+  });
+
+  it("validates size/position and sets velocity", () => {
+    const reg = new PhysicsRegistry();
+    expect(() => reg.addBody("sphere", [0.5, 1])).toThrow(RangeError);
+    expect(() => reg.addBody("box", [1, 0, 1])).toThrow(RangeError);
+    const ball = reg.addBody("sphere", [0.5]);
+    reg.setVelocity(ball.id, [2, 0, 0]);
+    expect(reg.getVelocity(ball.id)).toEqual([2, 0, 0]);
+    expect(() => reg.getVelocity("nope")).toThrow(/unknown body id/);
+  });
+});
+
+describe("InputRegistry", () => {
+  it("fires handlers on emit and counts them", () => {
+    const reg = new InputRegistry();
+    const seen: unknown[] = [];
+    reg.on("click", (p) => seen.push(p));
+    expect(reg.emit("click", { x: 1 })).toBe(1);
+    expect(reg.emit("missing")).toBe(0);
+    expect(seen).toEqual([{ x: 1 }]);
+  });
+});
+
+describe("TickRegistry", () => {
+  it("runs animate handlers every tick and reports overhead", () => {
+    const reg = new TickRegistry();
+    let calls = 0;
+    reg.animate(() => {
+      calls += 1;
+    });
+    const first = reg.tick(1 / 60);
+    const second = reg.tick(1 / 60);
+    expect(calls).toBe(2);
+    expect(first.tickCount).toBe(1);
+    expect(second.tickCount).toBe(2);
+    expect(second.overheadMs).toBeGreaterThanOrEqual(0);
   });
 });

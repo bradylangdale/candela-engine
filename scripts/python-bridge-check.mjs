@@ -47,6 +47,20 @@ try {
   if (r.loadHookCount !== 1) fail(`loadHookCount=${r.loadHookCount} != 1`);
   if (r.loadHookSkipped !== true) fail('second load was not skipped');
   if (!r.errorCase) fail('error case did not surface');
+  // M4-2 (#177): physics.add_body fixed floor + falling sphere, collision
+  // and contact-force events fired, position read back after fixed steps.
+  if (!r.physics) fail('physics report missing');
+  else {
+    if (Math.abs((r.physics.ball?.[0] ?? 99)) > 0.01) fail(`physics ball x=${r.physics.ball?.[0]} != 0`);
+    if (!(r.physics.ball?.[1] > 1.3 && r.physics.ball?.[1] < 1.7)) fail(`physics ball y=${r.physics.ball?.[1]} not settled ~1.5`);
+    if (Math.abs((r.physics.vel?.[1] ?? 99)) > 0.2) fail(`physics ball vel y=${r.physics.vel?.[1]} not settled`);
+    if (!r.physics.events?.some((e) => e.type === 'collision')) fail('no collision event');
+    if (!r.physics.events?.some((e) => e.type === 'contact-force')) fail('no contact-force event');
+  }
+  if (r.inputHandlerCount !== 1) fail(`inputHandlerCount=${r.inputHandlerCount} != 1`);
+  if (r.tickCount !== 2) fail(`tickCount=${r.tickCount} != 2`);
+  if (!(typeof r.tickOverheadMs === 'number' && r.tickOverheadMs >= 0)) fail(`tickOverheadMs=${r.tickOverheadMs}`);
+  if (!(r.tickOverheadMs < 1)) fail(`tickOverheadMs=${r.tickOverheadMs} >= 1ms budget`);
   // Canvas readback: the drawn box must be present (non-background pixels).
   const pixels = await page.evaluate(() => {
     const c = document.querySelector('#scene');

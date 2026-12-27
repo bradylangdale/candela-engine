@@ -2,6 +2,7 @@
 // M4-1 (#176) implements the bridge; this replaces the stub that fixed
 // the shape only.
 
+export * from "./api";
 export * from "./plan";
 export {
   buildWorkerSource,
@@ -21,10 +22,14 @@ import {
 } from "./plan";
 import { buildWorkerSource, PYODIDE_CDN } from "./worker-source";
 
-/** Python bridge: load a script (hook runs once), run code, dispose. */
+/** Python bridge: load a script (hook runs once), run code, tick, dispatch input, dispose. */
 export interface PythonBridge {
   load(source: string, loadId?: string): Promise<void>;
   run(code: string): Promise<unknown>;
+  /** One frame tick (animate handlers + fixed-step physics) in the worker. */
+  tick(dt?: number): Promise<{ tickCount: number; overheadMs: number }>;
+  /** Fire a synthetic input event at `lumen.input` handlers. */
+  dispatch(name: string, payload?: unknown): Promise<number>;
   dispose(): void;
 }
 
@@ -35,6 +40,9 @@ export interface PythonBridgeReport {
   version?: string | undefined;
   loadHookCount?: number | undefined;
   state?: SceneObjectState[] | undefined;
+  physics?: import("./plan").PhysicsBodyState[] | undefined;
+  tickCount?: number | undefined;
+  overheadMs?: number | undefined;
   error?: string | undefined;
 }
 
@@ -94,6 +102,7 @@ export class PythonBridgeClient implements PythonBridge {
       version: response.version,
       loadHookCount: response.loadHookCount,
       state: response.state,
+      physics: response.physics,
     };
   }
 
@@ -108,6 +117,32 @@ export class PythonBridgeClient implements PythonBridge {
       state: response.state,
     };
     return response.result ?? null;
+  }
+
+  /** One frame tick: animate handlers + fixed-step physics, worker-side. */
+  async tick(dt = 1 / 60): Promise<{ tickCount: number; overheadMs: number }> {
+    this.assertAlive();
+    const response = await this.request({ kind: "tick", dt });
+    if (!response.ok) throw new Error(response.error ?? "tick failed");
+    this.report = {
+      ...this.report,
+      ok: true,
+      physics: response.physics,
+      tickCount: response.tickCount,
+      overheadMs: response.overheadMs,
+    };
+    return {
+      tickCount: response.tickCount ?? 0,
+      overheadMs: response.overheadMs ?? 0,
+    };
+  }
+
+  /** Fire a synthetic input event at `lumen.input` handlers. */
+  async dispatch(name: string, payload?: unknown): Promise<number> {
+    this.assertAlive();
+    const response = await this.request({ kind: "event", name, payload });
+    if (!response.ok) throw new Error(response.error ?? "event failed");
+    return response.handlerCount ?? 0;
   }
 
   /** Ping the worker; returns loadMs/version from the worker side. */
