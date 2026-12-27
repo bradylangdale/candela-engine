@@ -376,6 +376,194 @@ window.__lumenWebGPUProbe = async () => {
   return { ...summary, device: true, errors, readback, deviceLost: lostReason };
 };
 
+// ---- WebGPU shadow proof (#144): twin render, not a probe. Renders the
+// ground + occluder cube through the WGSL shadow twin into an offscreen
+// target (depth texture shadow pass, PCF4 sample on the ground), then
+// copies the target back and counts shadowed vs lit ground pixels.
+// Called by scripts/demo-check.mjs (webgpu lane). Ground extent is
+// symmetric about the cube at the origin, so shadowed-pixel counts are
+// independent of the WebGPU clip-y orientation.
+window.__lumenWebGPUShadowProof = async () => {
+  if (!('gpu' in navigator)) return { present: false, reason: 'navigator.gpu missing' };
+  let adapter = null;
+  for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
+    try { adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); }
+    catch (e) { adapter = null; }
+    if (!adapter && attempt < 3) await new Promise(r => setTimeout(r, 250));
+  }
+  if (!adapter) return { present: false, reason: 'requestAdapter() returned null after 3 attempts' };
+  const info = adapter.info ?? {};
+  let device;
+  try { device = await adapter.requestDevice(); }
+  catch (e) { return { present: true, device: false, error: 'requestDevice: ' + e.message }; }
+  const errors = [];
+  device.addEventListener('uncaptured-error', e => errors.push('uncaptured-error: ' + e.error.message));
+  device.pushErrorScope('validation');
+  try {
+    const W = 256, H = 144, SHADOW_RES = 256;
+    const orthoLocal = (l, r, b, t, n, f) => {
+      const m = new Float32Array(16);
+      m[0] = 2 / (r - l); m[5] = 2 / (t - b); m[10] = -2 / (f - n);
+      m[12] = -(r + l) / (r - l); m[13] = -(t + b) / (t - b);
+      m[14] = -(f + n) / (f - n); m[15] = 1; return m;
+    };
+    const identity = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+    const translation = (x, y, z) => { const m = identity.slice(); m[12] = x; m[13] = y; m[14] = z; return m; };
+    const flipY = m => { const o = m.slice(); for (const i of [1, 5, 9, 13]) o[i] = -o[i]; return o; };
+    const shadowVP = multiply(orthoLocal(-5, 5, -5, 5, 0.1, 20), lookAt([4, 6, 4], [0, 0, 0], [0, 1, 0]));
+    const viewProj = flipY(multiply(perspective(Math.PI / 3, W / H, 0.1, 100),
+      lookAt([0, 4.5, 7], [0, 0, 0], [0, 1, 0])));
+    // Positions-only cube (boxGeometry is interleaved pos+normal+faceColor, stride 9).
+    const box = boxGeometry(0.7, 0.7, 0.7);
+    const cubePos = new Float32Array(box.positions.length / 9 * 3);
+    for (let i = 0, j = 0; i < box.positions.length; i += 9) { cubePos[j++] = box.positions[i]; cubePos[j++] = box.positions[i + 1]; cubePos[j++] = box.positions[i + 2]; }
+    const groundPos = new Float32Array([
+      -4, 0, -4,  4, 0, -4,  4, 0, 4,  -4, 0, 4,
+    ]);
+    const groundIdx = new Uint16Array([0, 2, 1, 0, 3, 2]);
+    const mkBuf = (data, usage) => device.createBuffer({ size: data.byteLength, usage, mappedAtCreation: true });
+    const put = (buf, data) => new Float32Array(buf.getMappedRange()).set(data);
+    const cubeVB = mkBuf(cubePos, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST); put(cubeVB, cubePos); cubeVB.unmap();
+    const groundVB = mkBuf(groundPos, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST); put(groundVB, groundPos); groundVB.unmap();
+    const cubeIB = mkBuf(new Uint16Array(box.indices), GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST);
+    new Uint8Array(cubeIB.getMappedRange()).set(new Uint8Array(new Uint16Array(box.indices).buffer)); cubeIB.unmap();
+    const groundIB = mkBuf(groundIdx, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST);
+    new Uint8Array(groundIB.getMappedRange()).set(new Uint8Array(groundIdx.buffer)); groundIB.unmap();
+    const uniformBuffer = (viewProjMat, shadowVPMat, model, isShadow) => {
+      const data = new Float32Array(52); // padded to a multiple of 16 bytes
+      data.set(viewProjMat, 0); data.set(shadowVPMat, 16); data.set(model, 32); data[48] = isShadow ? 1 : 0;
+      const buf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, mappedAtCreation: true });
+      new Float32Array(buf.getMappedRange()).set(data); buf.unmap(); return buf;
+    };
+    const shadowUniforms = uniformBuffer(shadowVP, shadowVP, translation(0, 0.7, 0), true);
+    const groundUniforms = uniformBuffer(viewProj, shadowVP, identity, false);
+    const cubeUniforms = uniformBuffer(viewProj, shadowVP, translation(0, 0.7, 0), false);
+    const vs = `
+      struct Uniforms { viewProj: mat4x4f, shadowVP: mat4x4f, model: mat4x4f, isShadow: f32 };
+      @group(0) @binding(0) var<uniform> u: Uniforms;
+      struct VOut { @builtin(position) clipPos: vec4<f32>, @location(0) world: vec3<f32>, @location(1) shadowDepth: f32 };
+      @vertex fn vs(@location(0) position: vec3<f32>) -> VOut {
+        let w = (u.model * vec4<f32>(position, 1.0)).xyz;
+        let sdRaw = (u.shadowVP * vec4<f32>(w, 1.0)).z;
+        let sd = sdRaw * 0.5 + 0.5; // GL ortho z is [-1,1]; WebGPU clip z is [0,1]
+        var clip = u.viewProj * vec4<f32>(w, 1.0);
+        clip.z = mix(clip.z, clip.z * 0.5 + 0.5, u.isShadow);
+        return VOut(clip, w, sd);
+      }`;
+    const depthFs = `
+      struct VOut { @builtin(position) clipPos: vec4<f32>, @location(0) world: vec3<f32>, @location(1) shadowDepth: f32 };
+      @fragment fn depthFS(v: VOut) -> @location(0) vec4<f32> { return vec4<f32>(v.shadowDepth, 0.0, 0.0, 1.0); }`;
+    const groundFs = `
+      struct Uniforms { viewProj: mat4x4f, shadowVP: mat4x4f, model: mat4x4f, isShadow: f32 };
+      @group(0) @binding(0) var<uniform> u: Uniforms;
+      @group(0) @binding(1) var shadowTex: texture_2d<f32>;
+      @group(0) @binding(2) var shadowSampler: sampler;
+      struct VOut { @builtin(position) clipPos: vec4<f32>, @location(0) world: vec3<f32>, @location(1) shadowDepth: f32 };
+      @fragment fn groundFS(v: VOut) -> @location(0) vec4<f32> {
+        let clip = (u.shadowVP * vec4<f32>(v.world, 1.0)).xyz;
+        let uv = clip.xy * 0.5 + 0.5;
+        var lit = 1.0;
+        if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
+          // textureLoad: sampling from non-uniform varying control flow is
+          // not allowed for textureSample in WGSL; texel coords are exact.
+          let base = vec2<i32>(vec2<f32>(uv * 256.0));
+          var acc = 0.0;
+          for (var k = 0; k < 4; k++) {
+            let off = vec2<i32>(select(-1, 1, k % 2 == 1), select(-1, 1, k >= 2));
+            let tc = clamp(base + off, vec2<i32>(0), vec2<i32>(255));
+            let d = textureLoad(shadowTex, tc, 0).r;
+            acc += select(1.0, 0.0, d < clip.z * 0.5 + 0.5 - 0.002);
+          }
+          lit = acc / 4.0;
+        }
+        let litCol = vec4<f32>(0.2, 0.8, 0.2, 1.0);
+        let shadCol = vec4<f32>(0.05, 0.2, 0.05, 1.0);
+        return mix(shadCol, litCol, lit);
+      }`;
+    const cubeFs = `@fragment fn cubeFS() -> @location(0) vec4<f32> { return vec4<f32>(0.9, 0.2, 0.2, 1.0); }`;
+    const vertexState = {
+      module: device.createShaderModule({ code: vs }),
+      entryPoint: 'vs',
+      buffers: [{ arrayStride: 12, attributes: [{ format: 'float32x3', offset: 0, shaderLocation: 0 }] }],
+    };
+    const depthLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
+    const groundLayout = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+    ] });
+    const depthPipeline = device.createRenderPipeline({ label: 'depth', layout: device.createPipelineLayout({ bindGroupLayouts: [depthLayout] }),
+      vertex: vertexState, fragment: { module: device.createShaderModule({ code: depthFs }), entryPoint: 'depthFS', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list' } });
+    const groundPipeline = device.createRenderPipeline({ label: 'ground', layout: device.createPipelineLayout({ bindGroupLayouts: [groundLayout] }),
+      vertex: vertexState, fragment: { module: device.createShaderModule({ code: groundFs }), entryPoint: 'groundFS', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list' } });
+    const cubePipeline = device.createRenderPipeline({ label: 'cube', layout: device.createPipelineLayout({ bindGroupLayouts: [depthLayout] }),
+      vertex: vertexState, fragment: { module: device.createShaderModule({ code: cubeFs }), entryPoint: 'cubeFS', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list' } });
+    const shadowTex = device.createTexture({ size: { width: SHADOW_RES, height: SHADOW_RES }, format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
+    const target = device.createTexture({ size: { width: W, height: H }, format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const sampler = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+    const shadowGroup = device.createBindGroup({ layout: depthLayout, entries: [{ binding: 0, resource: { buffer: shadowUniforms } }] });
+    const groundGroup = device.createBindGroup({ layout: groundLayout, entries: [
+      { binding: 0, resource: { buffer: groundUniforms } },
+      { binding: 1, resource: shadowTex.createView() },
+      { binding: 2, resource: sampler },
+    ] });
+    const cubeGroup = device.createBindGroup({ layout: depthLayout, entries: [{ binding: 0, resource: { buffer: cubeUniforms } }] });
+    const enc = device.createCommandEncoder();
+    const shadowPass = enc.beginRenderPass({ label: 'shadow',
+      colorAttachments: [{ view: shadowTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 1] }],
+    });
+    shadowPass.setPipeline(depthPipeline);
+    shadowPass.setBindGroup(0, shadowGroup);
+    shadowPass.setVertexBuffer(0, cubeVB);
+    shadowPass.setIndexBuffer(cubeIB, 'uint16');
+    shadowPass.drawIndexed(36, 1, 0);
+    shadowPass.end();
+    const mainPass = enc.beginRenderPass({ label: 'main',
+      colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+    });
+    mainPass.setPipeline(groundPipeline);
+    mainPass.setBindGroup(0, groundGroup);
+    mainPass.setVertexBuffer(0, groundVB);
+    mainPass.setIndexBuffer(groundIB, 'uint16');
+    mainPass.drawIndexed(6, 1, 0);
+    mainPass.setPipeline(cubePipeline);
+    mainPass.setBindGroup(0, cubeGroup);
+    mainPass.setVertexBuffer(0, cubeVB);
+    mainPass.setIndexBuffer(cubeIB, 'uint16');
+    mainPass.drawIndexed(36, 1, 0);
+    mainPass.end();
+    const readback = device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: target, mipLevel: 0 }, { buffer: readback, offset: 0, bytesPerRow: W * 4, rowsPerBlock: 1, rowsPerImage: H, dataLayout: { offset: 0, bytesPerRow: W * 4, rowsPerBlock: 1, rowsPerImage: H } }, { width: W, height: H });
+    device.queue.submit([enc.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    await readback.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(readback.getMappedRange());
+    const near = (a, b, t) => Math.abs(a - b) <= t;
+    let shadowed = 0, lit = 0, cubePx = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      if (near(px[i], 13, 3) && near(px[i + 1], 51, 3) && near(px[i + 2], 13, 3)) shadowed++;
+      else if (near(px[i], 51, 3) && near(px[i + 1], 204, 3) && near(px[i + 2], 51, 3)) lit++;
+      else if (near(px[i], 229, 3) && near(px[i + 1], 51, 3) && near(px[i + 2], 51, 3)) cubePx++;
+    }
+    readback.unmap(); readback.destroy();
+    const scopeError = await device.popErrorScope();
+    if (scopeError) errors.push('validation: ' + scopeError.message);
+    return { present: true, device: true, vendor: info.vendor ?? null, architecture: info.architecture ?? null,
+      isFallbackAdapter: adapter.isFallbackAdapter ?? null, width: W, height: H,
+      shadowedPixels: shadowed, litPixels: lit, cubePixels: cubePx,
+      shadowedFraction: +(shadowed / (W * H)).toFixed(4), litFraction: +(lit / (W * H)).toFixed(4),
+      errors };
+  } catch (e) {
+    try { const se = await device.popErrorScope(); if (se) errors.push('validation: ' + se.message); } catch (_) {}
+    return { present: true, device: true, error: String(e), errors };
+  }
+};
+
 const gl = document.querySelector('#gl').getContext('webgl2', { preserveDrawingBuffer: true });
 if (!gl) { log('NO_WEBGL2: WebGL2 unavailable'); result.webgl2 = 'missing'; }
 else {
