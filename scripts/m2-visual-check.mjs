@@ -155,17 +155,28 @@ async function capture(browser, api, lane) {
       if (sample.px[i] > 40 || sample.px[i + 1] > 40 || sample.px[i + 2] > 40) bright++;
     entry.sample.brightPixels = bright;
     if (bright < 100) entry.failures.push(`bright pixels=${bright} < 100 (scene not rendering?)`);
-    // Capture: WebGL2 screenshots the #gl element. WebGPU renders
-    // offscreen (frameTex) in the rAF loop and the headless surface
-    // does not reliably flip after presentTexture (element screenshots
-    // come back white/black), so WebGPU captures frameTex via the
-    // __lumenSample readback. The phone leg loads ?canvas=390x844,
-    // so both APIs render a real phone-shaped backing store there —
-    // the WebGPU phone readback is 390x844, distinct from desktop.
-    if (api === 'webgpu') {
+    // Capture: WebGPU renders offscreen (frameTex) in the rAF loop
+    // and the headless surface does not reliably flip after
+    // presentTexture (element screenshots come back white/black).
+    // WebGL2 desktop screenshots the #gl element, but the phone
+    // canvas (390x844) is taller than the emulated viewport once
+    // the HUD is above it, so element screenshots frame-shift
+    // between Windows and Ubuntu CI. Both phone lanes and WebGPU
+    // therefore capture via the __lumenSample readback — the pure
+    // drawing buffer at ?canvas=390x844, distinct from desktop.
+    // WebGL2 readPixels is bottom-up, so flip rows for that lane.
+    if (api === 'webgpu' || lane === 'phone') {
       const rb = await page.evaluate(() => window.__lumenSample());
+      let px = Buffer.from(rb.px);
+      if (api === 'webgl2') {
+        const flipped = Buffer.alloc(px.length);
+        const rowBytes = rb.w * 4;
+        for (let y = 0; y < rb.h; y++)
+          px.copy(flipped, y * rowBytes, (rb.h - 1 - y) * rowBytes, (rb.h - y) * rowBytes);
+        px = flipped;
+      }
       const rbPng = new PNG({ width: rb.w, height: rb.h });
-      rbPng.data = Buffer.from(rb.px);
+      rbPng.data = px;
       entry.png = PNG.sync.write(rbPng);
     } else {
       const el = await page.$('#gl');
