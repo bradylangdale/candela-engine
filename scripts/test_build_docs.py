@@ -22,7 +22,7 @@ class TestBuildDocs(unittest.TestCase):
         flat = [(k, n) for entries in api.values() for k, n, _ in entries]
         self.assertIn(("const", "ENGINE_VERSION"), flat)
         self.assertIn(("class", "OrbitCamera"), flat)
-        self.assertIn(("interface", "PhysicsWorld"), flat)
+        self.assertIn(("class", "PhysicsWorld"), flat)
         self.assertIn(("const", "PYTHON_MODULE"), flat)
         self.assertNotIn(("interface", "OrbitCameraTest"), flat)
         self.assertFalse(any(n.endswith("Test") for _, n in flat))
