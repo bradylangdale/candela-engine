@@ -21,7 +21,7 @@ describe("createBoxGeometry", () => {
         box.normals[v * 3 + 1],
         box.normals[v * 3 + 2],
       ];
-      expect(Math.hypot(n[0]!, n[1]!, n[2]!)).toBeCloseTo(1);
+      expect(Math.hypot(n[0] ?? 0, n[1] ?? 0, n[2] ?? 0)).toBeCloseTo(1);
       faceNormals.add(n.join(","));
     }
     expect(faceNormals.size).toBe(6);

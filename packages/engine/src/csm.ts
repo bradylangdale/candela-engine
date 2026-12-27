@@ -21,8 +21,9 @@
 
 /** Cascade count locked per Brady #141 (option B). */
 export const CASCADE_COUNT = 6;
-/** Default light-space depth range for the demo key light. */
+/** Default light-space near plane for the demo key light. */
 export const CSM_NEAR = 0.1;
+/** Default light-space far plane for the demo key light. */
 export const CSM_FAR = 30;
 /** Depth bias shared by the CPU reference and both shader twins. */
 export const CSM_BIAS = 0.003;
@@ -62,7 +63,11 @@ export function cascadeNearFar(
     throw new Error(
       `cascadeNearFar: index ${index} out of range for ${splits.length - 1} cascades`,
     );
-  return [splits[index]!, splits[index + 1]!];
+  const lo = splits[index];
+  const hi = splits[index + 1];
+  if (lo === undefined || hi === undefined)
+    throw new Error(`cascadeNearFar: missing split for index ${index}`);
+  return [lo, hi];
 }
 
 /**
@@ -75,7 +80,8 @@ export function cascadeIndexForDepth(
   splits: readonly number[],
 ): number {
   for (let i = 0; i < splits.length - 1; i++) {
-    if (lightDepth < splits[i + 1]!) return i;
+    const boundary = splits[i + 1];
+    if (boundary !== undefined && lightDepth < boundary) return i;
   }
   return splits.length - 2;
 }

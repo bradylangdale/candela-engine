@@ -158,8 +158,8 @@ describe("prefilterEquirectangular", () => {
       baseResolution: 8,
       samples: 64,
     });
-    const mirror = samplePrefiltered(env, [0, 0, 1], 0)[0]!;
-    const rough = samplePrefiltered(env, [0, 0, 1], 1)[0]!;
+    const mirror = samplePrefiltered(env, [0, 0, 1], 0)[0] ?? 0;
+    const rough = samplePrefiltered(env, [0, 0, 1], 1)[0] ?? 0;
     expect(mirror).toBeGreaterThan(1);
     expect(rough).toBeLessThan(mirror);
     expect(rough).toBeGreaterThan(0.15);
