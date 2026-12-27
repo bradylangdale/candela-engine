@@ -27,16 +27,17 @@
 - [ ] Tier 2 compute reflections (WebGPU, desktop) — post-M2 stretch, not in #142–#146
 - M2 sign-off page: `apps/web/m2-demo.html` (#154/PR #156) — combined IBL + probes + CSM 6 + SSAO (WebGPU) + bake on both lanes, WebGL2 Tier 0 / WebGPU Tier 1, orbit camera, golden visual gate (`scripts/m2-visual-check.mjs`).
 
-## M3 — Physics — build issues #166–#169 (filed 2026-12-27; #166 Ready head, rest Backlog; ADR-005 Rapier, fixed step 1/60 + interpolation default)
+## M3 — Physics — closed 2026-12-27 (#166–#169 closed, PRs #171–#174 all APPROVED, milestone closed 4/0)
 - [x] Rapier world, fixed-step accumulator, interpolation — #166 (PR #171)
 - [x] Bodies/colliders/joints — #167 (PR #172)
 - [x] Collision events — #168 (PR #173)
-- [x] Debug draw + physics-driven camera demo (M3 gate) — #169 (PR pending)
+- [x] Debug draw + physics-driven camera demo (M3 gate) — #169 (PR #174)
 
-## M4 — Python scripting
-- [ ] `lumen` Python API (spawn, transform, physics, input, animate)
-- [ ] Hot reload in dev, worker isolation, error overlay
-- [ ] Example scripts: physics sandbox, light playground
+## M4 — Python scripting — decision #175 filed 2026-12-27, #176 Ready head (build issues #176–#179)
+- [ ] PythonBridge worker + `lumen` module — load/run, spawn/move/rotate — #176
+- [ ] Typed API: `physics.add_body`, `input.on`, `animate` tick handlers — #177
+- [ ] Hot reload (dev) + error overlay — #178
+- [ ] Demo gate: physics sandbox + light playground, both lanes + golden — #179
 
 ## M5 — Platforms
 - [ ] PWA (installable, offline)
