@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  BAKE_CASCADE_COUNT,
+  BAKE_PROBE_CAP,
   bakeKey,
   bakeScene,
   bakeWithCache,
-  BAKE_CASCADE_COUNT,
-  BAKE_PROBE_CAP,
   loadBake,
   manifestToJSON,
   parseManifestJSON,
@@ -15,11 +15,12 @@ import { CASCADE_COUNT, cascadeSplits } from "./csm";
 import { PROBE_CAP } from "./probes";
 
 const constantRadiance = () => [1, 1, 1] as [number, number, number];
-const gradientRadiance = (dir: readonly [number, number, number]) => [
-  2 * Math.max(0, dir[1]),
-  1.2 * Math.max(0, dir[1]),
-  0.6 * Math.max(0, dir[1]),
-] as [number, number, number];
+const gradientRadiance = (dir: readonly [number, number, number]) =>
+  [
+    2 * Math.max(0, dir[1]),
+    1.2 * Math.max(0, dir[1]),
+    0.6 * Math.max(0, dir[1]),
+  ] as [number, number, number];
 
 describe("M2-5 bake (#146) — offline irradiance + shadow data", () => {
   it("locks caps to the merged engine constants (2048 / 6)", () => {
@@ -38,8 +39,8 @@ describe("M2-5 bake (#146) — offline irradiance + shadow data", () => {
     expect(manifest.probeCount).toBe(1);
     expect(manifest.cascadeCount).toBe(6);
     expect(manifest.splits).toEqual(cascadeSplits(0.1, 30, 6));
-    const up = probes.lookup([0, 0, 0], [0, 1, 0])!;
-    const down = probes.lookup([0, 0, 0], [0, -1, 0])!;
+    const up = probes.lookup([0, 0, 0], [0, 1, 0]) ?? [0, 0, 0];
+    const down = probes.lookup([0, 0, 0], [0, -1, 0]) ?? [0, 0, 0];
     expect(up[0]).toBeGreaterThan(down[0] * 3);
     expect(up[1]).toBeGreaterThan(down[1] * 3);
   });
@@ -47,10 +48,13 @@ describe("M2-5 bake (#146) — offline irradiance + shadow data", () => {
   it("constant radiance bakes to π irradiance on every probe", () => {
     const { probes } = bakeScene({
       radiance: constantRadiance,
-      probePositions: [[0, 0, 0], [2, 0, 0]],
+      probePositions: [
+        [0, 0, 0],
+        [2, 0, 0],
+      ],
     });
     for (const p of probes.probes) {
-      const irr = probes.lookup(p.position, [0, 1, 0])!;
+      const irr = probes.lookup(p.position, [0, 1, 0]) ?? [0, 0, 0];
       for (const c of irr) expect(c).toBeCloseTo(Math.PI, 1);
     }
   });
@@ -59,13 +63,14 @@ describe("M2-5 bake (#146) — offline irradiance + shadow data", () => {
     expect(() =>
       bakeScene({
         radiance: constantRadiance,
-        probePositions: Array.from({ length: BAKE_PROBE_CAP + 1 }, (_, i) => [
-          i,
-          0,
-          0,
-        ] as [number, number, number]),
+        probePositions: Array.from(
+          { length: BAKE_PROBE_CAP + 1 },
+          (_, i) => [i, 0, 0] as [number, number, number],
+        ),
       }),
-    ).toThrow(`bake: probe count ${BAKE_PROBE_CAP + 1} exceeds cap ${BAKE_PROBE_CAP}`);
+    ).toThrow(
+      `bake: probe count ${BAKE_PROBE_CAP + 1} exceeds cap ${BAKE_PROBE_CAP}`,
+    );
     expect(() =>
       bakeScene({
         radiance: constantRadiance,
@@ -82,12 +87,15 @@ describe("M2-5 bake (#146) — offline irradiance + shadow data", () => {
   it("roundtrip: loadBake decodes probes + lightmap from the payload", () => {
     const baked = bakeScene({
       radiance: gradientRadiance,
-      probePositions: [[0, 0, 0], [1, 0, 0]],
+      probePositions: [
+        [0, 0, 0],
+        [1, 0, 0],
+      ],
     });
     const loaded = loadBake(baked.manifest, baked.payload);
     expect(loaded.probes.size).toBe(2);
     expect(loaded.lightmap.length).toBe(4 * 4 * 3);
-    const up = loaded.probes.lookup([0, 0, 0], [0, 1, 0])!;
+    const up = loaded.probes.lookup([0, 0, 0], [0, 1, 0]) ?? [0, 0, 0];
     expect(up[0]).toBeGreaterThan(0);
     // Lightmap texels are finite and positive (up-facing irradiance).
     for (const v of loaded.lightmap) expect(v).toBeGreaterThan(0);
@@ -107,9 +115,9 @@ describe("M2-5 bake (#146) — offline irradiance + shadow data", () => {
     expect(() =>
       loadBake({ ...baked.manifest, version: 99 as 1 }, baked.payload),
     ).toThrow("bake: unsupported version 99");
-    expect(() =>
-      loadBake(baked.manifest, baked.payload.slice(0, -1)),
-    ).toThrow(/payload length/);
+    expect(() => loadBake(baked.manifest, baked.payload.slice(0, -1))).toThrow(
+      /payload length/,
+    );
     const flipped = baked.payload.slice();
     flipped[20] = (flipped[20] ?? 0) ^ 0xff;
     expect(() => loadBake(baked.manifest, flipped)).toThrow(
@@ -130,7 +138,10 @@ describe("M2-5 bake (#146) — offline irradiance + shadow data", () => {
     });
     const parsed = parseManifestJSON(manifestToJSON(baked.manifest));
     expect(parsed.checksum).toBe(baked.manifest.checksum);
-    const loaded = loadBake(parsed, payloadFromBase64(payloadToBase64(baked.payload)));
+    const loaded = loadBake(
+      parsed,
+      payloadFromBase64(payloadToBase64(baked.payload)),
+    );
     expect(loaded.probes.size).toBe(1);
     expect(() => parseManifestJSON("not json")).toThrow(
       "bake: manifest is not valid JSON",

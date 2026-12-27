@@ -27,6 +27,14 @@
  * the stale 1024/4 defaults that predate #143/#144.
  */
 
+import {
+  CASCADE_COUNT,
+  CSM_BIAS,
+  CSM_FAR,
+  CSM_NEAR,
+  CSM_RESOLUTION,
+  cascadeSplits,
+} from "./csm";
 import type { Vec3 } from "./math";
 import {
   bakeProbe,
@@ -34,18 +42,10 @@ import {
   fromHalfFloat,
   PROBE_CAP,
   ProbeSet,
-  sampleSH2,
   SH2_COEFFS,
+  sampleSH2,
   toHalfFloat,
 } from "./probes";
-import {
-  CASCADE_COUNT,
-  cascadeSplits,
-  CSM_BIAS,
-  CSM_FAR,
-  CSM_NEAR,
-  CSM_RESOLUTION,
-} from "./csm";
 
 /** Bake format version. Bump on any payload-layout change. */
 export const BAKE_VERSION = 1;
@@ -58,6 +58,7 @@ export const BAKE_LIGHTMAP_SIZE = 4;
 /** Ground half-extent the lightmap grid covers (matches demo ground). */
 export const BAKE_LIGHTMAP_EXTENT = 4;
 
+/** Inputs for one offline bake: radiance sampler, probe positions, light range. */
 export interface BakeInput {
   /** Radiance sampler over unit directions (e.g. the IBL env). */
   radiance: (dir: Vec3) => [number, number, number];
@@ -70,6 +71,7 @@ export interface BakeInput {
   lightmapSize?: number;
 }
 
+/** Versioned JSON manifest describing a baked scene (see bakeScene). */
 export interface BakeManifest {
   version: typeof BAKE_VERSION;
   probeCount: number;
@@ -87,6 +89,7 @@ export interface BakeManifest {
   checksum: number;
 }
 
+/** A baked scene: manifest, binary payload, and decoded probe set. */
 export interface BakeResult {
   manifest: BakeManifest;
   payload: Uint8Array;
@@ -106,7 +109,11 @@ function fnv1a(bytes: Uint8Array): number {
 }
 
 /** Stable cache key from probe positions + light range. */
-export function bakeKey(probePositions: Vec3[], near: number, far: number): string {
+export function bakeKey(
+  probePositions: Vec3[],
+  near: number,
+  far: number,
+): string {
   const parts = probePositions.map((p) => p.map((v) => v.toFixed(4)).join(","));
   return `bake:${BAKE_VERSION}:${near.toFixed(4)}:${far.toFixed(4)}:${parts.join("|")}`;
 }
@@ -145,9 +152,13 @@ export function bakeScene(input: BakeInput): BakeResult {
   let offset = 0;
   for (const probe of probes.probes) {
     for (let c = 0; c < 3; c++)
-      view.setFloat32(offset + c * 4, probe.position[c]!, true);
+      view.setFloat32(offset + c * 4, probe.position[c] ?? 0, true);
     for (let i = 0; i < SH2_COEFFS * 3; i++)
-      view.setUint16(offset + 12 + i * 2, toHalfFloat(probe.coefficients[i]!), true);
+      view.setUint16(
+        offset + 12 + i * 2,
+        toHalfFloat(probe.coefficients[i] ?? 0),
+        true,
+      );
     offset += PROBE_RECORD_BYTES;
   }
   // Lightmap: up-facing irradiance from the nearest probe per texel.
@@ -161,7 +172,7 @@ export function bakeScene(input: BakeInput): BakeResult {
         ((ty + 0.5) / lightmapSize) * BAKE_LIGHTMAP_EXTENT * 2;
       const irr = probes.lookup([x, 0, z], [0, 1, 0]) ?? [0, 0, 0];
       for (let c = 0; c < 3; c++)
-        view.setFloat32(offset + c * 4, irr[c]!, true);
+        view.setFloat32(offset + c * 4, irr[c] ?? 0, true);
       offset += 12;
     }
   }
@@ -186,6 +197,7 @@ export function bakeScene(input: BakeInput): BakeResult {
   return { manifest, payload, probes };
 }
 
+/** Validated bake decoded from a manifest + payload pair. */
 export interface LoadedBake {
   manifest: BakeManifest;
   probes: ProbeSet;
@@ -221,7 +233,7 @@ export function loadBake(
       `bake: cascade count ${manifest.cascadeCount} != splits-1 (${manifest.splits.length - 1})`,
     );
   for (let i = 1; i < manifest.splits.length; i++)
-    if (!(manifest.splits[i]! > manifest.splits[i - 1]!))
+    if (!((manifest.splits[i] ?? 0) > (manifest.splits[i - 1] ?? 0)))
       throw new Error("bake: splits not strictly increasing");
 
   const view = new DataView(payload.buffer);
@@ -237,22 +249,19 @@ export function loadBake(
     for (let i = 0; i < coeffs.length; i++)
       coeffs[i] = fromHalfFloat(view.getUint16(base + 12 + i * 2, true));
     for (let i = 0; i < coeffs.length; i++)
-      if (!Number.isFinite(coeffs[i]!))
+      if (!Number.isFinite(coeffs[i] ?? NaN))
         throw new Error(`bake: non-finite coefficient ${i} in probe ${p}`);
     probes.add(createProbe(position, coeffs));
   }
   const lightmap = new Float32Array(manifest.lightmap.floats);
   for (let i = 0; i < lightmap.length; i++)
-    lightmap[i] = view.getFloat32(
-      manifest.lightmap.offset + i * 4,
-      true,
-    );
+    lightmap[i] = view.getFloat32(manifest.lightmap.offset + i * 4, true);
   return { manifest, probes, lightmap };
 }
 
 /** Serialize a manifest to JSON (the on-disk manifest half). */
 export function manifestToJSON(manifest: BakeManifest): string {
-  return JSON.stringify(manifest, null, 2) + "\n";
+  return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
 /** Parse a manifest from JSON, validating shape and version. */
