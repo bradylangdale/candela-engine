@@ -1,0 +1,226 @@
+<!doctype html>
+<!-- M2 gate demo (#141/#142 follow-up): separate from the locked M1
+     demo (apps/web/demo.html — untouched). One unit cube, six faces
+     each a different flat color (#129 table), lit ONLY by a
+     prefiltered-style cube texture built in-page from a gradient
+     equirect source: base mip 64px/face, mip levels 32/16/8/4 by
+     box-averaging (roughness LOD, mirroring #42 prefilterEquirectangular
+     + samplePrefiltered semantics). Fragment shader samples the cube
+     texture with textureLod by roughness (specular) and at the roughest
+     mip (diffuse) — the same contract as the WGSL/GLSL IBL pair in
+     packages/engine/src/shaders.ts (textureSampleLevel / textureLod
+     under LUMEN_IBL). Roughness comes from ?rough=0..1 (default 0.9);
+     the check script renders rough vs glossy and asserts the frames
+     differ, proving LOD actually selects different mips.
+     Debug contract: window.__lumen = { frame, drawCalls: 1,
+     triangles: 12, ok, glError, roughness, mipLevels } after each
+     frame; window.__lumenFrame increments per frame. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen M2 — IBL cube demo (#142)</title>
+<style>body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}pre{background:#161b22;color:#e6edf3;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}canvas{display:block;background:#000}.site-header,.site-footer{border:1px solid #30363d;border-radius:8px;padding:.6rem 1rem;margin:1rem 0;background:#161b22}.site-header a,.site-footer a{color:#58a6ff}</style></head>
+<body>
+<header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Lumen Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a></header>
+<h1>Lumen M2 — IBL cube (prefiltered mip chain)</h1>
+<p>One cube, per-face colors, lit only by the in-page prefiltered cube
+texture. Try <code>?rough=0.05</code> (glossy, sharp mip) vs
+<code>?rough=0.9</code> (rough, blurred mip).</p>
+<canvas id="gl" width="480" height="480"></canvas>
+<pre id="out">running…</pre>
+<script type="module">
+const out = document.querySelector('#out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+const roughness = Math.min(1, Math.max(0, Number(new URLSearchParams(location.search).get('rough') ?? '0.9') || 0.9));
+// Face colors: distinct primaries/secondaries, exact 0/1 channels.
+const FACE_COLORS = {
+  '+Z': [1, 0, 0], '-Z': [0, 1, 0], '+X': [0, 0, 1],
+  '-X': [1, 1, 0], '+Y': [1, 0, 1], '-Y': [0, 1, 1],
+};
+function cubeGeometry(h) {
+  const pos = [], nor = [], col = [], idx = [];
+  const faces = [
+    ['+Z', [0,0,1],  [[-h,-h,h],[h,-h,h],[h,h,h],[-h,h,h]]],
+    ['-Z', [0,0,-1], [[h,-h,-h],[-h,-h,-h],[-h,h,-h],[h,h,-h]]],
+    ['+X', [1,0,0],  [[h,-h,h],[h,-h,-h],[h,h,-h],[h,h,h]]],
+    ['-X', [-1,0,0], [[-h,-h,-h],[-h,-h,h],[-h,h,h],[-h,h,-h]]],
+    ['+Y', [0,1,0],  [[-h,h,h],[h,h,h],[h,h,-h],[-h,h,-h]]],
+    ['-Y', [0,-1,0], [[h,-h,-h],[h,-h,h],[-h,-h,-h],[-h,-h,h]]],
+  ];
+  for (const [name, n, corners] of faces) {
+    const base = pos.length / 3;
+    for (const c of corners) { pos.push(...c); nor.push(...n); col.push(...FACE_COLORS[name]); }
+    idx.push(base, base+1, base+2, base, base+2, base+3);
+  }
+  const interleaved = new Float32Array(pos.length / 3 * 9);
+  for (let v = 0; v < pos.length / 3; v++)
+    interleaved.set([...pos.slice(v*3, v*3+3), ...nor.slice(v*3, v*3+3), ...col.slice(v*3, v*3+3)], v * 9);
+  return { data: interleaved, indices: new Uint16Array(idx) };
+}
+const sub = (a,b) => a.map((v,i) => v-b[i]);
+const norm = v => { const l = Math.hypot(...v); return v.map(x => x/l); };
+function lookAt(eye, target, up) {
+  const f = norm(sub(target, eye));
+  const r = norm([f[1]*up[2]-f[2]*up[1], f[2]*up[0]-f[0]*up[2], f[0]*up[1]-f[1]*up[0]]);
+  const u = [r[1]*f[2]-r[2]*f[1], r[2]*f[0]-r[0]*f[2], r[0]*f[1]-r[1]*f[0]];
+  const m = new Float32Array(16);
+  m[0]=r[0]; m[4]=r[1]; m[8]=r[2]; m[1]=u[0]; m[5]=u[1]; m[9]=u[2];
+  m[2]=-f[0]; m[6]=-f[1]; m[10]=-f[2];
+  m[12]=-(r[0]*eye[0]+r[1]*eye[1]+r[2]*eye[2]);
+  m[13]=-(u[0]*eye[0]+u[1]*eye[1]+u[2]*eye[2]);
+  m[14]=f[0]*eye[0]+f[1]*eye[1]+f[2]*eye[2]; m[15]=1;
+  return m;
+}
+function perspective(fovY, aspect, near, far) {
+  const f = 1/Math.tan(fovY/2), m = new Float32Array(16);
+  m[0]=f/aspect; m[5]=f; m[10]=(far+near)/(near-far); m[11]=-1;
+  m[14]=2*far*near/(near-far); return m;
+}
+function multiply(a, b) {
+  const o = new Float32Array(16);
+  for (let c=0;c<4;c++) for (let r=0;r<4;r++) { let s=0; for (let k=0;k<4;k++) s += a[k*4+r]*b[c*4+k]; o[c*4+r]=s; }
+  return o;
+}
+// Gradient equirect source: bright warm top, cool horizon, dark floor.
+function equirectSample(dir) {
+  const t = Math.min(1, Math.max(-1, dir[1])); // +Y up
+  const top = [1.0, 0.85, 0.55], horizon = [0.30, 0.45, 0.70], floor = [0.08, 0.08, 0.12];
+  const c = t > 0 ? top.map((v,i) => v*(t) + horizon[i]*(1-t))
+                  : horizon.map((v,i) => v*(1+t) + floor[i]*(-t));
+  // Horizontal sun spot toward +X/+Z: sharp in mip 0, averaged away in
+  // the rough mips, so glossy and rough frames actually differ.
+  const sun = [-0.6, 0.35, -0.7], sl = Math.hypot(...sun);
+  const spot = Math.max(0, (dir[0]*sun[0] + dir[1]*sun[1] + dir[2]*sun[2]) / sl);
+  return c.map((v, i) => Math.min(2.2, v + spot * spot * [1.8, 1.4, 0.8][i]));
+}
+// Cube-face direction: face index 0..5 = +X,-X,+Y,-Y,+Z,-Z (WebGL2 order).
+function faceDir(face, u, v) {
+  switch (face) {
+    case 0: return norm([1, -v, u]);   // +X: u->+Z, v->+Y (v up in texel space below)
+    case 1: return norm([-1, -v, -u]); // -X
+    case 2: return norm([u, 1, v]);    // +Y
+    case 3: return norm([u, -1, -v]);  // -Y
+    case 4: return norm([u, -v, 1]);   // +Z
+    default: return norm([-u, -v, -1]);// -Z
+  }
+}
+function downsample(src, sw, sh, dw, dh) {
+  const dst = new Uint8Array(dw * dh * 4);
+  const sx = sw / dw, sy = sh / dh;
+  for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) {
+    let r=0,g=0,b=0,n=0;
+    for (let oy = 0; oy < Math.max(1, Math.round(sy)); oy++) for (let ox = 0; ox < Math.max(1, Math.round(sx)); ox++) {
+      const px = Math.min(sw-1, Math.floor((x+0.5)*sx + ox - sx/2 + 0.5));
+      const py = Math.min(sh-1, Math.floor((y+0.5)*sy + oy - sy/2 + 0.5));
+      const i = (py*sw+px)*4; r += src[i]; g += src[i+1]; b += src[i+2]; n++;
+    }
+    const d = (y*dw+x)*4; dst[d]=Math.round(r/n); dst[d+1]=Math.round(g/n); dst[d+2]=Math.round(b/n); dst[d+3]=255;
+  }
+  return dst;
+}
+const gl = document.querySelector('#gl').getContext('webgl2', { preserveDrawingBuffer: true });
+if (!gl) { log('NO_WEBGL2'); window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no webgl2', roughness, mipLevels: 0 }; }
+else {
+  // Build cube faces 64px, then mip levels 32/16/8/4 by averaging.
+  const BASE = 64;
+  const facePixels = [];
+  for (let face = 0; face < 6; face++) {
+    const px = new Uint8Array(BASE * BASE * 4);
+    for (let y = 0; y < BASE; y++) for (let x = 0; x < BASE; x++) {
+      const u = (x + 0.5) / BASE * 2 - 1, v = (y + 0.5) / BASE * 2 - 1;
+      const c = equirectSample(faceDir(face, u, -v)); // flip v: texture row 0 is bottom in GL texel space
+      const i = (y * BASE + x) * 4;
+      px[i] = Math.round(c[0]*255); px[i+1] = Math.round(c[1]*255); px[i+2] = Math.round(c[2]*255); px[i+3] = 255;
+    }
+    facePixels.push(px);
+  }
+   const LEVELS = [BASE, 32, 16, 8, 4];
+  // levelPixels[lvl][face] = Uint8Array for that mip, built top-down.
+  const levelPixels = [facePixels];
+  for (let lvl = 1; lvl < LEVELS.length; lvl++) {
+    const prevSize = LEVELS[lvl-1], size = LEVELS[lvl];
+    const level = [];
+    for (let face = 0; face < 6; face++)
+      level.push(downsample(levelPixels[lvl-1][face], prevSize, prevSize, size, size));
+    levelPixels.push(level);
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
+  for (let lvl = 0; lvl < LEVELS.length; lvl++)
+    for (let face = 0; face < 6; face++) {
+      gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, lvl, gl.RGBA,
+        LEVELS[lvl], LEVELS[lvl], 0, gl.RGBA, gl.UNSIGNED_BYTE, levelPixels[lvl][face]);
+    }
+  // SwiftShader/ANGLE needs generateMipmap after explicit texImage2D
+  // uploads to register the mip chain for LINEAR_MIPMAP_LINEAR sampling.
+  gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const vs = `#version 300 es
+    layout(location=0) in vec3 position; layout(location=1) in vec3 faceNormal; layout(location=2) in vec3 faceColor;
+    uniform mat4 viewProj; out vec3 vNormal; out vec3 vColor; out vec3 vWorldPos;
+    void main(){ vNormal = faceNormal; vColor = faceColor; vWorldPos = position;
+      gl_Position = viewProj * vec4(position, 1.0); }`;
+  const fs = `#version 300 es
+    precision highp float;
+    uniform samplerCube uEnvTex; uniform float uRoughness; uniform float uMaxLevel; uniform vec3 uCameraPos;
+    in vec3 vNormal; in vec3 vColor; in vec3 vWorldPos; out vec4 fragColor;
+    void main(){
+      vec3 n = normalize(vNormal);
+      vec3 viewDir = normalize(vWorldPos - uCameraPos);
+      vec3 refl = reflect(viewDir, n);
+      vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
+      vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
+      vec3 lit = diff * 0.4 + spec * 1.2;
+      fragColor = vec4(vColor * (0.15 + lit), 1.0); }`;
+  const prog = gl.createProgram();
+  for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { log('SHADER', gl.getShaderInfoLog(s)); console.log('SHADERLOG', gl.getShaderInfoLog(s)); }
+  }
+  gl.linkProgram(prog); gl.useProgram(prog);
+  const geo = cubeGeometry(0.5);
+  const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, geo.data, gl.STATIC_DRAW);
+  const ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, 'position');
+  const aNor = gl.getAttribLocation(prog, 'faceNormal');
+  const aCol = gl.getAttribLocation(prog, 'faceColor');
+  const uVP = gl.getUniformLocation(prog, 'viewProj');
+  const uRough = gl.getUniformLocation(prog, 'uRoughness');
+  const uMaxLvl = gl.getUniformLocation(prog, 'uMaxLevel');
+  const uCam = gl.getUniformLocation(prog, 'uCameraPos');
+  gl.enable(gl.DEPTH_TEST);
+  gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+  // Three-face view: azimuth pi/4, polar 1.2, distance 5 (visual-gate view).
+  const az = Math.PI / 4, polar = 1.2, dist = 5;
+  const eye = [dist * Math.sin(polar) * Math.cos(az), dist * Math.cos(polar), dist * Math.sin(polar) * Math.sin(az)];
+  const vp = multiply(perspective(Math.PI/3, 1, 0.1, 100), lookAt(eye, [0,0,0], [0,1,0]));
+  let frame = 0;
+  function render() {
+    gl.clearColor(0.02, 0.04, 0.12, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix4fv(uVP, false, vp);
+    gl.uniform1f(uRough, roughness);
+    gl.uniform1f(uMaxLvl, LEVELS.length - 1);
+    gl.uniform3fv(uCam, new Float32Array(eye));
+    gl.uniform1i(gl.getUniformLocation(prog, 'uEnvTex'), 0);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
+    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 36, 0);
+    gl.vertexAttribPointer(aNor, 3, gl.FLOAT, false, 36, 12);
+    gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 36, 24);
+    gl.enableVertexAttribArray(aPos); gl.enableVertexAttribArray(aNor); gl.enableVertexAttribArray(aCol);
+    gl.drawElements(gl.TRIANGLES, geo.indices.length, gl.UNSIGNED_SHORT, 0);
+    let err = null; while ((err = gl.getError()) !== gl.NO_ERROR) {}
+    frame++;
+    window.__lumenFrame = frame;
+    window.__lumen = { frame, drawCalls: 1, triangles: 12, ok: err === gl.NO_ERROR,
+      glError: err === gl.NO_ERROR ? null : '0x' + err.toString(16), roughness, mipLevels: LEVELS.length };
+    requestAnimationFrame(render);
+  }
+  render();
+  log('READY roughness=' + roughness + ' mipLevels=' + LEVELS.length);
+}
+</script>
+<footer class="site-footer">Lumen Engine &mdash; <a href="https://bradylangdale.github.io/lumen-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/lumen-engine">GitHub</a></footer>
+</body></html>

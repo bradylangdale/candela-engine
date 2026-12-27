@@ -11,9 +11,11 @@ on:
   pull_request:
     paths:
       - 'apps/web/demo.html'
+      - 'apps/web/m2-ibl-demo.html'
       - 'packages/engine/src/**'
       - 'spikes/m0/**'
       - 'scripts/visual-check.mjs'
+      - 'scripts/m2-ibl-check.mjs'
       - 'scripts/post-visual-report.py'
       - '.github/workflows/visual.yml'
   workflow_dispatch:
@@ -35,6 +37,8 @@ jobs:
       - name: Visual gate (desktop 960x540 + phone 390x844 DPR 2)
         id: visual
         run: node scripts/visual-check.mjs --out visual-check.json --out-dir visual-check
+      - name: M2 IBL gate (roughness LOD vs glossy, WebGL2/SwiftShader)
+        run: node scripts/m2-ibl-check.mjs --out m2-ibl-check.json
       - name: Upload visual artifacts
         if: always()
         uses: actions/upload-artifact@v4
