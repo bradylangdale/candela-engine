@@ -25,6 +25,7 @@
 - [ ] Cascaded shadow maps + PCF (4 cascades) — #144
 - [ ] SSAO (Tier 1, WebGPU) — #145
 - [ ] Tier 2 compute reflections (WebGPU, desktop) — post-M2 stretch, not in #142–#146
+- M2 sign-off page: `apps/web/m2-demo.html` (#154/PR #156) — combined IBL + probes + CSM 6 + SSAO (WebGPU) + bake on both lanes, WebGL2 Tier 0 / WebGPU Tier 1, orbit camera, golden visual gate (`scripts/m2-visual-check.mjs`).
 
 ## M3 — Physics
 - [ ] Rapier world, fixed-step accumulator, interpolation

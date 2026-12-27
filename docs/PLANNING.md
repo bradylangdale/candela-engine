@@ -40,7 +40,7 @@ without re-debate. `PM decision:` recorded on #82, #81, #83).
 |---|---|---|---|
 | M0 Spike | Page reports WebGPU/WebGL2 + Pyodide load, draws a triangle, runs `print` from Python | **Met (per-spike), closed 2026-12-24** | Probe #26, triangle #28, Pyodide #29, perf harness #31, Android check #27 — all merged, reviewer `Approved:`, PM opinion. Caveat: proof is four separate pages in `spikes/m0/`, not one unified demo page; no recorded phone+desktop run in the repo. Unified-page debt folds into the M1-8 smoke demo (#46) instead of blocking M1. |
 | M1 Core | PBR box scene, orbit camera, forward+ renderer, HDR/tonemap | **Build in progress — 7 of 8 build issues closed** | Scope note #25 → docs/M1-CORE-SCOPE.md. Merged/closed 2026-12-24: #39 scene graph (#49), #40 glTF (#54), #41 PBR (#50), #42 HDR env (#63), #43 forward+ (#53), #44 clustered lights (#60), #45 orbit/input (#58), #61 cluster fill pass (closed on #60/#64). Open: #46 M1 gate — PR #67 browser demo page merged 23:42Z (8 clustered lights + HDR env + __lumen*__ contract, headless fps 60/drawCalls 2 indicative only); still needs manual desktop Chrome + iPhone verification + perf note recorded. #57 nightly Android emulator closed 2026-12-25: PR #66 merged 23:43Z, first live run green via PR #69 (merged 01:18:50Z, ba83d7a, head c13f9ff) — branch run 51698264128 (probe frames=32, demo frames=55), main confirmation 51700704055 (probe frames=23). #70 superseded/closed on the same fixes. #51 real devices backlogged (decision recorded). Infra: #18 Docker CI/merge gate, #30 coding standards. |
-| M2 Lighting | Tier 0/1 GI: IBL, probes, SSAO, CSM shadows; light-bake tool | M2-0 plan filed (#141: ADR-008 defaults, locked as probe cap ≤2048/scene SH2, CSM 6 cascades (log/uniform mean split) + PCF reusing the M1 shadow pass, IBL reuses the #42 mip chain, SSAO Tier 1 only, offline light-bake). Build issues #142–#146 done (#146 bake merged via this PR); #142 IBL in progress: WGSL + GLSL both sample the cached #42 prefiltered mip chain by roughness LOD, renderer plan records the IBL descriptor from the `EnvCache` chain (no per-frame prefilter). M1 closed 2026-12-26 (#46 sign-off, PR #140). Perf budget: desktop ≥60 fps @1080p, mobile ≥30 fps @720p, <100 draw calls. | Shadows/probes/SSAO/bake are explicitly M2 in the M1 scope note. Plan after M1-8 demo exists. |
+| M2 Lighting | Tier 0/1 GI: IBL, probes, SSAO, CSM shadows; light-bake tool | M2-0 plan filed (#141: ADR-008 defaults, locked as probe cap ≤2048/scene SH2, CSM 6 cascades (log/uniform mean split) + PCF reusing the M1 shadow pass, IBL reuses the #42 mip chain, SSAO Tier 1 only, offline light-bake). Build issues #142–#146 done (#146 bake merged via PR #155, gated there, not this PR #156); #142 IBL in progress: WGSL + GLSL both sample the cached #42 prefiltered mip chain by roughness LOD, renderer plan records the IBL descriptor from the `EnvCache` chain (no per-frame prefilter). M1 closed 2026-12-26 (#46 sign-off, PR #140). Perf budget: desktop ≥60 fps @1080p, mobile ≥30 fps @720p, <100 draw calls. | Shadows/probes/SSAO/bake are explicitly M2 in the M1 scope note. Plan after M1-8 demo exists. |
 | M3 Physics | Rapier world, rigid bodies, joints, collision events, debug draw | Not started | ADR-005 (Rapier). Plan after M1. |
 | M4 Python | Pyodide bridge: spawn/move/rotate/animate, hot reload, typed API | Not started | ADR-004 (Pyodide worker). M0 #4 proved `print` + load time only. |
 | M5 Platforms | Tauri desktop + Capacitor Android run M1–M4 demo; PWA installable | Not started | ADR-006. |
@@ -95,13 +95,24 @@ Proposed in ADR-008; Brady overrides in-thread on #141.
 | #143 M2-2 probes | Manual + baked SH2 probes, ≤2048/scene cap, both twins | p2 | #142 | **In Progress** — SH2 CPU reference + WGSL/GLSL twins + headless demo check |
 | #144 M2-3 CSM | 4 cascades, practical split, PCF, reusing the M1 shadow pass | p2 | #142 | Backlog |
 | #145 M2-4 SSAO | Tier 1 screen-space SSAO, WebGPU lane only | p2 | #143 | Backlog |
-| #146 M2-5 bake | Offline light-bake tool: static irradiance + shadow data, versioned format | p2 | #142–#145 | **Done** — bake.ts (versioned manifest + binary payload, checksum-validated load, cache), m2-bake-demo.html + m2-bake-check both lanes, caps locked 2048 probes / 6 cascades |
+| #146 M2-5 bake | Offline light-bake tool: static irradiance + shadow data, versioned format | p2 | #142–#145 | **Done** — bake.ts (versioned manifest + binary payload, checksum-validated load, cache), m2-bake-demo.html + m2-bake-check both lanes, caps locked 2048 probes / 6 cascades; merged via PR #155 |
 
 Sequence: #142 → #143/#144 in parallel → #145 → #146 last.
 Promote Backlog → Ready as dependencies close. M2 closes only
 when #146's demo proof runs on both lanes with counters
 truthful and drawCalls <100 — plan filed alone does not close
 the milestone.
+
+M2 sign-off page: `apps/web/m2-demo.html` (#154, PR #156) —
+combined IBL + baked SH2 probes + CSM 6 cascades (log/uniform
+mean splits, PCF4, per-cascade bias) + SSAO (WebGPU only) +
+offline bake, WebGL2 Tier 0 / WebGPU Tier 1, orbit camera
+(`__lumenSetCamera`), headless via `__lumen` counters and
+`__lumenSample` readback. Golden visual gate:
+`scripts/m2-visual-check.mjs` (`tests/visual/golden/m2-*.png`,
+regenerated only via `--update-golden`), wired into
+`.github/workflows/visual.yml`. Sign-off acceptance tracked
+on #157; #146 marked Done once PR #155 merges.
 
 ## Testing overhaul (filed 2026-12-25, Brady)
 
