@@ -20,7 +20,7 @@
 <script type="module">
 import { FACE_COLORS, FACE_NORMALS, sub, norm, lookAt, perspective, multiply, cubeGeometry } from './shared.js';
 import { envRadiance, sh2Basis, fibonacci, sampleSH2 } from './shared.js';
-import { fixedCameraMatrices } from './shared.js';
+import { fixedCameraMatrices, drawPass as drawPassShared } from './shared.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
@@ -164,15 +164,7 @@ if (api === 'webgpu') {
       uniformData.set(vp, 0);
       uniformData[16] = eye[0]; uniformData[17] = eye[1]; uniformData[18] = eye[2];
       let frame = 0; let sampling = false;
-      function drawPass(tex) {
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }], depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
-        device.queue.writeBuffer(uniformBuffer, 0, uniformData.buffer);
-        pass.setPipeline(pipeline); pass.setBindGroup(0, bindGroup);
-        pass.setVertexBuffer(0, vbo); pass.setIndexBuffer(ibo, 'uint16');
-        pass.drawIndexed(36, 1, 0); pass.end();
-        return encoder;
-      }
+      const drawPass = (tex) => drawPassShared({ device, depthTex, uniformBuffer, uniformData, pipeline, bindGroup, vbo, ibo }, tex);
       function renderFrame() {
         if (sampling) return;
         try {
