@@ -40,11 +40,12 @@ import {
   type PointLight,
 } from "./clusters";
 import type { Backend, BufferHandle, RenderDevice } from "./device";
+import type { PrefilteredEnv } from "./env";
 import type { Mat4, Vec3 } from "./math";
 import type { Node } from "./node";
 import { type PBRParams, resolveColorTarget } from "./pbr";
 import type { GeometryData } from "./primitives";
-import { glslPbrFor, wgslPbrFor } from "./shaders";
+import { glslPbrFor, type PBRShaderOptions, wgslPbrFor } from "./shaders";
 
 /** Something drawable: a scene node plus its draw data. */
 export interface Renderable {
@@ -130,6 +131,8 @@ export interface FramePlan {
   hdr: boolean;
   /** PBR shader source selected for this backend / target format. */
   shaderSource: string;
+  /** M2-1 (#142): IBL descriptor of the cached #42 chain, when env set. */
+  ibl?: { maxLevel: number; baseResolution: number; floatTarget: boolean };
   /** Clustered light assignment (#44), present when lights were given. */
   clusters?: ClusterAssignment;
   /** How the cluster layout is produced: compute pass or CPU texture. */
@@ -160,6 +163,12 @@ export interface RendererOptions {
   lights?: readonly PointLight[];
   /** Froxel grid for #44. Defaults to DEFAULT_CLUSTER_GRID when lights given. */
   clusterGrid?: ClusterGrid;
+  /**
+   * M2-1 (#142): prefiltered environment from `EnvCache` (built once per
+   * scene via `prefilterEnvironment`). planFrame only selects IBL shader
+   * code from it — it never re-prefilters.
+   */
+  env?: PrefilteredEnv;
 }
 
 interface Entry {
@@ -189,6 +198,7 @@ export class ForwardPlusRenderer {
   private readonly now: () => number;
   private readonly lights: readonly PointLight[];
   private readonly clusterGrid: ClusterGrid | undefined;
+  private readonly env: PrefilteredEnv | undefined;
   private frame = 0;
   private lastFrameAt: number | null = null;
   private lastFps = 0;
@@ -208,6 +218,7 @@ export class ForwardPlusRenderer {
     this.now = options.now ?? (() => performance.now());
     this.lights = options.lights ?? [];
     this.clusterGrid = options.clusterGrid;
+    this.env = options.env;
   }
 
   /** Upload a renderable's geometry once and cache its local AABB. */
@@ -279,10 +290,14 @@ export class ForwardPlusRenderer {
       backend: this.device.kind,
       hdr: this.device.capabilities.hdr,
     });
+    const shaderOptions: PBRShaderOptions = {
+      ldr: !target.hdr,
+      ...(this.env ? { ibl: true, iblMaxLevel: this.env.maxLevel } : {}),
+    };
     const shaderSource =
       this.device.kind === "webgpu"
-        ? wgslPbrFor({ ldr: !target.hdr })
-        : glslPbrFor({ ldr: !target.hdr });
+        ? wgslPbrFor(shaderOptions)
+        : glslPbrFor(shaderOptions);
 
     const grid = this.clusterGrid ?? DEFAULT_CLUSTER_GRID;
     const clusters =
@@ -340,6 +355,15 @@ export class ForwardPlusRenderer {
       colorTargetFormat: target.format,
       hdr: target.hdr,
       shaderSource,
+      ...(this.env
+        ? {
+            ibl: {
+              maxLevel: this.env.maxLevel,
+              baseResolution: this.env.baseResolution,
+              floatTarget: this.env.floatTarget,
+            },
+          }
+        : {}),
       ...(clusters
         ? {
             clusters,

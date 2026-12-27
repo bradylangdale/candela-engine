@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+// M2 gate check (#141/#142): the visual gate's M2 addition. Drives
+// apps/web/m2-ibl-demo.html (separate page; the M1 demo is locked)
+// headlessly on the WebGL2/SwiftShader lane, twice — ?rough=0.05
+// (glossy) and ?rough=0.9 (rough) — and asserts the frames differ,
+// proving the fragment shader's textureLod roughness LOD selects
+// different mips of the in-page prefiltered chain. Also asserts the
+// __lumen contract (frame>=30, drawCalls==1, triangles==12, glError
+// null, mipLevels==5) and a non-background pixel mean on both runs.
+//   node scripts/m2-ibl-check.mjs [--out m2-ibl-check.json]
+import { createServer } from 'node:http';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, normalize, resolve } from 'node:path';
+import puppeteer from 'puppeteer-core';
+import { launchOptions } from './harness.mjs';
+
+const out = process.argv.includes('--out')
+  ? process.argv[process.argv.indexOf('--out') + 1] : 'm2-ibl-check.json';
+const minFrames = 30, timeoutMs = 30000;
+const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript' };
+const server = createServer((req, res) => {
+  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
+  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
+  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
+  res.end(readFileSync(path));
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+async function run(browser, rough) {
+  const page = await browser.newPage();
+  const entry = { rough, ok: false, failures: [], lumen: null, meanLum: null };
+  try {
+    await page.goto(`${base}/apps/web/m2-ibl-demo.html?rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
+    entry.lumen = await page.evaluate(() => window.__lumen);
+    const L = entry.lumen || {};
+    if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
+    if (L.drawCalls !== 1) entry.failures.push(`drawCalls=${L.drawCalls} != 1`);
+    if (L.triangles !== 12) entry.failures.push(`triangles=${L.triangles} != 12`);
+    if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);
+    if (L.mipLevels !== 5) entry.failures.push(`mipLevels=${L.mipLevels} != 5`);
+    if (L.roughness !== rough) entry.failures.push(`roughness=${L.roughness} != ${rough}`);
+    const stats = await page.evaluate(() => {
+      const canvas = document.querySelector('#gl');
+      const gl = canvas.getContext('webgl2');
+      const px = new Uint8Array(canvas.width * canvas.height * 4);
+      gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      // Average only cube pixels (clear color is exactly 5,10,31): the
+      // center window is mostly background, which dilutes the LOD delta.
+      let sum = 0, n = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        if (px[i] === 5 && px[i + 1] === 10 && px[i + 2] === 31) continue;
+        sum += (px[i] + px[i + 1] + px[i + 2]) / 3; n++;
+      }
+      return { meanLum: n ? sum / n / 255 : 0, cubePixels: n };
+    });
+    entry.meanLum = +stats.meanLum.toFixed(4);
+    if (!(entry.meanLum > 0.02)) entry.failures.push(`meanLum=${entry.meanLum} <= 0.02 (background only?)`);
+  } catch (e) { entry.failures.push(`exception: ${e.message}`); }
+  await page.close();
+  entry.ok = entry.failures.length === 0;
+  return entry;
+}
+
+const browser = await puppeteer.launch(launchOptions('webgl2'));
+let glossy, rough;
+try {
+  glossy = await run(browser, 0.05);
+  rough = await run(browser, 0.9);
+} finally { await browser.close(); server.close(); }
+const delta = glossy.meanLum != null && rough.meanLum != null
+  ? Math.abs(glossy.meanLum - rough.meanLum) : null;
+const lodOk = delta !== null && delta > 0.03;
+const record = { when: new Date().toISOString(), url: `${base}/apps/web/m2-ibl-demo.html`,
+  glossy, rough, lodDelta: delta, lodOk, ok: glossy.ok && rough.ok && lodOk };
+writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
+console.log(JSON.stringify(record, null, 2));
+process.exit(record.ok ? 0 : 1);
