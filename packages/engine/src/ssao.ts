@@ -52,7 +52,7 @@ export function ssaoKernel(count: number, up: Vec3): Float32Array {
   if (ul === 0) throw new Error("ssaoKernel: zero up vector");
   const u: Vec3 = [up[0] / ul, up[1] / ul, up[2] / ul];
   // Orthonormal basis with u as the hemisphere pole.
-  let ref: Vec3 = Math.abs(u[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const ref: Vec3 = Math.abs(u[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   const t: Vec3 = [
     u[1] * ref[2] - u[2] * ref[1],
     u[2] * ref[0] - u[0] * ref[2],

@@ -16,7 +16,7 @@ describe("M2-4 SSAO (#145) — kernel + occlusion reference", () => {
     expect(a).toEqual(b);
     expect(a.length).toBe(SSAO_KERNEL_SIZE * 3);
     for (let i = 0; i < SSAO_KERNEL_SIZE; i++) {
-      const [x, y, z] = [a[i * 3]!, a[i * 3 + 1]!, a[i * 3 + 2]!];
+      const [x, y, z] = [a[i * 3] ?? 0, a[i * 3 + 1] ?? 0, a[i * 3 + 2] ?? 0];
       expect(Math.hypot(x, y, z)).toBeCloseTo(1, 6);
       expect(y).toBeGreaterThanOrEqual(0); // hemisphere about +Y
     }
@@ -26,7 +26,10 @@ describe("M2-4 SSAO (#145) — kernel + occlusion reference", () => {
     const up: [number, number, number] = [0.3, 0.9, -0.2];
     const k = ssaoKernel(16, up);
     for (let i = 0; i < 16; i++) {
-      const d = k[i * 3]! * up[0] + k[i * 3 + 1]! * up[1] + k[i * 3 + 2]! * up[2];
+      const d =
+        (k[i * 3] ?? 0) * up[0] +
+        (k[i * 3 + 1] ?? 0) * up[1] +
+        (k[i * 3 + 2] ?? 0) * up[2];
       expect(d).toBeGreaterThanOrEqual(-1e-6);
     }
   });

@@ -22,6 +22,6 @@ export * from "./pbr";
 export * from "./primitives";
 export * from "./probes";
 export * from "./renderer";
-export * from "./ssao";
 export * from "./shaders";
 export * from "./smoke-demo";
+export * from "./ssao";
