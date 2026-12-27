@@ -24,6 +24,8 @@ on:
       - 'apps/web/data/m2-bake.json'
       - 'apps/web/m2-demo.html'
       - 'scripts/m2-demo-check.mjs'
+      - 'scripts/m2-visual-check.mjs'
+      - 'tests/visual/golden/m2-*.png'
       - 'scripts/post-visual-report.py'
       - '.github/workflows/visual.yml'
   workflow_dispatch:
@@ -55,6 +57,8 @@ jobs:
         run: node scripts/m2-bake-check.mjs --out m2-bake-check.json
       - name: "M2 combined demo gate (#154: IBL + probes + CSM + SSAO + bake, WebGL2 + WebGPU/SwiftShader)"
         run: node scripts/m2-demo-check.mjs --out m2-demo-check.json
+      - name: "M2 golden visual gate (#157: m2-demo.html desktop+phone golden diff, WebGL2 + WebGPU)"
+        run: node scripts/m2-visual-check.mjs --out m2-visual-check.json --out-dir m2-visual-check
       - name: Upload visual artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -63,6 +67,8 @@ jobs:
           path: |
             visual-check.json
             visual-check/*.png
+            m2-visual-check.json
+            m2-visual-check/*.png
           if-no-files-found: warn
           retention-days: 14
       - name: Post visual report to PR

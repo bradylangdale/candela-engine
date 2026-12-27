@@ -103,6 +103,17 @@ when #146's demo proof runs on both lanes with counters
 truthful and drawCalls <100 — plan filed alone does not close
 the milestone.
 
+M2 sign-off page: `apps/web/m2-demo.html` (#154, PR #156) —
+combined IBL + baked SH2 probes + CSM 6 cascades (log/uniform
+mean splits, PCF4, per-cascade bias) + SSAO (WebGPU only) +
+offline bake, WebGL2 Tier 0 / WebGPU Tier 1, orbit camera
+(`__lumenSetCamera`), headless via `__lumen` counters and
+`__lumenSample` readback. Golden visual gate:
+`scripts/m2-visual-check.mjs` (`tests/visual/golden/m2-*.png`,
+regenerated only via `--update-golden`), wired into
+`.github/workflows/visual.yml`. Sign-off acceptance tracked
+on #157; #146 marked Done once PR #155 merges.
+
 ## Testing overhaul (filed 2026-12-25, Brady)
 
 Brady: the worker thought a PBR box was showing when it was one

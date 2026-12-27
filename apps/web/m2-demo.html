@@ -552,7 +552,7 @@ if (api === 'webgpu') {
         primitive: { topology: 'triangle-list' } });
       const sceneTex = device.createTexture({ size: [canvas.width, canvas.height], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
       const sceneDepthTex = device.createTexture({ size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-      const frameTex = device.createTexture({ size: [canvas.width, canvas.height], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+      const frameTex = device.createTexture({ size: [canvas.width, canvas.height], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING });
       const aoBindGroup = device.createBindGroup({ layout: aoLayout, entries: [
         { binding: 0, resource: { buffer: aoUniformBuffer } },
         { binding: 1, resource: { buffer: kernelBuffer } },
@@ -561,7 +561,38 @@ if (api === 'webgpu') {
         { binding: 4, resource: sceneTex.createView() },
         { binding: 5, resource: sampler },
       ]});
-      let frame = 0; let sampling = false;
+      // Present blit: the AO pass renders into offscreen frameTex
+      // (readback for __lumenSample); without this blit the canvas
+      // never presents and a human sees white while the counters
+      // look fine. Fullscreen triangle sampling frameTex.
+      const blitUniformData = new Float32Array([canvas.width, canvas.height]);
+      const blitUniformBuffer = device.createBuffer({ size: blitUniformData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(blitUniformBuffer, 0, blitUniformData.buffer);
+      const blitModule = device.createShaderModule({ code: `
+        @group(0) @binding(0) var<uniform> res: vec2f;
+        @group(0) @binding(1) var frameTex: texture_2d<f32>;
+        @group(0) @binding(2) var frameSampler: sampler;
+        @vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
+          var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+          return vec4f(p[idx], 0.0, 1.0); }
+        @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+          let uv = position.xy / res;
+          return textureSampleLevel(frameTex, frameSampler, uv, 0); }` });
+      const blitLayout = device.createBindGroupLayout({ entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ]});
+      const blitPipeline = device.createRenderPipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [blitLayout] }),
+        vertex: { module: blitModule, entryPoint: 'vs' },
+        fragment: { module: blitModule, entryPoint: 'fs', targets: [{ format: fmt }] },
+        primitive: { topology: 'triangle-list' } });
+      const blitBindGroup = device.createBindGroup({ layout: blitLayout, entries: [
+        { binding: 0, resource: { buffer: blitUniformBuffer } },
+        { binding: 1, resource: frameTex.createView() },
+        { binding: 2, resource: sampler },
+      ]});
+      let frame = 0; let sampling = false; let paused = false;
       function drawFrame(present = true) {
         const encoder = device.createCommandEncoder();
         for (let ci = 0; ci < CSM_COUNT; ci++) {
@@ -581,10 +612,18 @@ if (api === 'webgpu') {
         aoPass.setPipeline(aoPipeline); aoPass.setBindGroup(0, aoBindGroup);
         aoPass.draw(3);
         aoPass.end();
-        return encoder;
+        let presentTex = null;
+        if (present) {
+          presentTex = context.getCurrentTexture();
+          const blitPass = encoder.beginRenderPass({ colorAttachments: [{ view: presentTex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }] });
+          blitPass.setPipeline(blitPipeline); blitPass.setBindGroup(0, blitBindGroup);
+          blitPass.draw(3);
+          blitPass.end();
+        }
+        return { encoder, presentTex: present ? presentTex : null };
       }
       async function renderFrame() {
-        if (sampling) return;
+        if (sampling || paused) return;
         try {
           refreshCameraUniforms();
           // The scene is static, so present only on demand via
@@ -593,7 +632,7 @@ if (api === 'webgpu') {
           // later GPUBuffer map in Dawn/SwiftShader, so the rAF
           // loop renders offscreen only.
           const canPresent = false;
-          device.queue.submit([drawFrame(canPresent).finish()]);
+          device.queue.submit([drawFrame(canPresent).encoder.finish()]);
           frame++;
           window.__lumenFrame = frame;
           window.__lumen = { frame, drawCalls: 8, triangles: 99, ok: !uncaptured, glError: uncaptured ?? null, ...FLAGS, api };
@@ -601,11 +640,14 @@ if (api === 'webgpu') {
         } catch (e) { window.__renderErr = String(e?.message ?? e); }
       }
       window.__lumenPresent = async () => {
-        // Present one frame to the canvas (blit frameTex). Only
-        // call after __lumenSample: a getCurrentTexture() poisons
-        // later GPUBuffer maps in Dawn/SwiftShader.
-        device.queue.submit([drawFrame(true).finish()]);
+        paused = true;
+        const { encoder, presentTex } = drawFrame(true);
+        device.queue.submit([encoder.finish()]);
         await device.queue.onSubmittedWorkDone().catch(() => {});
+        if (presentTex && context.presentTexture) context.presentTexture(presentTex);
+        // One compositor tick: the flip lands on the next vsync
+        // after the submit completes.
+        await new Promise((r) => requestAnimationFrame(r));
       };
       window.__lumenSample = async () => {
         sampling = true;
@@ -779,6 +821,7 @@ if (api === 'webgpu') {
     for (let i = 0; i < 9; i++)
       gl.uniform3f(gl.getUniformLocation(prog, `uProbeSH[${i}]`), probeCoeffs[i*3], probeCoeffs[i*3+1], probeCoeffs[i*3+2]);
     gl.enable(gl.DEPTH_TEST);
+    gl.clearDepth(1.0);
     gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
     let frame = 0;
     function drawGeo(g, posLoc, norLoc, colLoc) {
