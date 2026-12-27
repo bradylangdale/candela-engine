@@ -92,7 +92,7 @@ Proposed in ADR-008; Brady overrides in-thread on #141.
 |---|---|---|---|---|
 | #141 M2-0 plan | Decision: probe budget ≤1024/scene, CSM 4 cascades, IBL reuse #42, SSAO Tier 1, offline bake | p1 | — (Brady) | **In Progress** — defaults recorded 2026-12-26, build issues filed |
 | #142 M2-1 IBL | Sample the cached #42 mip chain by roughness LOD; both shader twins | p1 | #42 (done) | **Ready** (only Ready head) |
-| #143 M2-2 probes | Manual + baked SH2 probes, ≤1024/scene cap, both twins | p2 | #142 | Backlog |
+| #143 M2-2 probes | Manual + baked SH2 probes, ≤2048/scene cap, both twins | p2 | #142 | **In Progress** — SH2 CPU reference + WGSL/GLSL twins + headless demo check |
 | #144 M2-3 CSM | 4 cascades, practical split, PCF, reusing the M1 shadow pass | p2 | #142 | Backlog |
 | #145 M2-4 SSAO | Tier 1 screen-space SSAO, WebGPU lane only | p2 | #143 | Backlog |
 | #146 M2-5 bake | Offline light-bake tool: static irradiance + shadow data, versioned format | p2 | #142–#145 | Backlog |

@@ -19,6 +19,7 @@ export * from "./math";
 export * from "./node";
 export * from "./pbr";
 export * from "./primitives";
+export * from "./probes";
 export * from "./renderer";
 export * from "./shaders";
 export * from "./smoke-demo";
