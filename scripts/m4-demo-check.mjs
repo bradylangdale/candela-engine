@@ -21,7 +21,13 @@ const timeoutMs = 120000; // Pyodide CDN load is the long pole
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.py': 'text/plain' };
 const server = createServer((req, res) => {
-  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
+  const reqPath = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '');
+  // gate page fetches sibling .py files; serve them from examples/ here
+  if (['physics-sandbox.py', 'light-playground.py'].includes(reqPath.split('/').pop())) {
+    const ex = join(root, 'examples', reqPath.split('/').pop());
+    if (existsSync(ex)) { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(readFileSync(ex)); return; }
+  }
+  const path = normalize(join(root, reqPath));
   if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
   res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
   res.end(readFileSync(path));
@@ -68,13 +74,18 @@ try {
   if (!Array.isArray(r.errors) || r.errors.length !== 0) fail(`error drain=${JSON.stringify(r.errors)}`);
   const pixels = await page.evaluate(() => {
     const c = document.querySelector('#scene');
-    const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const gl = c.getContext('webgl2');
+    const px = new Uint8Array(c.width * c.height * 4);
+    gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
     let nonBg = 0;
-    for (let i = 0; i < px.length; i += 4) if (px[i + 1] > 20) nonBg++;
+    for (let i = 0; i < px.length; i += 4) if (px[i] > 20 || px[i + 1] > 20 || px[i + 2] > 20) nonBg++;
     return nonBg;
   });
   record.canvasNonBgPixels = pixels;
   if (pixels < 100) fail(`canvas non-background pixels=${pixels} < 100`);
+  if (r.lane !== 'webgl2') fail(`lane=${r.lane} != webgl2`);
+  if (!(typeof r.drawCalls === 'number' && r.drawCalls > 0)) fail(`drawCalls=${r.drawCalls}`);
+  if (!(typeof r.fps === 'number' && r.fps > 0)) fail(`fps=${r.fps}`);
 } finally {
   await browser.close();
   server.close();

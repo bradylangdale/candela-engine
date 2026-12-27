@@ -96,18 +96,24 @@ worker.onmessage = (e) => { const p = pending.get(e.data.id); if (p) { pending.d
 worker.onerror = (e) => { errors.push(e.message || 'worker error'); for (const p of pending.values()) p({ ok: false, error: e.message || 'worker error' }); pending.clear(); };
 const send = (msg) => new Promise((resolve) => { const id = nextId(); pending.set(id, resolve); worker.postMessage({ ...msg, id }); });
 
-const physicsSrc = await (await fetch('../../examples/physics-sandbox.py')).text();
-const lightSrc = await (await fetch('../../examples/light-playground.py')).text();
+const fetchText = async (url) => { const r = await fetch(url); if (!r.ok) throw new Error(`fetch ${url}: HTTP ${r.status}`); return r.text(); };
+const failEarly = (e) => { const msg = String(e && e.message || e); log('FAILED: ' + msg); window.__lumenPython = { ok: false, error: msg }; window.__lumen = { ok: false, frame: 0, drawCalls: 0, fps: 0, lane: 'none', error: msg, python: window.__lumenPython }; log('done'); };
+let physicsSrc, lightSrc;
+try {
+  physicsSrc = await fetchText('physics-sandbox.py');
+  lightSrc = await fetchText('light-playground.py');
+} catch (e) { failEarly(e); throw e; }
 const ping = await send({ kind: 'ping' });
-if (!ping.ok) throw new Error('ping failed: ' + ping.error);
+if (!ping.ok) { failEarly(new Error('ping failed: ' + ping.error)); throw new Error('ping failed: ' + ping.error); }
 
 // Physics leg: load, tick 30 frames, read the report back.
 const physLoad = await send({ kind: 'load', source: physicsSrc, loadId: 'm4-physics-v1' });
-let tickOverheadMs = null, tickCount = 0;
+let tickOverheadMs = null, tickCount = 0, lastTickPhysics = null;
 for (let i = 0; i < 30; i++) {
   const t = await send({ kind: 'tick' });
   if (!t.ok) { errors.push('tick: ' + t.error); break; }
   tickCount = t.tickCount; tickOverheadMs = t.overheadMs;
+  if (Array.isArray(t.physics)) lastTickPhysics = t.physics;
 }
 const physReportRes = await send({ kind: 'run', source: "import json; json.dumps(demo_report())" });
 let physicsReport = null; try { physicsReport = JSON.parse(physReportRes.result); } catch {}
@@ -152,20 +158,62 @@ const report = {
   tickCount, tickOverheadMs,
   errorCase: errCase.error ?? null,
   errors,
-  physicsBodies: physLoad.physics ?? null,
+  physicsBodies: lastTickPhysics ?? physLoad.physics ?? null,
 };
-window.__lumenPython = report;
-window.__lumen = { ok: report.ok, frame: 1, drawCalls: 1, fps: 0, error: report.error ?? null, python: report };
 
-// Draw the physics readback: dynamic bodies as circles over the floor.
+// Render through the real WebGL2 lane: one disc draw per body at its
+// post-tick position, color modulated by the Python light readback.
+// drawCalls/fps are measured, not hardcoded; fps is frames over a
+// timed rAF window on this lane.
+const bodiesForDraw = (physicsReport?.bodies ?? lastTickPhysics ?? physLoad.physics ?? []);
+const lightState = lightReport?.light ?? {};
+const lane = 'webgl2';
+let drawCalls = 0, fps = 0;
 const canvas = document.querySelector('#scene');
-const ctx = canvas.getContext('2d');
-ctx.fillStyle = '#111'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-for (const b of (report.physicsBodies ?? [])) {
-  const cx = 240 + (b.position[0] ?? 0) * 40, cy = 220 - (b.position[1] ?? 0) * 40;
-  ctx.fillStyle = b.fixed ? '#30363d' : '#58a6ff';
-  ctx.beginPath(); ctx.arc(Math.max(10, Math.min(470, cx)), Math.max(10, Math.min(260, cy)), b.fixed ? 60 : 12, 0, Math.PI * 2); ctx.fill();
+const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true });
+if (gl) {
+  const vs = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(vs, 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }');
+  gl.compileShader(vs);
+  const fs = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(fs, 'precision mediump float; uniform vec3 c; void main(){ gl_FragColor = vec4(c, 1.0); }');
+  gl.compileShader(fs);
+  const prog = gl.createProgram(); gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog); gl.useProgram(prog);
+  const seg = 24;
+  const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, (seg + 2) * 2 * 4, gl.DYNAMIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'p');
+  gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const colorLoc = gl.getUniformLocation(prog, 'c');
+  const renderFrame = () => {
+    gl.clearColor(0.066, 0.066, 0.066, 1.0); gl.clear(gl.COLOR_BUFFER_BIT);
+    const brightness = Math.max(0.15, Math.min(1.0, (lightState.intensity ?? 1.0) / 3.0));
+    const lc = Array.isArray(lightState.color) ? lightState.color : [1, 0.8, 0.6];
+    for (const b of bodiesForDraw) {
+      const px = 240 + (b.position?.[0] ?? 0) * 40, py = 220 - (b.position?.[1] ?? 0) * 40;
+      const cx = (Math.max(10, Math.min(470, px)) / canvas.width) * 2 - 1;
+      const cy = 1 - (Math.max(10, Math.min(260, py)) / canvas.height) * 2;
+      const r = ((b.fixed ? 60 : 12) / Math.min(canvas.width, canvas.height)) * 2;
+      gl.uniform3f(colorLoc, b.fixed ? 0.19 : lc[0] * brightness, b.fixed ? 0.22 : lc[1] * brightness, b.fixed ? 0.24 : lc[2] * brightness);
+      const buf = new Float32Array((seg + 2) * 2);
+      buf[0] = cx; buf[1] = cy;
+      for (let i = 0; i < seg; i++) { const a = 2 * Math.PI * i / seg; buf[2 + i * 2] = cx + r * Math.cos(a); buf[3 + i * 2] = cy + r * Math.sin(a); }
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf);
+      gl.drawArrays(gl.TRIANGLE_FAN, 0, seg + 2);
+      drawCalls++;
+    }
+  };
+  const frames = 12;
+  const t0 = performance.now();
+  await new Promise((resolve) => { let n = 0; const step = () => { renderFrame(); if (++n >= frames) resolve(); else requestAnimationFrame(step); }; requestAnimationFrame(step); });
+  fps = Math.round(frames / ((performance.now() - t0) / 1000));
+  renderFrame(); // final frame left in the buffer for pixel checks
+} else {
+  log('WebGL2 unavailable — no lane draw');
 }
+report.lane = lane; report.drawCalls = drawCalls; report.fps = fps;
+window.__lumenPython = report;
+window.__lumen = { ok: report.ok, frame: 1, drawCalls, fps, lane, error: report.error ?? null, python: report };
 log('m4 gate:', report.ok ? `ok — physics ticks=${physicsReport?.ticks} collisions=${physicsReport?.collisions} light=${JSON.stringify(lightReport?.light)} reloadTicks=${reloadReport?.ticks} warmLoad=${warmLoadMs}ms` : 'FAILED');
 log('PYTHON_JSON: ' + JSON.stringify(report));
 log('done');

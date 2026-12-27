@@ -82,6 +82,10 @@ DEMOS = [
      "M4 Python bridge demo",
      "Pyodide worker + lumen module: spawn/move/rotate a box from Python (#176).",
      "#176"),
+    ("apps/web/m4-demo.html", "demos/m4/gate.html",
+     "M4 demo gate",
+     "Physics sandbox + light playground through the Pyodide worker, rendered on the WebGL2 lane (#179).",
+     "#179"),
 ]
 
 EXPORT_RE = re.compile(
@@ -187,6 +191,13 @@ def theme_demos(out):
             if bake.exists():
                 (dpath.parent / "data").mkdir(exist_ok=True)
                 shutil.copyfile(bake, dpath.parent / "data" / "m2-bake.json")
+        if src == "apps/web/m4-demo.html":
+            # gate page fetches sibling .py files relative to its own dir —
+            # copy both examples alongside the themed copy.
+            for py_name in ("physics-sandbox.py", "light-playground.py"):
+                src_py = ROOT / "examples" / py_name
+                if src_py.exists():
+                    shutil.copyfile(src_py, dpath.parent / py_name)
         if src == "apps/web/physics-demo.html":
             # physics-demo imports './shared.js' and './vendor/rapier3d/rapier.js'
             # relative to its own dir — copy both alongside the themed copy.
