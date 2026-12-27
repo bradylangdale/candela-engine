@@ -30,6 +30,24 @@ export interface PhysicsStats {
   /** Time dropped by the max-steps cap, in seconds (accumulator resets). */
   droppedTime: number;
   bodyCount: number;
+  jointCount: number;
+}
+
+/** Joint kinds available as impulse and multibody joints. */
+export type JointKind = "prismatic" | "revolute" | "fixed" | "spherical";
+
+/** Options for addImpulseJoint() / addMultibodyJoint(). */
+export interface JointOptions {
+  /** Local-space axis for prismatic/revolute joints. Default [1, 0, 0]. */
+  axis?: Vec3;
+  /** Anchor on the first body, in its local space. Default [0, 0, 0]. */
+  anchor1?: Vec3;
+  /** Anchor on the second body, in its local space. Default [0, 0, 0]. */
+  anchor2?: Vec3;
+  /** Joint travel limits [min, max] for prismatic/revolute joints. */
+  limits?: readonly [number, number];
+  /** Whether the joint's colliders collide with each other. Default true. */
+  contactsEnabled?: boolean;
 }
 
 /** Options for constructing a PhysicsWorld. */
@@ -46,6 +64,12 @@ interface BodyRecord {
   rapier: RAPIER.RigidBody;
   prev: [number, number, number];
   colliderHandle: number;
+}
+
+interface JointRecord {
+  kind: "impulse" | "multibody";
+  joint: RAPIER.ImpulseJoint | RAPIER.MultibodyJoint;
+  bodyIds: [string, string];
 }
 
 const DEFAULT_FIXED_STEP = 1 / 60;
@@ -77,7 +101,9 @@ export class PhysicsWorld {
   private readonly world: RAPIER.World;
   private readonly bodies = new Map<string, BodyRecord>();
   private readonly colliderToBody = new Map<number, string>();
+  private readonly joints = new Map<string, JointRecord>();
   private nextId = 1;
+  private nextJointId = 1;
   private accumulator = 0;
   private stepCount = 0;
   private droppedTime = 0;
@@ -171,6 +197,137 @@ export class PhysicsWorld {
     });
     this.colliderToBody.set(collider.handle, id);
     return id;
+  }
+
+  /**
+   * Remove a body and its attached collider, plus any joints attached to
+   * it. Throws on an unknown id.
+   */
+  removeBody(id: string): void {
+    const record = this.requireBody(id);
+    for (const [jointId, jointRecord] of this.joints) {
+      if (jointRecord.bodyIds.includes(id)) {
+        this.removeJointRecord(jointId, jointRecord);
+      }
+    }
+    this.world.removeRigidBody(record.rapier);
+    this.colliderToBody.delete(record.colliderHandle);
+    this.bodies.delete(id);
+  }
+
+  /** Current linear velocity of a body. */
+  getVelocity(id: string): [number, number, number] {
+    const v = this.requireBody(id).rapier.linvel();
+    return [v.x, v.y, v.z];
+  }
+
+  /**
+   * Create an impulse joint between two bodies. Returns a stable string
+   * id ("joint-1", ...). Anchors are local-space; prismatic/revolute
+   * default to the [1, 0, 0] axis.
+   */
+  addImpulseJoint(
+    bodyA: string,
+    bodyB: string,
+    kind: JointKind,
+    options: JointOptions = {},
+  ): string {
+    const joint = this.createJoint("impulse", bodyA, bodyB, kind, options);
+    return joint;
+  }
+
+  /**
+   * Create a multibody joint between two bodies (same options as
+   * addImpulseJoint). Multibody joints form kinematic chains and are
+   * solved in a single pass by Rapier.
+   */
+  addMultibodyJoint(
+    bodyA: string,
+    bodyB: string,
+    kind: JointKind,
+    options: JointOptions = {},
+  ): string {
+    return this.createJoint("multibody", bodyA, bodyB, kind, options);
+  }
+
+  /** Remove a joint by id. Throws on an unknown id. */
+  removeJoint(id: string): void {
+    const record = this.joints.get(id);
+    if (!record) throw new RangeError(`unknown joint id: ${id}`);
+    this.removeJointRecord(id, record);
+  }
+
+  private createJoint(
+    kind: "impulse" | "multibody",
+    bodyA: string,
+    bodyB: string,
+    jointKind: JointKind,
+    options: JointOptions,
+  ): string {
+    if (bodyA === bodyB)
+      throw new RangeError("a joint needs two distinct bodies");
+    const recordA = this.requireBody(bodyA);
+    const recordB = this.requireBody(bodyB);
+    const anchor1 = requireFiniteVec3(options.anchor1 ?? [0, 0, 0], "anchor1");
+    const anchor2 = requireFiniteVec3(options.anchor2 ?? [0, 0, 0], "anchor2");
+    const axis = requireFiniteVec3(options.axis ?? [1, 0, 0], "axis");
+    const v1 = { x: anchor1[0], y: anchor1[1], z: anchor1[2] };
+    const v2 = { x: anchor2[0], y: anchor2[1], z: anchor2[2] };
+    const ax = { x: axis[0], y: axis[1], z: axis[2] };
+    let data: RAPIER.JointData;
+    switch (jointKind) {
+      case "prismatic":
+        data = RAPIER.JointData.prismatic(v1, v2, ax);
+        break;
+      case "revolute":
+        data = RAPIER.JointData.revolute(v1, v2, ax);
+        break;
+      case "fixed":
+        data = RAPIER.JointData.fixed(
+          v1,
+          RAPIER.RotationOps.identity(),
+          v2,
+          RAPIER.RotationOps.identity(),
+        );
+        break;
+      case "spherical":
+        data = RAPIER.JointData.spherical(v1, v2);
+        break;
+    }
+    if (options.limits) {
+      const [min, max] = options.limits;
+      if (!Number.isFinite(min) || !Number.isFinite(max) || min > max)
+        throw new RangeError("limits must be a finite [min, max] with min <= max");
+      data.limitsEnabled = true;
+      data.limits = [min, max];
+    }
+    const joint =
+      kind === "impulse"
+        ? this.world.createImpulseJoint(data, recordA.rapier, recordB.rapier, true)
+        : this.world.createMultibodyJoint(data, recordA.rapier, recordB.rapier, true);
+    joint.setContactsEnabled(options.contactsEnabled ?? true);
+    const id = `joint-${this.nextJointId++}`;
+    this.joints.set(id, {
+      kind,
+      joint,
+      bodyIds: [bodyA, bodyB],
+    });
+    return id;
+  }
+
+  private removeJointRecord(id: string, record: JointRecord): void {
+    if (record.kind === "impulse") {
+      this.world.removeImpulseJoint(
+        record.joint as RAPIER.ImpulseJoint,
+        true,
+      );
+    } else {
+      this.world.removeMultibodyJoint(
+        record.joint as RAPIER.MultibodyJoint,
+        true,
+      );
+    }
+    this.joints.delete(id);
   }
 
   /**
@@ -270,6 +427,7 @@ export class PhysicsWorld {
       alpha: this.alpha(),
       droppedTime: this.droppedTime,
       bodyCount: this.bodies.size,
+      jointCount: this.joints.size,
     };
   }
 
@@ -282,6 +440,7 @@ export class PhysicsWorld {
     this.world.free();
     this.bodies.clear();
     this.colliderToBody.clear();
+    this.joints.clear();
   }
 
   private alpha(): number {
