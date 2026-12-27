@@ -62,17 +62,22 @@ async function checkDemo(browser, path) {
   const page = await browser.newPage();
   const pageErrors = [];
   const badRequests = [];
-  // Only module assets are gate-fatal: demos append to #out (never
-  // replace "running…"), and data fetches fall back by design (smoke
-  // tries ../../packages/.../suzanne.gltf, then the sibling copy), so
-  // a 404 on .gltf/.bin/favicon is a tried fallback, not a breakage.
-  const isModuleAsset = (u) => /\.(js|mjs|html|json|wasm|css)(?:[?#].*)?$/.test(u);
+  // Any local request is gate-fatal except the known data fallbacks:
+  // demos fetch .gltf/.bin by design (smoke tries
+  // ../../packages/.../suzanne.gltf, then the sibling copy), and the
+  // browser's favicon probe is not a demo asset. Extensionless URLs
+  // count too — the #187 class was an extensionless ./exports 404
+  // that an extension-only check never recorded.
+  const isFatalRequest = (u) => {
+    const pathOnly = u.split(/[?#]/)[0];
+    return !/\.(gltf|bin)$/.test(pathOnly) && !pathOnly.endsWith('favicon.ico');
+  };
   page.on('pageerror', (e) => pageErrors.push(String(e.message || e)));
   page.on('requestfailed', (r) => {
-    if (r.url().startsWith(base) && isModuleAsset(r.url())) badRequests.push(`${r.url()} (${r.failure()?.errorText || 'failed'})`);
+    if (r.url().startsWith(base) && isFatalRequest(r.url())) badRequests.push(`${r.url()} (${r.failure()?.errorText || 'failed'})`);
   });
   page.on('response', (r) => {
-    if (r.url().startsWith(base) && r.status() >= 400 && isModuleAsset(r.url())) badRequests.push(`${r.url()} HTTP ${r.status()}`);
+    if (r.url().startsWith(base) && r.status() >= 400 && isFatalRequest(r.url())) badRequests.push(`${r.url()} HTTP ${r.status()}`);
   });
   const timeout = rel.includes('pyodide') ? 120000 : 60000;
   try {
@@ -83,22 +88,35 @@ async function checkDemo(browser, path) {
       // (heap start, platform lines), then publish window.__lumen*
       // and a *_JSON / READY line. Some demos seed window.__lumen at
       // frame 0, so require frame>=1 / ok, or a __lumen* sibling key.
+      // __lumenInitError is NOT terminal: the build-docs error handler
+      // sets it precisely when a demo dies on load, so treating it as
+      // done let a hung demo satisfy the gate (and the contract check).
+      const hasInitError = !!window.__lumenInitError;
       const L = window.__lumen;
-      const lumenDone = (L && (L.frame >= 1 || L.ok === true)) ||
-        Object.keys(window).some((k) => k.startsWith('__lumen') && k !== '__lumen');
-      return lumenDone || (o && /_JSON|READY/.test(o.textContent));
+      const lumenDone = !hasInitError && ((L && (L.frame >= 1 || L.ok === true)) ||
+        Object.keys(window).some((k) => k.startsWith('__lumen') && k !== '__lumen' && k !== '__lumenInitError'));
+      return lumenDone || (!hasInitError && o && /_JSON|READY/.test(o.textContent));
     }, { timeout }, 0);
     entry.out = (await page.evaluate(() => document.querySelector('#out')?.textContent || '')).slice(0, 300);
     entry.lumenKeys = await page.evaluate(() =>
       Object.keys(window).filter((k) => k.startsWith('__lumen')));
+    const lumenState = await page.evaluate(() => ({
+      initError: window.__lumenInitError ?? null,
+      ok: window.__lumen && typeof window.__lumen.ok === 'boolean' ? window.__lumen.ok : null,
+    }));
+    if (lumenState.initError) entry.failures.push(`__lumenInitError: ${lumenState.initError}`);
+    if (lumenState.ok === false) entry.failures.push('__lumen.ok is false');
     if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join(' | ')}`);
     if (badRequests.length) entry.failures.push(`local request failures: ${badRequests.join(' | ')}`);
-    if (!entry.lumenKeys.length && !/_JSON|READY/.test(entry.out || '')) {
+    const positiveKeys = entry.lumenKeys.filter((k) => k !== '__lumenInitError');
+    if (!positiveKeys.length && !/_JSON|READY/.test(entry.out || '')) {
       entry.failures.push('no __lumen contract and no *_JSON/READY report in #out');
     }
   } catch (e) {
     entry.failures.push(`exception: ${e.message}`);
     entry.out = (await page.evaluate(() => document.querySelector('#out')?.textContent || '').catch(() => '')).slice(0, 300);
+    const initError = await page.evaluate(() => window.__lumenInitError ?? null).catch(() => null);
+    if (initError) entry.failures.push(`__lumenInitError: ${initError}`);
     if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join(' | ')}`);
     if (badRequests.length) entry.failures.push(`local request failures: ${badRequests.join(' | ')}`);
   }
