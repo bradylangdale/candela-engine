@@ -74,8 +74,11 @@ export interface ContactForceEvent {
   maxForceMagnitude: number;
 }
 
+/** Union of collision and contact-force events. */
 export type PhysicsEvent = CollisionEvent | ContactForceEvent;
+/** Handler invoked once per collision added/removed event. */
 export type CollisionHandler = (event: CollisionEvent) => void;
+/** Handler invoked per contact-force event. */
 export type ContactForceHandler = (event: ContactForceEvent) => void;
 
 /** Options for constructing a PhysicsWorld. */
