@@ -114,7 +114,11 @@ function cameraMatrices() {
              cam.distance * Math.cos(cam.polar),
              cam.distance * Math.sin(cam.polar) * Math.sin(cam.azimuth)];
   eye = eye.map((v, i) => v + target[i]);
-  if (shake > 0.001) {
+  // Freeze (golden gate) must be frame-count independent: shake decays
+  // per rAF frame, so jitter made the capture depend on how many frames
+  // ran before __lumenSample (fast local Chrome vs slow CI SwiftShader
+  // differed by up to ~0.7% of pixels). No jitter when frozen.
+  if (!freeze && shake > 0.001) {
     eye[0] += (Math.random() - 0.5) * 0.12 * shake;
     eye[1] += (Math.random() - 0.5) * 0.12 * shake;
     eye[2] += (Math.random() - 0.5) * 0.12 * shake;
