@@ -72,18 +72,27 @@ try {
   if (!(r.tickOverheadMs < 1)) fail(`tickOverheadMs=${r.tickOverheadMs} >= 1ms budget`);
   if (!r.errorCase) fail('error leg did not surface');
   if (!Array.isArray(r.errors) || r.errors.length !== 0) fail(`error drain=${JSON.stringify(r.errors)}`);
-  const pixels = await page.evaluate(() => {
-    const c = document.querySelector('#scene');
-    const gl = c.getContext('webgl2');
-    const px = new Uint8Array(c.width * c.height * 4);
-    gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    let nonBg = 0;
-    for (let i = 0; i < px.length; i += 4) if (px[i] > 20 || px[i + 1] > 20 || px[i + 2] > 20) nonBg++;
-    return nonBg;
-  });
+  const expectedLane = profile.startsWith('webgpu') ? 'webgpu' : 'webgl2';
+  let pixels = null;
+  if (r.lane === 'webgpu') {
+    // WebGPU lane proves pixels in-page via copyTextureToBuffer readback.
+    pixels = r.canvasNonBgPixels;
+    if (!r.gpu?.format) fail(`gpu.format=${r.gpu?.format}`);
+    if (!Array.isArray(r.gpuErrors) || r.gpuErrors.length !== 0) fail(`gpuErrors=${JSON.stringify(r.gpuErrors)}`);
+  } else {
+    pixels = await page.evaluate(() => {
+      const c = document.querySelector('#scene');
+      const gl = c.getContext('webgl2');
+      const px = new Uint8Array(c.width * c.height * 4);
+      gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      let nonBg = 0;
+      for (let i = 0; i < px.length; i += 4) if (px[i] > 20 || px[i + 1] > 20 || px[i + 2] > 20) nonBg++;
+      return nonBg;
+    });
+  }
   record.canvasNonBgPixels = pixels;
-  if (pixels < 100) fail(`canvas non-background pixels=${pixels} < 100`);
-  if (r.lane !== 'webgl2') fail(`lane=${r.lane} != webgl2`);
+  if (!(typeof pixels === 'number' && pixels >= 100)) fail(`canvas non-background pixels=${pixels} < 100`);
+  if (r.lane !== expectedLane) fail(`lane=${r.lane} != ${expectedLane} (profile ${profile})`);
   if (!(typeof r.drawCalls === 'number' && r.drawCalls > 0)) fail(`drawCalls=${r.drawCalls}`);
   if (!(typeof r.fps === 'number' && r.fps > 0)) fail(`fps=${r.fps}`);
 } finally {

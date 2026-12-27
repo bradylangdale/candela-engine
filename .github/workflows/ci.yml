@@ -51,7 +51,8 @@ jobs:
   m4-demo:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # #179 M4 demo gate: Pyodide physics+light gate on the WebGL2 lane
+    # #179 M4 demo gate: Pyodide physics+light gate on both lanes —
+    # WebGL2 default and WebGPU (SwiftShader adapter, --profile webgpu).
     # (script self-serves the repo; same puppeteer-core / Chrome driver
     # as the integration job).
     steps:
@@ -67,11 +68,15 @@ jobs:
       - run: |
           node scripts/m4-demo-check.mjs --out m4-demo-check.json
           cat m4-demo-check.json
+          node scripts/m4-demo-check.mjs --profile webgpu --out m4-demo-check-webgpu.json
+          cat m4-demo-check-webgpu.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: m4-demo-check
-          path: m4-demo-check.json
+          path: |
+            m4-demo-check.json
+            m4-demo-check-webgpu.json
           if-no-files-found: warn
           retention-days: 14
 
