@@ -61,7 +61,211 @@ class _LumenScene:
                  "position": list(o._pos), "rotation": list(o._rot)}
                 for o in self._objects.values()]
 
-lumen = _types.SimpleNamespace(scene=_LumenScene())
+class _LumenBody:
+    """Rigid body handle returned by lumen.physics.add_body."""
+    def __init__(self, hid, kind, size, position, linvel, fixed):
+        self.id = hid
+        self.kind = kind
+        self.size = list(size)
+        self.fixed = fixed
+        self._pos = [float(v) for v in position]
+        self._vel = [float(v) for v in linvel]
+    @property
+    def position(self):
+        return tuple(self._pos)
+    @position.setter
+    def position(self, value):
+        vals = [float(v) for v in value]
+        if len(vals) != 3:
+            raise ValueError("position must have exactly 3 components")
+        self._pos = vals
+    @property
+    def velocity(self):
+        return tuple(self._vel)
+    @velocity.setter
+    def velocity(self, value):
+        vals = [float(v) for v in value]
+        if len(vals) != 3:
+            raise ValueError("velocity must have exactly 3 components")
+        self._vel = vals
+    # Alias matching PhysicsWorld.addBody's linvel option name.
+    linvel = velocity
+
+def _body_radius(body):
+    """Contact radius approximation: sphere -> radius, box -> half
+    max extent, capsule -> max(halfHeight, radius). Mirrors the
+    PhysicsRegistry approximation on the TS side (plan.ts)."""
+    s = body.size
+    if body.kind == "sphere":
+        return float(s[0])
+    if body.kind == "capsule":
+        return float(max(s[0], s[1]))
+    return float(max(s)) / 2.0
+
+class _LumenPhysics:
+    """Fixed-step (1/60) body simulation backing lumen.physics.
+    Dynamic bodies fall under gravity and integrate velocity; contact
+    pairs dispatch CollisionEvent / ContactForceEvent shapes identical
+    to packages/physics (type/added/bodyA/bodyB, total/max force)."""
+    GRAVITY = (0.0, -9.81, 0.0)
+    FIXED_STEP = 1.0 / 60.0
+    MAX_STEPS = 5
+    def __init__(self):
+        self._bodies = {}
+        self._next = 0
+        self._contacts = set()
+        self._collision_handlers = []
+        self._force_handlers = []
+        self._accumulator = 0.0
+        self.step_count = 0
+    def add_body(self, kind, size, position=None, linvel=None, fixed=False):
+        if kind not in ("box", "sphere", "capsule"):
+            raise ValueError("unknown kind: %r" % (kind,))
+        size = [float(v) for v in size]
+        if not size or any(v <= 0 for v in size):
+            raise ValueError("size must contain only positive numbers")
+        expected = {"box": 3, "sphere": 1, "capsule": 2}[kind]
+        if len(size) != expected:
+            raise ValueError("%s size must have %d component(s)" % (kind, expected))
+        self._next += 1
+        body = _LumenBody("body-%d" % self._next, kind, size,
+                          position or (0.0, 0.0, 0.0),
+                          linvel or (0.0, 0.0, 0.0), bool(fixed))
+        self._bodies[body.id] = body
+        return body
+    def get_position(self, body_id):
+        return self._bodies[body_id].position
+    def get_velocity(self, body_id):
+        return self._bodies[body_id].velocity
+    def set_velocity(self, body_id, velocity):
+        self._bodies[body_id].velocity = velocity
+    def on_event(self, event, handler):
+        if event == "collision":
+            self._collision_handlers.append(handler)
+        elif event == "contact-force":
+            self._force_handlers.append(handler)
+        else:
+            raise ValueError("unknown physics event: %r" % (event,))
+    def state(self):
+        return [{"id": b.id, "kind": b.kind, "size": list(b.size),
+                 "position": list(b._pos), "velocity": list(b._vel),
+                 "fixed": b.fixed} for b in self._bodies.values()]
+    def step(self, dt):
+        """Advance by dt seconds in whole 1/60 fixed steps (max 5)."""
+        if dt < 0:
+            raise ValueError("dt must be non-negative")
+        self._accumulator += float(dt)
+        steps = 0
+        while self._accumulator >= self.FIXED_STEP and steps < self.MAX_STEPS:
+            self._fixed_step()
+            self._accumulator -= self.FIXED_STEP
+            steps += 1
+            self.step_count += 1
+        if steps == self.MAX_STEPS and self._accumulator >= self.FIXED_STEP:
+            self._accumulator = 0.0
+        return steps
+    advance = step
+    def _fixed_step(self):
+        h = self.FIXED_STEP
+        for b in self._bodies.values():
+            if b.fixed:
+                continue
+            b._vel[1] += self.GRAVITY[1] * h
+            for i in range(3):
+                b._pos[i] += b._vel[i] * h
+        bodies = list(self._bodies.values())
+        for i in range(len(bodies)):
+            for j in range(i + 1, len(bodies)):
+                self._resolve_pair(bodies[i], bodies[j])
+    def _resolve_pair(self, a, b):
+        dx = a._pos[0] - b._pos[0]
+        dy = a._pos[1] - b._pos[1]
+        dz = a._pos[2] - b._pos[2]
+        dist = (dx * dx + dy * dy + dz * dz) ** 0.5
+        reach = _body_radius(a) + _body_radius(b)
+        pair = (a.id, b.id)
+        if dist < reach:
+            if dist > 0:
+                nx, ny, nz = dx / dist, dy / dist, dz / dist
+            else:
+                nx, ny, nz = 0.0, 1.0, 0.0
+            rel_before = (a._vel[0] - b._vel[0], a._vel[1] - b._vel[1], a._vel[2] - b._vel[2])
+            # Push the dynamic body out along the normal; kill the
+            # approaching velocity component (inelastic contact).
+            if not a.fixed and not b.fixed:
+                push = (reach - dist) / 2.0
+                a._pos[0] += nx * push; a._pos[1] += ny * push; a._pos[2] += nz * push
+                b._pos[0] -= nx * push; b._pos[1] -= ny * push; b._pos[2] -= nz * push
+            elif not a.fixed:
+                a._pos[0] += nx * (reach - dist); a._pos[1] += ny * (reach - dist); a._pos[2] += nz * (reach - dist)
+            elif not b.fixed:
+                b._pos[0] -= nx * (reach - dist); b._pos[1] -= ny * (reach - dist); b._pos[2] -= nz * (reach - dist)
+            for dyn in (a, b):
+                if dyn.fixed:
+                    continue
+                vn = dyn._vel[0] * nx + dyn._vel[1] * ny + dyn._vel[2] * nz
+                if vn > 0:
+                    dyn._vel[0] -= nx * vn; dyn._vel[1] -= ny * vn; dyn._vel[2] -= nz * vn
+            if pair not in self._contacts:
+                self._contacts.add(pair)
+                approaching = max(0.0, -(rel_before[0] * nx + rel_before[1] * ny + rel_before[2] * nz))
+                total = round(approaching * 10.0, 3)
+                for h in self._collision_handlers:
+                    h({"type": "collision", "added": True, "bodyA": a.id, "bodyB": b.id})
+                for h in self._force_handlers:
+                    h({"type": "contact-force", "bodyA": a.id, "bodyB": b.id,
+                       "totalForceMagnitude": total, "maxForceMagnitude": total})
+        elif pair in self._contacts:
+            self._contacts.discard(pair)
+            for h in self._collision_handlers:
+                h({"type": "collision", "added": False, "bodyA": a.id, "bodyB": b.id})
+
+class _LumenInput:
+    """Event registry backing lumen.input: on(name, handler), emit."""
+    def __init__(self):
+        self._handlers = {}
+    def on(self, name, handler):
+        self._handlers.setdefault(name, []).append(handler)
+        return handler
+    def emit(self, name, payload=None):
+        fired = 0
+        for h in self._handlers.get(name, []):
+            h(payload)
+            fired += 1
+        return fired
+    fire = emit
+
+_tick_handlers = []
+def _register_animate(handler):
+    """Register an animate tick handler (called every lumen tick)."""
+    _tick_handlers.append(handler)
+    return handler
+def _run_tick(dt):
+    """One frame tick: run animate handlers, then step physics.
+    Runs in the worker, so the render thread never blocks. Returns
+    tick count and handler+step overhead in ms."""
+    import time as _time
+    t0 = _time.perf_counter()
+    for h in list(_tick_handlers):
+        h(float(dt))
+    _physics.step(float(dt))
+    return {"tickCount": _tick_state["count"] + 1,
+            "overheadMs": round((_time.perf_counter() - t0) * 1000.0, 3)}
+
+_tick_state = {"count": 0}
+_physics = _LumenPhysics()
+def _run_tick_counted(dt):
+    result = _run_tick(dt)
+    _tick_state["count"] = result["tickCount"]
+    return result
+
+lumen = _types.SimpleNamespace(
+    scene=_LumenScene(),
+    physics=_physics,
+    input=_LumenInput(),
+    animate=_register_animate,
+    _tick=_run_tick_counted,
+)
 `;
 
 /** Build the worker source: import pyodide, inject `lumen`, serve requests. */
@@ -83,7 +287,9 @@ function reportState() {
     positions[i * 3] = o.position[0]; positions[i * 3 + 1] = o.position[1]; positions[i * 3 + 2] = o.position[2];
     rotations[i * 3] = o.rotation[0]; rotations[i * 3 + 1] = o.rotation[1]; rotations[i * 3 + 2] = o.rotation[2];
   });
-  return { objects, positions, rotations };
+  const physicsRaw = py.runPython(
+    "import json; json.dumps(lumen.physics.state())");
+  return { objects, positions, rotations, physics: JSON.parse(physicsRaw) };
 }
 
 async function init() {
@@ -102,7 +308,7 @@ let ready = false;
 const queue = [];
 onmessage = (e) => { if (!ready) { queue.push(e); return; } void handle(e); };
 async function handle(e) {
-  const { id, kind, source, loadId } = e.data || {};
+  const { id, kind, source, loadId, dt, name, payload } = e.data || {};
   if (!py) {
     postMessage({ id, ok: false, error: 'pyodide not ready' });
     return;
@@ -123,6 +329,7 @@ async function handle(e) {
       const state = reportState();
       postMessage(
         { id, ok: true, loadHookCount: 1, state: state.objects,
+          physics: state.physics,
           positions: state.positions, rotations: state.rotations },
         [state.positions.buffer, state.rotations.buffer]);
       return;
@@ -132,9 +339,31 @@ async function handle(e) {
       const state = reportState();
       postMessage(
         { id, ok: true, result: value === undefined ? null : String(value),
-          state: state.objects,
+          state: state.objects, physics: state.physics,
           positions: state.positions, rotations: state.rotations },
         [state.positions.buffer, state.rotations.buffer]);
+      return;
+    }
+    if (kind === 'tick') {
+      // One frame: animate handlers run, physics steps fixed-step,
+      // all inside the worker so the render thread never blocks.
+      const raw = await py.runPythonAsync(
+        "import json; json.dumps(lumen._tick(" + JSON.stringify(Number(dt) || 1/60) + "))");
+      const tick = JSON.parse(String(raw));
+      const state = reportState();
+      postMessage(
+        { id, ok: true, tickCount: tick.tickCount, overheadMs: tick.overheadMs,
+          physics: state.physics,
+          positions: state.positions, rotations: state.rotations },
+        [state.positions.buffer, state.rotations.buffer]);
+      return;
+    }
+    if (kind === 'event') {
+      const raw = await py.runPythonAsync(
+        "import json; json.dumps({'handlerCount': lumen.input.emit(" +
+        JSON.stringify(name) + ", " + JSON.stringify(payload ?? null) + ")})");
+      const fired = JSON.parse(String(raw));
+      postMessage({ id, ok: true, handlerCount: fired.handlerCount });
       return;
     }
     postMessage({ id, ok: false, error: 'unknown kind: ' + kind });
