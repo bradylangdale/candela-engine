@@ -21,7 +21,7 @@
 ## M2 — Lighting & GI
 - Plan filed 2026-12-26: decision issue #141, build issues #142–#146 (only #142 Ready; rest Backlog). Defaults (ADR-008 Proposed): IBL reuses the #42 prefiltered mip chain; probe budget ≤1024/scene, manual + baked; CSM 4 cascades reusing the M1 shadow pass; SSAO Tier 1 only; offline bake. Tier 0/1 only — no Tier 2, no dynamic probes in M2.
 - [ ] IBL from the #42 prefiltered mip chain — #142
-- [ ] Light probes (manual + baked) + offline bake (lightmaps) — #143, #146
+- [x] Light probes (manual + baked) + offline bake (lightmaps) — #143, #146 (bake.ts + m2-bake-demo both lanes; 2048 cap / 6 cascades)
 - [ ] Cascaded shadow maps + PCF (4 cascades) — #144
 - [ ] SSAO (Tier 1, WebGPU) — #145
 - [ ] Tier 2 compute reflections (WebGPU, desktop) — post-M2 stretch, not in #142–#146

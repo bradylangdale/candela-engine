@@ -1,0 +1,28 @@
+{
+  "manifest": {
+    "version": 1,
+    "probeCount": 4,
+    "probeCap": 2048,
+    "cascadeCount": 6,
+    "splits": [
+      0.1,
+      2.6710336785052884,
+      5.368049808374417,
+      8.391025403784438,
+      12.257369039945248,
+      18.305792742348522,
+      30
+    ],
+    "bias": 0.003,
+    "resolution": 512,
+    "lightmap": {
+      "width": 4,
+      "height": 4,
+      "offset": 264,
+      "floats": 48
+    },
+    "payloadBytes": 456,
+    "checksum": 4011140413
+  },
+  "payloadBase64": "AAAAAAAAAAAAAAAA/EewRzxHAELuQI09C8BcvkW78r53vT66uqAHKqIwHLCWromrHjSHMnYvwLCdr1mshjFSNBY3AAAAQAAAAAAAAAAA/EewRzxHAELuQI09C8BcvkW78r53vT66uqAHKqIwHLCWromrHjSHMnYvwLCdr1mshjFSNBY3AAAAwAAAAAAAAAAA/EewRzxHAELuQI09C8BcvkW78r53vT66uqAHKqIwHLCWromrHjSHMnYvwLCdr1mshjFSNBY3AAAAAAAAAAAAAABA/EewRzxHAELuQI09C8BcvkW78r53vT66uqAHKqIwHLCWromrHjSHMnYvwLCdr1mshjFSNBY3x/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5Ax/BsQEezUUCP2x5A"
+}

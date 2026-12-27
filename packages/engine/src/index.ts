@@ -8,6 +8,7 @@
 /** Semver of the @lumen/engine package. */
 export const ENGINE_VERSION = "0.1.0";
 
+export * from "./bake";
 export * from "./bounds";
 export * from "./camera";
 export * from "./clusters";
