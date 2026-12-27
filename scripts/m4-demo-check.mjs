@@ -74,8 +74,11 @@ try {
   if (!Array.isArray(r.errors) || r.errors.length !== 0) fail(`error drain=${JSON.stringify(r.errors)}`);
   const expectedLane = profile.startsWith('webgpu') ? 'webgpu' : 'webgl2';
   let pixels = null;
-  if (r.lane === 'webgpu') {
+  if (expectedLane === 'webgpu' || r.lane === 'webgpu') {
     // WebGPU lane proves pixels in-page via copyTextureToBuffer readback.
+    // Branch on expectedLane too: a setup throw after the canvas was
+    // claimed with 'webgpu' leaves r.lane === 'none', and
+    // getContext('webgl2') on that canvas returns null.
     pixels = r.canvasNonBgPixels;
     if (!r.gpu?.format) fail(`gpu.format=${r.gpu?.format}`);
     if (!Array.isArray(r.gpuErrors) || r.gpuErrors.length !== 0) fail(`gpuErrors=${JSON.stringify(r.gpuErrors)}`);
@@ -83,6 +86,7 @@ try {
     pixels = await page.evaluate(() => {
       const c = document.querySelector('#scene');
       const gl = c.getContext('webgl2');
+      if (!gl) return null; // canvas claimed by another context — fall through to the >=100 check
       const px = new Uint8Array(c.width * c.height * 4);
       gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
       let nonBg = 0;
