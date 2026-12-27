@@ -18,7 +18,7 @@
 - [x] CI: typecheck, unit tests, Pages demo — #18, #30, #32
 - [ ] Smoke demo proving the exit criterion — #46 (M1 gate; browser demo page merged #67, headless fps 60/drawCalls 2 indicative only; needs manual desktop Chrome + iPhone verification + perf note). Nightly Android emulator closed via #66 + #69 (#57; live runs green 51698264128 / 51700704055)
 
-## M2 — Lighting & GI
+## M2 — Lighting & GI — closed 2026-12-27 (all issues #141–#149, #154, #157 closed; demo #154/PR #156; sign-off #157)
 - Plan filed 2026-12-26: decision issue #141, build issues #142–#146 (only #142 Ready; rest Backlog). Defaults (ADR-008 Proposed): IBL reuses the #42 prefiltered mip chain; probe budget ≤1024/scene, manual + baked; CSM 4 cascades reusing the M1 shadow pass; SSAO Tier 1 only; offline bake. Tier 0/1 only — no Tier 2, no dynamic probes in M2.
 - [ ] IBL from the #42 prefiltered mip chain — #142
 - [x] Light probes (manual + baked) + offline bake (lightmaps) — #143, #146 (bake.ts + m2-bake-demo both lanes; 2048 cap / 6 cascades)
@@ -27,10 +27,11 @@
 - [ ] Tier 2 compute reflections (WebGPU, desktop) — post-M2 stretch, not in #142–#146
 - M2 sign-off page: `apps/web/m2-demo.html` (#154/PR #156) — combined IBL + probes + CSM 6 + SSAO (WebGPU) + bake on both lanes, WebGL2 Tier 0 / WebGPU Tier 1, orbit camera, golden visual gate (`scripts/m2-visual-check.mjs`).
 
-## M3 — Physics
-- [ ] Rapier world, fixed-step accumulator, interpolation
-- [ ] Bodies/colliders/joints, collision events
-- [ ] Debug draw + physics-driven camera demo
+## M3 — Physics — build issues #166–#169 (filed 2026-12-27; #166 Ready head, rest Backlog; ADR-005 Rapier, fixed step 1/60 + interpolation default)
+- [ ] Rapier world, fixed-step accumulator, interpolation — #166
+- [ ] Bodies/colliders/joints — #167
+- [ ] Collision events — #168
+- [ ] Debug draw + physics-driven camera demo (M3 gate) — #169
 
 ## M4 — Python scripting
 - [ ] `lumen` Python API (spawn, transform, physics, input, animate)
