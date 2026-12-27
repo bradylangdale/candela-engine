@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+// M4-1 (#176) headless proof: drives apps/web/python-bridge.html on the
+// WebGL2/SwiftShader launch profile (scripts/harness.mjs) and asserts
+// the __lumenPython contract: Pyodide loaded headless with worker +
+// end-to-end loadMs and version, a Python script spawned a box, moved
+// it to [1.5, 0, 0] and rotated it 45° on Y (read back, not literal),
+// load hook ran exactly once across two loads, and a script error
+// surfaced as a bridge error with the worker still answering after.
+//   node scripts/python-bridge-check.mjs [--out python-bridge-check.json]
+import { createServer } from 'node:http';
+import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { join, normalize, resolve } from 'node:path';
+import puppeteer from 'puppeteer-core';
+import { launchOptions } from './harness.mjs';
+
+const out = process.argv.includes('--out')
+  ? process.argv[process.argv.indexOf('--out') + 1] : 'python-bridge-check.json';
+const timeoutMs = 120000; // Pyodide CDN load is the long pole
+const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json' };
+const server = createServer((req, res) => {
+  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
+  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
+  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
+  res.end(readFileSync(path));
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+const record = { url: `${base}/apps/web/python-bridge.html`, ok: false, failures: [], report: null };
+const fail = (msg) => record.failures.push(msg);
+
+const browser = await puppeteer.launch(launchOptions('webgl2'));
+try {
+  const page = await browser.newPage();
+  await page.goto(`${base}/apps/web/python-bridge.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
+  record.report = await page.evaluate(() => window.__lumenPython);
+  const r = record.report ?? {};
+  if (r.ok !== true) fail(`ok=${r.ok} (error=${r.error ?? 'none'})`);
+  if (!(typeof r.loadMs === 'number' && r.loadMs > 0)) fail(`loadMs=${r.loadMs}`);
+  if (!(typeof r.endToEndMs === 'number' && r.endToEndMs > 0)) fail(`endToEndMs=${r.endToEndMs}`);
+  if (!r.version) fail('version missing');
+  if (r.spawnCount !== 1) fail(`spawnCount=${r.spawnCount} != 1`);
+  if (JSON.stringify(r.finalPosition) !== '[1.5,0,0]') fail(`finalPosition=${JSON.stringify(r.finalPosition)} != [1.5,0,0]`);
+  if (r.finalRotation?.[1] !== 45) fail(`finalRotation=${JSON.stringify(r.finalRotation)} != rotY 45`);
+  if (r.loadHookCount !== 1) fail(`loadHookCount=${r.loadHookCount} != 1`);
+  if (r.loadHookSkipped !== true) fail('second load was not skipped');
+  if (!r.errorCase) fail('error case did not surface');
+  // Canvas readback: the drawn box must be present (non-background pixels).
+  const pixels = await page.evaluate(() => {
+    const c = document.querySelector('#scene');
+    const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let nonBg = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i + 1] > 20) nonBg++;
+    return nonBg;
+  });
+  record.canvasNonBgPixels = pixels;
+  if (pixels < 100) fail(`canvas non-background pixels=${pixels} < 100`);
+} finally {
+  await browser.close();
+  server.close();
+}
+record.ok = record.failures.length === 0;
+writeFileSync(out, JSON.stringify(record, null, 2));
+console.log(JSON.stringify({ ok: record.ok, failures: record.failures, report: record.report }));
+process.exit(record.ok ? 0 : 1);

@@ -1,0 +1,176 @@
+<!doctype html>
+<!-- M4-1 (#176): PythonBridge headless proof. Module-type Blob worker
+     loads Pyodide v0.27.4 from the jsDelivr CDN (indexURL, ADR-004 /
+     decision #175 option A); the `lumen` module is injected before user
+     code. A Python script spawns a box, moves it to [1.5, 0, 0] and
+     rotates it 45° on Y; scene state comes back as Float32Array
+     transferables and is drawn on a 2D canvas. Load hook runs once per
+     loadId (sent twice, counted once); a script error surfaces as a
+     bridge error, not a hung worker.
+     Contract: window.__lumenPython + window.__lumen report ok, worker
+     loadMs + end-to-end ms, version, spawn count, final position /
+     rotation, loadHookCount, and the error case. The worker source is
+     a JS twin of packages/python-bridge/src/worker-source.ts. -->
+<html lang="en"><head><meta charset="utf-8"><title>Lumen M4 — Python bridge (#176)</title>
+<style>body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}canvas{border:1px solid #30363d;background:#111}</style></head>
+<body>
+<h1>Lumen M4 — Python bridge</h1>
+<p>Python (Pyodide v0.27.4) in a Web Worker spawns a box, moves and rotates it through the <code>lumen</code> API. State read back as typed arrays, drawn below.</p>
+<canvas id="scene" width="480" height="270"></canvas>
+<pre id="out">running…</pre>
+<script type="module">
+const out = document.querySelector('#out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+const CDN = 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full';
+
+const workerSrc = `
+const CDN = ${JSON.stringify(CDN)};
+const t0 = performance.now();
+let py = null, loadMs = null, version = null;
+const loadedIds = new Set();
+const PRELUDE = ${JSON.stringify(`
+import types as _types
+class _LumenObject:
+    def __init__(self, hid, kind):
+        self.id = hid; self.kind = kind
+        self._pos = [0.0, 0.0, 0.0]; self._rot = [0.0, 0.0, 0.0]
+    @property
+    def position(self): return tuple(self._pos)
+    @position.setter
+    def position(self, value):
+        vals = [float(v) for v in value]
+        if len(vals) != 3: raise ValueError("position must have exactly 3 components")
+        self._pos = vals
+    def rotate(self, axis, angle_deg):
+        idx = {"x": 0, "y": 1, "z": 2}.get(axis)
+        if idx is None: raise ValueError("axis must be 'x', 'y', or 'z'")
+        self._rot[idx] += float(angle_deg)
+class _LumenScene:
+    def __init__(self): self._objects = {}; self._next = 0
+    def spawn(self, kind, position=None, **_kwargs):
+        if kind not in ("box", "sphere", "capsule"): raise ValueError("unknown kind: %r" % (kind,))
+        self._next += 1
+        obj = _LumenObject("obj-%d" % self._next, kind)
+        if position is not None: obj.position = position
+        self._objects[obj.id] = obj
+        return obj
+    def state(self):
+        return [{"id": o.id, "kind": o.kind, "position": list(o._pos), "rotation": list(o._rot)} for o in self._objects.values()]
+lumen = _types.SimpleNamespace(scene=_LumenScene())
+`)};
+function reportState() {
+  const raw = py.runPython("import json; json.dumps(lumen.scene.state())");
+  const objects = JSON.parse(raw);
+  const positions = new Float32Array(objects.length * 3);
+  const rotations = new Float32Array(objects.length * 3);
+  objects.forEach((o, i) => {
+    positions[i*3] = o.position[0]; positions[i*3+1] = o.position[1]; positions[i*3+2] = o.position[2];
+    rotations[i*3] = o.rotation[0]; rotations[i*3+1] = o.rotation[1]; rotations[i*3+2] = o.rotation[2];
+  });
+  return { objects, positions, rotations };
+}
+async function init() {
+  const { loadPyodide } = await import(CDN + '/pyodide.mjs');
+  py = await loadPyodide({ indexURL: CDN });
+  loadMs = Math.round(performance.now() - t0);
+  version = py.versionString || py.version || '0.27.4';
+  py.runPython(PRELUDE);
+  ready = true;
+  for (const e of queue) void handle(e);
+  queue.length = 0;
+}
+init().catch(e => postMessage({ id: 0, ok: false, loadMs: Math.round(performance.now() - t0), error: String(e && e.message || e) }));
+let ready = false;
+const queue = [];
+onmessage = (e) => { if (!ready) { queue.push(e); return; } void handle(e); };
+async function handle(e) {
+  const { id, kind, source, loadId } = e.data || {};
+  if (!py) { postMessage({ id, ok: false, error: 'pyodide not ready' }); return; }
+  try {
+    if (kind === 'ping') { postMessage({ id, ok: true, loadMs, version }); return; }
+    if (kind === 'load') {
+      if (loadId && loadedIds.has(loadId)) { postMessage({ id, ok: true, loadHookCount: 1, skipped: true }); return; }
+      await py.runPythonAsync(source);
+      if (loadId) loadedIds.add(loadId);
+      const s = reportState();
+      postMessage({ id, ok: true, loadHookCount: 1, state: s.objects, positions: s.positions, rotations: s.rotations }, [s.positions.buffer, s.rotations.buffer]);
+      return;
+    }
+    if (kind === 'run') {
+      const value = await py.runPythonAsync(source);
+      const s = reportState();
+      postMessage({ id, ok: true, result: value === undefined ? null : String(value), state: s.objects, positions: s.positions, rotations: s.rotations }, [s.positions.buffer, s.rotations.buffer]);
+      return;
+    }
+    postMessage({ id, ok: false, error: 'unknown kind: ' + kind });
+  } catch (err) { postMessage({ id, ok: false, error: String(err && err.message || err) }); }
+}
+`;
+
+const worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' })));
+const nextId = (() => { let n = 1; return () => n++; })();
+const pending = new Map();
+worker.onmessage = (e) => { const p = pending.get(e.data.id); if (p) { pending.delete(e.data.id); p(e.data); } };
+worker.onerror = (e) => { for (const p of pending.values()) p({ ok: false, error: e.message || 'worker error' }); pending.clear(); };
+const send = (msg) => new Promise((resolve) => { const id = nextId(); pending.set(id, resolve); worker.postMessage({ ...msg, id }); });
+
+const tSpawn = performance.now();
+const ping = await send({ kind: 'ping' });
+const endToEndMs = Math.round(performance.now() - tSpawn);
+if (!ping.ok) throw new Error('ping failed: ' + ping.error);
+
+// Load hook: same loadId twice — hook must run once (Python-side counter).
+const loadSource = "_load_count = globals().get('_load_count', 0) + 1";
+const load1 = await send({ kind: 'load', source: loadSource, loadId: 'm4-1-demo' });
+const load2 = await send({ kind: 'load', source: loadSource, loadId: 'm4-1-demo' });
+const hookCount = await send({ kind: 'run', source: "str(_load_count)" });
+
+// Spawn, move, rotate via the lumen API.
+const demo = await send({ kind: 'run', source:
+  "box = lumen.scene.spawn('box')\n" +
+  "box.position = (1.5, 0, 0)\n" +
+  "box.rotate('y', 45)\n" +
+  "box.id" });
+const errCase = await send({ kind: 'run', source: "raise ValueError('boom')" });
+const afterErr = await send({ kind: 'ping' }); // worker still answers after an error
+
+const state = demo.state ?? [];
+const boxState = state.find((o) => o.id === demo.result) ?? state[0] ?? null;
+
+// Draw the readback: box at (x mapped to canvas x, floor), rotated by Y.
+const canvas = document.querySelector('#scene');
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = '#111'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+if (boxState) {
+  const cx = 120 + boxState.position[0] * 60, cy = 200;
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate((boxState.rotation[1] * Math.PI) / 180);
+  ctx.fillStyle = '#58a6ff'; ctx.fillRect(-25, -25, 50, 50);
+  ctx.strokeStyle = '#e6edf3'; ctx.strokeRect(-25, -25, 50, 50); ctx.restore();
+  ctx.fillStyle = '#e6edf3'; ctx.font = '12px system-ui';
+  ctx.fillText(`${boxState.id} pos=[${boxState.position.join(', ')}] rotY=${boxState.rotation[1]}°`, cx - 60, cy + 45);
+}
+
+const report = {
+  ok: ping.ok && load1.ok && load2.ok && demo.ok && !errCase.ok && afterErr.ok,
+  loadMs: ping.loadMs ?? null,
+  endToEndMs,
+  version: ping.version ?? null,
+  spawnCount: state.length,
+  finalPosition: boxState?.position ?? null,
+  finalRotation: boxState?.rotation ?? null,
+  loadHookCount: Number(hookCount.result) || 0,
+  loadHookSkipped: load2.skipped === true,
+  errorCase: errCase.error ?? null,
+  state,
+  error: ping.error ?? null,
+};
+window.__lumenPython = report;
+window.__lumen = { ok: report.ok, frame: 1, drawCalls: 1, fps: 0, error: report.error, python: report };
+log('python:', report.ok ? `ok in ${report.loadMs} ms (worker) / ${endToEndMs} ms end-to-end, version=${report.version}` : 'failed: ' + report.error);
+log('spawn:', JSON.stringify(report.finalPosition), 'rot:', JSON.stringify(report.finalRotation), 'loadHookCount:', report.loadHookCount);
+log('error case:', report.errorCase);
+log('PYTHON_JSON: ' + JSON.stringify(report));
+log('done');
+worker.terminate();
+</script>
+</body></html>
