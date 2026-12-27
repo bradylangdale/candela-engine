@@ -116,17 +116,45 @@ async function runWebGPU(browser, rough) {
 // Throwaway adapter/device warm-up on a blank page: first cold
 // requestAdapter/requestDevice absorbs the Dawn/Vulkan ICD cost, so
 // the glossy leg (first real load) starts warm like the rough leg did.
-async function warmWebGPU(browser) {
+// The warm page (and its device) stays open until the glossy leg
+// finishes — destroying the device on page close was the suspect for
+// the cold first load. The result is asserted and logged, not
+// swallowed: a silent no-op warm-up reads the same as a warm one.
+async function warmWebGPU(browser, baseUrl) {
   const page = await browser.newPage();
+  // navigator.gpu is gated to secure contexts: about:blank/data: have
+  // no GPU at all (verified — g:false), so warm on a same-origin http
+  // page, not a blank one.
+  await page.goto(`${baseUrl}/apps/web/warmup.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   try {
     await page.evaluate(async () => {
-      if (!navigator.gpu) return;
-      const adapter = await navigator.gpu.requestAdapter();
-      const device = await adapter?.requestDevice();
-      device?.destroy();
+      const result = { adapter: false, device: false, attempts: 0, error: null };
+      if (!navigator.gpu) { window.__warm = result; return; }
+      for (let attempt = 1; attempt <= 3 && !result.adapter; attempt++) {
+        result.attempts = attempt;
+        try {
+          const adapter = await navigator.gpu.requestAdapter();
+          if (!adapter) {
+            if (attempt < 3) await new Promise((r) => setTimeout(r, 500));
+            continue;
+          }
+          result.adapter = true;
+          const device = await adapter.requestDevice();
+          result.device = Boolean(device);
+          // Keep the device alive: no destroy() here — caller closes
+          // the page after the glossy leg.
+          result.deviceDesc = device ? { adapterDesc: adapter?.info?.device ?? null } : null;
+        } catch (e) { result.error = String(e?.message ?? e); }
+      }
+      window.__warm = result;
     });
+    const warm = await page.evaluate(() => window.__warm ?? null);
+    console.log(`webgpu warmup: ${JSON.stringify(warm)}`);
+    if (!warm?.adapter || !warm?.device) {
+      console.log('webgpu warmup: NO adapter/device — glossy leg starts cold');
+    }
   } catch (e) { console.log(`webgpu warmup: ${e.message}`); }
-  await page.close();
+  return page;
 }
 
 // 6-face straight-on check (WebGL2): centre-region mean RGB per face.
@@ -187,9 +215,12 @@ try {
   faceResults = await runFaces(webgl2);
 } finally { await webgl2.close(); }
 const webgpu = await puppeteer.launch(launchOptions('webgpu-vulkan'));
+let warmPage;
 try {
-  await warmWebGPU(webgpu);
-  wgGlossy = await runWebGPU(webgpu, 0.05);
+  warmPage = await warmWebGPU(webgpu, base);
+  try {
+    wgGlossy = await runWebGPU(webgpu, 0.05);
+  } finally { await warmPage.close(); }
   wgRough = await runWebGPU(webgpu, 0.9);
 } finally { await webgpu.close(); server.close(); }
 const delta = glossy.meanLum != null && rough.meanLum != null

@@ -172,13 +172,20 @@ function cameraMatrices() {
 if (api === 'webgpu') {
   const canvas = document.querySelector('#gl');
   if (!navigator.gpu) {
-    window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no navigator.gpu', roughness, mipLevels: 0, api };
+    window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no navigator.gpu', roughness, mipLevels: 0, api, initError: true, init: 'adapter' };
   } else {
     (async () => {
       try {
       window.__lumenInit = 'adapter';
-      const adapter = await navigator.gpu.requestAdapter();
-      if (!adapter) { window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no adapter', roughness, mipLevels: 0, api }; return; }
+      // Cold-start SwiftShader/Vulkan can return null on the first call
+      // and an adapter on a retry in the same page; retry instead of
+      // failing the whole lane on one null.
+      let adapter = null;
+      for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
+        adapter = await navigator.gpu.requestAdapter();
+        if (!adapter && attempt < 3) await new Promise((r) => setTimeout(r, 500));
+      }
+      if (!adapter) { window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no adapter', roughness, mipLevels: 0, api, initError: true, init: 'adapter' }; return; }
       window.__lumenInit = 'device';
       const device = await adapter.requestDevice();
       let uncaptured = null;
