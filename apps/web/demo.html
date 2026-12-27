@@ -66,6 +66,7 @@ shows draw calls / fps.</p>
 <pre id="out">running…</pre>
 <script type="module">
 import { lookAt, perspective, multiply, cubeGeometry } from './shared.js';
+import { ortho } from './shared.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const result = { when: new Date().toISOString(), userAgent: navigator.userAgent,
@@ -828,12 +829,7 @@ else {
   const shadowVAO = gl.createVertexArray();
   // Orthographic shadow camera: eye at KEY_LIGHT_POS looking at origin,
   // box half-extent 0.5 + quad at x=1.6 (half 1) + ground y=-1.2.
-  function ortho(left, right, bottom, top, near, far) {
-    const m = new Float32Array(16);
-    m[0] = 2/(right-left); m[5] = 2/(top-bottom); m[10] = -2/(far-near);
-    m[12] = -(right+left)/(right-left); m[13] = -(top+bottom)/(top-bottom);
-    m[14] = -(far+near)/(far-near); m[15] = 1; return m;
-  }
+  
   const shadowView = lookAt(KEY_LIGHT_POS, [0, 0, 0], [0, 1, 0]);
   // Render near is the global near for every cascade (mirror of
   // cascadeRenderNearFar in csm.ts): occluders sit arbitrarily closer

@@ -21,6 +21,7 @@
 <script type="module">
 import { FACE_COLORS, FACE_NORMALS, sub, norm, lookAt, perspective, multiply, cubeGeometry } from './shared.js';
 import { groundGeometry, invert, ssaoKernel, SSAO_KERNEL_SIZE, SSAO_RADIUS, SSAO_BIAS, SSAO_INTENSITY } from './shared.js';
+import { fixedCameraMatrices } from './shared.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
@@ -36,13 +37,8 @@ const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 
 // ssaoKernel reference, mirrored from packages/engine/src/ssao.ts.
 
-function cameraMatrices() {
-  const az = Math.PI / 4, polar = 1.2, dist = 5;
-  const eye = [dist * Math.sin(polar) * Math.cos(az), dist * Math.cos(polar), dist * Math.sin(polar) * Math.sin(az)];
-  const view = lookAt(eye, [0,0,0], [0,1,0]);
-  return { eye, view, vp: multiply(perspective(Math.PI/3, 1, 0.1, 100), view) };
-}
-const { eye, view, vp } = cameraMatrices();
+const { eye, view, vp } = fixedCameraMatrices(null);
+
 window.__lumenProject = (x, y, z) => {
   const clip = [vp[0]*x+vp[4]*y+vp[8]*z+vp[12], vp[1]*x+vp[5]*y+vp[9]*z+vp[13], vp[2]*x+vp[6]*y+vp[10]*z+vp[14], vp[3]*x+vp[7]*y+vp[11]*z+vp[15]];
   if (clip[3] <= 0) return null;
