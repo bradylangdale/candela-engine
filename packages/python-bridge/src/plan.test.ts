@@ -113,9 +113,15 @@ describe("worker source", () => {
 describe("PhysicsRegistry", () => {
   it("adds a body, integrates velocity under gravity, reads position back", () => {
     const reg = new PhysicsRegistry();
-    const floor = reg.addBody("box", [4, 0.2, 4], { position: [0, -1, 0], fixed: true });
+    const floor = reg.addBody("box", [4, 0.2, 4], {
+      position: [0, -1, 0],
+      fixed: true,
+    });
     expect(floor.id).toBe("body-1");
-    const ball = reg.addBody("sphere", [0.5], { position: [0, 3, 0], linvel: [1.5, 0, 0] });
+    const ball = reg.addBody("sphere", [0.5], {
+      position: [0, 3, 0],
+      linvel: [1.5, 0, 0],
+    });
     expect(ball.id).toBe("body-2");
     reg.step(1 / 60);
     const vel = reg.getVelocity(ball.id);
@@ -130,7 +136,10 @@ describe("PhysicsRegistry", () => {
   it("fires collision and contact-force events on contact, then removed", () => {
     const reg = new PhysicsRegistry();
     reg.addBody("box", [4, 0.2, 4], { position: [0, -1, 0], fixed: true });
-    const ball = reg.addBody("sphere", [0.5], { position: [0, 0.2, 0], linvel: [0, 0, 0] });
+    const ball = reg.addBody("sphere", [0.5], {
+      position: [0, 0.2, 0],
+      linvel: [0, 0, 0],
+    });
     const collisions: string[] = [];
     const forces: number[] = [];
     reg.onCollision((e) => collisions.push(`${e.added}:${e.bodyA}:${e.bodyB}`));
@@ -168,7 +177,9 @@ describe("TickRegistry", () => {
   it("runs animate handlers every tick and reports overhead", () => {
     const reg = new TickRegistry();
     let calls = 0;
-    reg.animate(() => { calls += 1; });
+    reg.animate(() => {
+      calls += 1;
+    });
     const first = reg.tick(1 / 60);
     const second = reg.tick(1 / 60);
     expect(calls).toBe(2);

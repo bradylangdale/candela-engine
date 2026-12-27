@@ -2,8 +2,8 @@
 // M4-1 (#176) implements the bridge; this replaces the stub that fixed
 // the shape only.
 
-export * from "./plan";
 export * from "./api";
+export * from "./plan";
 export {
   buildWorkerSource,
   LUMEN_PYTHON_PRELUDE,
@@ -131,7 +131,10 @@ export class PythonBridgeClient implements PythonBridge {
       tickCount: response.tickCount,
       overheadMs: response.overheadMs,
     };
-    return { tickCount: response.tickCount ?? 0, overheadMs: response.overheadMs ?? 0 };
+    return {
+      tickCount: response.tickCount ?? 0,
+      overheadMs: response.overheadMs ?? 0,
+    };
   }
 
   /** Fire a synthetic input event at `lumen.input` handlers. */

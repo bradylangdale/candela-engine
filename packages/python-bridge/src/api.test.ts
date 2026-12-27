@@ -47,9 +47,13 @@ describe("Python typed API (prelude, python3 headless)", () => {
   });
 
   it("physics.add_body integrates, collides, and reads position back", () => {
-    const out = execFileSync("python3", ["-c", LUMEN_PYTHON_PRELUDE + SCENARIO], {
-      encoding: "utf8",
-    });
+    const out = execFileSync(
+      "python3",
+      ["-c", LUMEN_PYTHON_PRELUDE + SCENARIO],
+      {
+        encoding: "utf8",
+      },
+    );
     const report = JSON.parse(out.trim());
     expect(report.ball_id).toBe("body-2");
     expect(report.before).toEqual([0, 3, 0]);
@@ -60,8 +64,16 @@ describe("Python typed API (prelude, python3 headless)", () => {
     expect(report.after[0]).toBeCloseTo(0, 5);
     expect(report.after[1]).toBeCloseTo(1.5, 1);
     expect(Math.abs(report.after_vel[1])).toBeLessThan(0.2);
-    expect(report.events.some((e: object) => (e as { type: string }).type === "collision")).toBe(true);
-    expect(report.events.some((e: object) => (e as { type: string }).type === "contact-force")).toBe(true);
+    expect(
+      report.events.some(
+        (e: object) => (e as { type: string }).type === "collision",
+      ),
+    ).toBe(true);
+    expect(
+      report.events.some(
+        (e: object) => (e as { type: string }).type === "contact-force",
+      ),
+    ).toBe(true);
     expect(report.set_vel).toEqual([2.0, 0.0, 0.0]);
     expect(report.input_fired).toBe(1);
     expect(report.input_seen).toEqual([{ x: 1 }]);

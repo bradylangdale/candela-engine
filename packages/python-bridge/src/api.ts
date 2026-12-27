@@ -26,7 +26,10 @@ export interface LumenPhysics {
    * or "contact-force" (force magnitudes per pair). Handlers fire
    * during fixed-step advance inside the worker.
    */
-  on_event(event: "collision" | "contact-force", handler: (event: object) => void): void;
+  on_event(
+    event: "collision" | "contact-force",
+    handler: (event: object) => void,
+  ): void;
   /** Advance the world by `dt` seconds in whole 1/60 fixed steps. */
   step(dt: number): number;
 }
@@ -45,7 +48,9 @@ export type LumenAnimateHandler = (dt: number) => void;
 /** The `lumen` Python module injected before user code runs (M4-1 + M4-2). */
 export interface LumenModule {
   /** Scene spawn / move / rotate (M4-1). */
-  scene: { spawn(kind: string, position?: Vec3): { id: string; position: Vec3 } };
+  scene: {
+    spawn(kind: string, position?: Vec3): { id: string; position: Vec3 };
+  };
   /** Physics bodies + events (M4-2). */
   physics: LumenPhysics;
   /** Input event registry (M4-2). */

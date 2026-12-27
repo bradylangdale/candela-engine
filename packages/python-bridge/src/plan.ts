@@ -286,7 +286,11 @@ export function bodyRadius(kind: SpawnKind, size: readonly number[]): number {
 }
 
 function requireFiniteVec3(v: Vec3, name: string): [number, number, number] {
-  if (!Array.isArray(v) || v.length !== 3 || v.some((n) => !Number.isFinite(n))) {
+  if (
+    !Array.isArray(v) ||
+    v.length !== 3 ||
+    v.some((n) => !Number.isFinite(n))
+  ) {
     throw new RangeError(`${name} must be a finite [x, y, z] tuple`);
   }
   return [v[0] as number, v[1] as number, v[2] as number];
@@ -302,20 +306,36 @@ function requireFiniteVec3(v: Vec3, name: string): [number, number, number] {
 export class PhysicsRegistry {
   private readonly bodies = new Map<string, PhysicsBodyState>();
   private readonly contacts = new Set<string>();
-  private readonly collisionHandlers = new Set<(e: PythonCollisionEvent) => void>();
-  private readonly forceHandlers = new Set<(e: PythonContactForceEvent) => void>();
+  private readonly collisionHandlers = new Set<
+    (e: PythonCollisionEvent) => void
+  >();
+  private readonly forceHandlers = new Set<
+    (e: PythonContactForceEvent) => void
+  >();
   private nextId = 1;
   private accumulator = 0;
   /** Fixed steps executed since construction. */
   stepCount = 0;
 
   /** Create a body; returns its state. Throws RangeError on bad size/position. */
-  addBody(kind: SpawnKind, size: number[], options: AddPhysicsBodyOptions = {}): PhysicsBodyState {
+  addBody(
+    kind: SpawnKind,
+    size: number[],
+    options: AddPhysicsBodyOptions = {},
+  ): PhysicsBodyState {
     const expected = { box: 3, sphere: 1, capsule: 2 }[kind];
-    if (size.length !== expected || !size.every((n) => Number.isFinite(n) && n > 0)) {
-      throw new RangeError(`${kind} size must be ${expected} positive finite number(s)`);
+    if (
+      size.length !== expected ||
+      !size.every((n) => Number.isFinite(n) && n > 0)
+    ) {
+      throw new RangeError(
+        `${kind} size must be ${expected} positive finite number(s)`,
+      );
     }
-    const position = requireFiniteVec3(options.position ?? [0, 0, 0], "position");
+    const position = requireFiniteVec3(
+      options.position ?? [0, 0, 0],
+      "position",
+    );
     const velocity = requireFiniteVec3(options.linvel ?? [0, 0, 0], "linvel");
     const state: PhysicsBodyState = {
       id: `body-${this.nextId++}`,
@@ -366,10 +386,14 @@ export class PhysicsRegistry {
    * dropped). Returns the number of steps executed.
    */
   step(dt: number): number {
-    if (!Number.isFinite(dt) || dt < 0) throw new RangeError("dt must be a non-negative finite number");
+    if (!Number.isFinite(dt) || dt < 0)
+      throw new RangeError("dt must be a non-negative finite number");
     this.accumulator += dt;
     let steps = 0;
-    while (this.accumulator >= DEFAULT_FIXED_STEP && steps < DEFAULT_MAX_STEPS) {
+    while (
+      this.accumulator >= DEFAULT_FIXED_STEP &&
+      steps < DEFAULT_MAX_STEPS
+    ) {
       this.fixedStep();
       this.accumulator -= DEFAULT_FIXED_STEP;
       steps += 1;
@@ -390,7 +414,11 @@ export class PhysicsRegistry {
     const h = DEFAULT_FIXED_STEP;
     for (const body of this.bodies.values()) {
       if (body.fixed) continue;
-      body.velocity = [body.velocity[0], body.velocity[1] - 9.81 * h, body.velocity[2]];
+      body.velocity = [
+        body.velocity[0],
+        body.velocity[1] - 9.81 * h,
+        body.velocity[2],
+      ];
       body.position = [
         body.position[0] + body.velocity[0] * h,
         body.position[1] + body.velocity[1] * h,
@@ -400,7 +428,10 @@ export class PhysicsRegistry {
     const bodies = [...this.bodies.values()];
     for (let i = 0; i < bodies.length; i++) {
       for (let j = i + 1; j < bodies.length; j++) {
-        this.resolvePair(bodies[i] as PhysicsBodyState, bodies[j] as PhysicsBodyState);
+        this.resolvePair(
+          bodies[i] as PhysicsBodyState,
+          bodies[j] as PhysicsBodyState,
+        );
       }
     }
   }
@@ -414,33 +445,72 @@ export class PhysicsRegistry {
     const key = `${a.id}|${b.id}`;
     if (dist < reach) {
       const n: Vec3 = dist > 0 ? [dx / dist, dy / dist, dz / dist] : [0, 1, 0];
-      const relBefore: [number, number, number] = [a.velocity[0] - b.velocity[0], a.velocity[1] - b.velocity[1], a.velocity[2] - b.velocity[2]];
+      const relBefore: [number, number, number] = [
+        a.velocity[0] - b.velocity[0],
+        a.velocity[1] - b.velocity[1],
+        a.velocity[2] - b.velocity[2],
+      ];
       const push = reach - dist;
       if (!a.fixed && !b.fixed) {
-        a.position = [a.position[0] + n[0] * push / 2, a.position[1] + n[1] * push / 2, a.position[2] + n[2] * push / 2] as Vec3;
-        b.position = [b.position[0] - n[0] * push / 2, b.position[1] - n[1] * push / 2, b.position[2] - n[2] * push / 2] as Vec3;
+        a.position = [
+          a.position[0] + (n[0] * push) / 2,
+          a.position[1] + (n[1] * push) / 2,
+          a.position[2] + (n[2] * push) / 2,
+        ] as Vec3;
+        b.position = [
+          b.position[0] - (n[0] * push) / 2,
+          b.position[1] - (n[1] * push) / 2,
+          b.position[2] - (n[2] * push) / 2,
+        ] as Vec3;
       } else if (!a.fixed) {
-        a.position = [a.position[0] + n[0] * push, a.position[1] + n[1] * push, a.position[2] + n[2] * push] as Vec3;
+        a.position = [
+          a.position[0] + n[0] * push,
+          a.position[1] + n[1] * push,
+          a.position[2] + n[2] * push,
+        ] as Vec3;
       } else if (!b.fixed) {
-        b.position = [b.position[0] - n[0] * push, b.position[1] - n[1] * push, b.position[2] - n[2] * push] as Vec3;
+        b.position = [
+          b.position[0] - n[0] * push,
+          b.position[1] - n[1] * push,
+          b.position[2] - n[2] * push,
+        ] as Vec3;
       }
       for (const dyn of [a, b]) {
         if (dyn.fixed) continue;
-        const vn = dyn.velocity[0] * n[0] + dyn.velocity[1] * n[1] + dyn.velocity[2] * n[2];
+        const vn =
+          dyn.velocity[0] * n[0] +
+          dyn.velocity[1] * n[1] +
+          dyn.velocity[2] * n[2];
         if (vn > 0) {
-          dyn.velocity = [dyn.velocity[0] - n[0] * vn, dyn.velocity[1] - n[1] * vn, dyn.velocity[2] - n[2] * vn] as Vec3;
+          dyn.velocity = [
+            dyn.velocity[0] - n[0] * vn,
+            dyn.velocity[1] - n[1] * vn,
+            dyn.velocity[2] - n[2] * vn,
+          ] as Vec3;
         }
       }
       if (!this.contacts.has(key)) {
         this.contacts.add(key);
-        const approaching = Math.max(0, -(relBefore[0] * n[0] + relBefore[1] * n[1] + relBefore[2] * n[2]));
+        const approaching = Math.max(
+          0,
+          -(relBefore[0] * n[0] + relBefore[1] * n[1] + relBefore[2] * n[2]),
+        );
         const total = Math.round(approaching * 10 * 1000) / 1000;
-        for (const h of this.collisionHandlers) h({ type: "collision", added: true, bodyA: a.id, bodyB: b.id });
-        for (const h of this.forceHandlers) h({ type: "contact-force", bodyA: a.id, bodyB: b.id, totalForceMagnitude: total, maxForceMagnitude: total });
+        for (const h of this.collisionHandlers)
+          h({ type: "collision", added: true, bodyA: a.id, bodyB: b.id });
+        for (const h of this.forceHandlers)
+          h({
+            type: "contact-force",
+            bodyA: a.id,
+            bodyB: b.id,
+            totalForceMagnitude: total,
+            maxForceMagnitude: total,
+          });
       }
     } else if (this.contacts.has(key)) {
       this.contacts.delete(key);
-      for (const h of this.collisionHandlers) h({ type: "collision", added: false, bodyA: a.id, bodyB: b.id });
+      for (const h of this.collisionHandlers)
+        h({ type: "collision", added: false, bodyA: a.id, bodyB: b.id });
     }
   }
 
@@ -457,7 +527,10 @@ export class PhysicsRegistry {
  * and returns how many ran.
  */
 export class InputRegistry {
-  private readonly handlers = new Map<string, Set<(payload: unknown) => void>>();
+  private readonly handlers = new Map<
+    string,
+    Set<(payload: unknown) => void>
+  >();
 
   /** Register a handler for an event name; returns an unsubscribe function. */
   on(name: string, handler: (payload: unknown) => void): () => void {
