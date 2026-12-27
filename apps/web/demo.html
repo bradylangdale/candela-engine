@@ -408,7 +408,24 @@ else {
     // cannot reach (Brady 8083860472 on 901b5c9: "top, right, front"
     // only). Unshadowed — the shadow map is key-only.
     uniform vec3 fillLightPos; uniform vec3 fillLightColor;
-    uniform sampler2D shadowMap; uniform mat4 shadowVP;
+    // #144 CSM: 6 depth-range cascades (uniform+log blend, see csm.ts),
+    // each its own depth texture; PCF4 filtering in cascadeIndex/pcf4.
+    uniform sampler2D shadowMaps[6]; uniform mat4 shadowVPs[6];
+    uniform mat4 shadowView; uniform float cascadeSplits[7];
+    int cascadeIndex(float lightDepth) {
+      for (int i = 0; i < 6; i++) {
+        if (lightDepth < cascadeSplits[i + 1]) return i;
+      }
+      return 5;
+    }
+    float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
+      float lit = 0.0;
+      lit += step(d - bias, texture2D(depthMap, uv + vec2(-texel, -texel)).r);
+      lit += step(d - bias, texture2D(depthMap, uv + vec2(texel, -texel)).r);
+      lit += step(d - bias, texture2D(depthMap, uv + vec2(-texel, texel)).r);
+      lit += step(d - bias, texture2D(depthMap, uv + vec2(texel, texel)).r);
+      return lit * 0.25;
+    }
     vec3 aces(vec3 c){ vec3 x = max(c, vec3(0.0));
       return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }
     vec3 srgb(vec3 c){ return mix(12.92*c, 1.055*pow(c, vec3(1.0/2.4))-0.055,
@@ -430,24 +447,29 @@ else {
           radiance += diffuse + lightColor[i] * spec * atten;
         }
       }
-      // Key directional light, dimmed where the shadow map occludes it
-      // (PCF 2x2, depth bias). The ground plane is the main receiver.
-      vec4 sClip = shadowVP * vec4(vWorld, 1.0);
-      vec2 suv = sClip.xy * 0.5 + 0.5;
+      // Key directional light, dimmed where the owning cascade's
+      // shadow map occludes it (PCF4, depth bias). Ground is the main
+      // receiver. Cascade selected by light-space depth (-z in the
+      // shadow view); each cascade renders its own near/far range
+      // through the same M1 depth program.
+      vec4 lPos = shadowView * vec4(vWorld, 1.0);
+      int ci = cascadeIndex(-lPos.z);
+      // ES 1.00 array indexing needs a const/loop index: select the
+      // owning cascade inside the loop rather than indexing with ci.
       float shadow = 1.0;
-      if (all(lessThan(abs(sClip.xy), vec2(1.0))) && all(greaterThan(suv, vec2(0.0))) && all(lessThan(suv, vec2(1.0)))) {
-        float texel = 1.0 / 1024.0;
-        float d = sClip.z * 0.5 + 0.5; // fragment depth, 0 near .. 1 far
-        float lit = 0.0;
-        // Lit iff the stored occluder is at or behind the fragment
-        // (stored >= d - bias): an unoccluded fragment reads the clear
-        // value 1.0 and is lit; a fragment behind an occluder is dark.
-        // (step(edge, x) is 1 iff x >= edge.)
-        lit += step(d - 0.003, texture2D(shadowMap, suv + vec2(-texel, -texel)).r);
-        lit += step(d - 0.003, texture2D(shadowMap, suv + vec2(texel, -texel)).r);
-        lit += step(d - 0.003, texture2D(shadowMap, suv + vec2(-texel, texel)).r);
-        lit += step(d - 0.003, texture2D(shadowMap, suv + vec2(texel, texel)).r);
-        shadow = lit * 0.25;
+      for (int i = 0; i < 6; i++) {
+        if (i == ci) {
+          vec4 sClip = shadowVPs[i] * vec4(vWorld, 1.0);
+          vec2 suv = sClip.xy * 0.5 + 0.5;
+          if (all(lessThan(abs(sClip.xy), vec2(1.0))) && all(greaterThan(suv, vec2(0.0))) && all(lessThan(suv, vec2(1.0)))) {
+            float d = sClip.z * 0.5 + 0.5; // fragment depth, 0 near .. 1 far
+            // Lit iff the stored occluder is at or behind the fragment
+            // (stored >= d - bias): an unoccluded fragment reads the
+            // clear value 1.0 and is lit; a fragment behind an
+            // occluder is dark. (step(edge, x) is 1 iff x >= edge.)
+            shadow = pcf4(shadowMaps[i], suv, d, 1.0 / 512.0, 0.003);
+          }
+        }
       }
       vec3 keyDir = normalize(keyLightPos - vWorld);
       float keyNdl = max(dot(n, keyDir), 0.0);
@@ -499,9 +521,15 @@ else {
         uRough = loc('roughness'), uUseFace = loc('useFaceColor'), uLightRadius = loc('lightRadius'),
         uEnv = loc('envRadiance'),
         uKeyPos = loc('keyLightPos'), uKeyColor = loc('keyLightColor'),
-        uFillPos = loc('fillLightPos'), uFillColor = loc('fillLightColor'),
-        uShadowVP = loc('shadowVP');
-  gl.uniform1i(loc('shadowMap'), 0); // texture unit 0, bound per frame
+        uFillPos = loc('fillLightPos'), uFillColor = loc('fillLightColor');
+  // #144: uniform arrays, one location per indexed element.
+  const uShadowVP = [], uShadowMap = [];
+  for (let i = 0; i < 6; i++) {
+    uShadowVP.push(loc(`shadowVPs[${i}]`));
+    uShadowMap.push(loc(`shadowMaps[${i}]`));
+    gl.uniform1i(uShadowMap[i], i); // texture unit i per cascade
+  }
+  const uShadowView = loc('shadowView'), uCascadeSplits = loc('cascadeSplits');
   // #44/#61 clusterDemoLights() ring, repositioned within radius 2.5 of
   // the geometry (the helper's z=-5..-8 ring is 5+ away from every
   // surface from this camera, so no point light ever contributed).
@@ -572,63 +600,62 @@ else {
   gl.uniform3f(uFillPos, ...FILL_LIGHT_POS);
   gl.uniform3f(uFillColor, 0.9, 0.75, 0.55);
 
-  // ---- shadow map: 1024 depth texture + FBO, depth-only program ----
+  // ---- shadow maps: #144 CSM — 6 cascades, one M1 depth program ----
   // DEPTH_COMPONENT16 + UNSIGNED_SHORT, not 24: WebKit/ANGLE-Metal on iOS
   // reported INVALID_OPERATION (0x502) with the 24-bit depth texture
-  // (Brady's iPhone run, PR #111); 16-bit depth still resolves the 1024
-  // shadow map at bias 0.003 and matches WebKit's own default-framebuffer
-  // preference when OES_depth24 is absent.
-  const shadowTex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, shadowTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, 1024, 1024, 0,
-    gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  // #112: Brady's iPhone re-run on e62488b (DEPTH_COMPONENT16 + Uint16
-  // indices) still reported `GL error 0x502 (shadow)` — the depth
-  // texture/index changes were not the Apple trigger. The remaining
-  // shadow-only difference vs the main pass is the depth program: an
-  // empty `void main(){}` fragment shader with no color output, drawn
-  // into a depth-only FBO. Desktop ANGLE links/draws that fine, but
-  // WebKit/ANGLE-Metal raises INVALID_OPERATION (0x502) on every
-  // shadow drawElements. Give the depth program a real color output
-  // and attach a dummy RGBA8 color texture alongside the depth
-  // texture, so the Metal pipeline has the color attachment its
-  // depth-only render target expects; the color is discarded.
-  // #112 follow-up (Brady's d7f5354 re-run, 8076565980): color texture
-  // alongside the depth texture did not clear the Apple 0x502 — the
-  // clear passed (shadow-clear drain clean) but the first drawElements
-  // into the texture-attached FBO still raised INVALID_OPERATION.
-  // Renderbuffers are the less fragile render target on ANGLE-Metal:
-  // depth + color renderbuffers for the draw, then blit the depth
-  // renderbuffer into the samplable shadowTex. The texture-as-render-
-  // target path is gone from the draw entirely.
-  const shadowDepthRB = gl.createRenderbuffer();
-  gl.bindRenderbuffer(gl.RENDERBUFFER, shadowDepthRB);
-  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, 1024, 1024);
-  const shadowColorRB = gl.createRenderbuffer();
-  gl.bindRenderbuffer(gl.RENDERBUFFER, shadowColorRB);
-  gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 1024, 1024);
-  const shadowFbo = gl.createFramebuffer();
-  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
-  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, shadowDepthRB);
-  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, shadowColorRB);
-  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-    setupError = setupError || ('SHADOW_FBO: ' + gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
-    log('SHADOW_FBO_INCOMPLETE:', gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
+  // (Brady's iPhone run, PR #111); 16-bit depth still resolves the shadow
+  // maps at bias 0.003. Each cascade gets its own samplable depth
+  // texture (512^2 x 6) + depth/color renderbuffer FBO pair, rendered
+  // through the SAME depth program / shadow VAO / drawShadowMesh as the
+  // M1 single map — cascades differ only in ortho near/far. The
+  // renderbuffer draw + blit path (not texture-as-render-target) is
+  // kept from the #112 Apple 0x502 fix: depth + color renderbuffers
+  // for the draw, then blit the depth renderbuffer into the samplable
+  // shadow texture.
+  const CSM_RES = 512, CSM_COUNT = 6;
+  // Uniform+log blend boundaries (mirror of cascadeSplits in csm.ts,
+  // near 0.1 / far 30): interior = mean of log and uniform positions.
+  const cascadeSplits = [0.1];
+  for (let i = 1; i < CSM_COUNT; i++) {
+    const t = i / CSM_COUNT;
+    cascadeSplits.push((0.1 * (30 / 0.1) ** t + (0.1 + (30 - 0.1) * t)) / 2);
   }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  // Blit target: depth-only FBO holding the samplable shadow texture.
-  const shadowTexFbo = gl.createFramebuffer();
-  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowTexFbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0);
-  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-    setupError = setupError || ('SHADOW_TEX_FBO: ' + gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
-    log('SHADOW_TEX_FBO_INCOMPLETE:', gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
+  cascadeSplits.push(30);
+  const shadowTex = [], shadowFbo = [], shadowTexFbo = [];
+  for (let ci = 0; ci < CSM_COUNT; ci++) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, CSM_RES, CSM_RES, 0,
+      gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const depthRB = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depthRB);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, CSM_RES, CSM_RES);
+    const colorRB = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, colorRB);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, CSM_RES, CSM_RES);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRB);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, colorRB);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      setupError = setupError || ('SHADOW_FBO[' + ci + ']: ' + gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
+      log('SHADOW_FBO_INCOMPLETE[' + ci + ']:', gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const texFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, texFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      setupError = setupError || ('SHADOW_TEX_FBO[' + ci + ']: ' + gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
+      log('SHADOW_TEX_FBO_INCOMPLETE[' + ci + ']:', gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    shadowTex.push(tex); shadowFbo.push(fbo); shadowTexFbo.push(texFbo);
   }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   const depthProg = gl.createProgram();
   gl.attachShader(depthProg, shader(gl.VERTEX_SHADER,
     `attribute vec3 position; uniform mat4 shadowVP; uniform mat4 model;
@@ -657,8 +684,16 @@ else {
     m[12] = -(right+left)/(right-left); m[13] = -(top+bottom)/(top-bottom);
     m[14] = -(far+near)/(far-near); m[15] = 1; return m;
   }
-  const shadowVP = multiply(ortho(-5, 5, -5, 5, 0.1, 30),
-    lookAt(KEY_LIGHT_POS, [0, 0, 0], [0, 1, 0]));
+  const shadowView = lookAt(KEY_LIGHT_POS, [0, 0, 0], [0, 1, 0]);
+  const cascadeVP = [];
+  for (let ci = 0; ci < CSM_COUNT; ci++)
+    cascadeVP.push(multiply(ortho(-5, 5, -5, 5, cascadeSplits[ci], cascadeSplits[ci + 1]), shadowView));
+  // Publish the boundaries once: every cascade renders the same ±5
+  // cross-section, differing only in near/far (depth precision).
+  gl.uniform1fv(uCascadeSplits, new Float32Array(cascadeSplits));
+  gl.uniformMatrix4fv(uShadowView, false, shadowView);
+  for (let ci = 0; ci < CSM_COUNT; ci++)
+    gl.uniformMatrix4fv(uShadowVP[ci], false, cascadeVP[ci]);
 
   function makeBuffers(positions, indices) {
     const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
@@ -836,38 +871,41 @@ else {
           frameErrors.push({ code: e, phase });
       }
     };
-    // Shadow pass: box + quad into the depth texture from the key light.
-    // Sub-phase drains (#112): bind/clear, box, quad separately, so a
-    // recurrence names which shadow step Apple rejects instead of a
-    // lumped `shadow`.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
-    gl.viewport(0, 0, 1024, 1024);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); // both: color RB was left uninitialized on the texture path
-    drain('shadow-clear');
-    gl.useProgram(depthProg);
-    gl.uniformMatrix4fv(dShadowVP, false, shadowVP);
-    const boxErr = drawShadowMesh(shadowBox, [0,0,0], 'shadow-box');
-    if (boxErr && !frameErrors.some(x => x.code === boxErr.code && x.phase === boxErr.phase)) frameErrors.push(boxErr);
-    drain('shadow-box');
-    const quadErr = drawShadowMesh(shadowQuad, [1.6,0,0], 'shadow-quad');
-    if (quadErr && !frameErrors.some(x => x.code === quadErr.code && x.phase === quadErr.phase)) frameErrors.push(quadErr);
-    drain('shadow-quad');
-    if (shadowMonkey) {
-      const monkeyErr = drawShadowMesh(shadowMonkey, monkeyGeo.offset, 'shadow-monkey', MONKEY_SCALE);
-      if (monkeyErr && !frameErrors.some(x => x.code === monkeyErr.code && x.phase === monkeyErr.phase)) frameErrors.push(monkeyErr);
-      drain('shadow-monkey');
+    // Shadow pass (#144): all 6 cascades through the one M1 depth
+    // program / VAO / drawShadowMesh, each into its own 512^2 FBO
+    // with its own near/far. Sub-phase drains (#112) keep a first
+    // error named per phase instead of a lumped `shadow`.
+    for (let ci = 0; ci < CSM_COUNT; ci++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo[ci]);
+      gl.viewport(0, 0, CSM_RES, CSM_RES);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); // both: color RB was left uninitialized on the texture path
+      drain('shadow-clear');
+      gl.useProgram(depthProg);
+      gl.uniformMatrix4fv(dShadowVP, false, cascadeVP[ci]);
+      const boxErr = drawShadowMesh(shadowBox, [0,0,0], 'shadow-box');
+      if (boxErr && !frameErrors.some(x => x.code === boxErr.code && x.phase === boxErr.phase)) frameErrors.push(boxErr);
+      drain('shadow-box');
+      const quadErr = drawShadowMesh(shadowQuad, [1.6,0,0], 'shadow-quad');
+      if (quadErr && !frameErrors.some(x => x.code === quadErr.code && x.phase === quadErr.phase)) frameErrors.push(quadErr);
+      drain('shadow-quad');
+      if (shadowMonkey) {
+        const monkeyErr = drawShadowMesh(shadowMonkey, monkeyGeo.offset, 'shadow-monkey', MONKEY_SCALE);
+        if (monkeyErr && !frameErrors.some(x => x.code === monkeyErr.code && x.phase === monkeyErr.phase)) frameErrors.push(monkeyErr);
+        drain('shadow-monkey');
+      }
+      // Blit the depth renderbuffer into the samplable cascade texture.
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, shadowFbo[ci]);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, shadowTexFbo[ci]);
+      gl.blitFramebuffer(0, 0, CSM_RES, CSM_RES, 0, 0, CSM_RES, CSM_RES, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      drain('shadow-blit');
     }
-    // Blit the depth renderbuffer into the samplable shadow texture.
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, shadowFbo);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, shadowTexFbo);
-    gl.blitFramebuffer(0, 0, 1024, 1024, 0, 0, 1024, 1024, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
-    drain('shadow-blit');
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     fitCanvas();
     gl.useProgram(prog);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, shadowTex);
-    gl.uniformMatrix4fv(uShadowVP, false, shadowVP);
+    for (let ci = 0; ci < CSM_COUNT; ci++) {
+      gl.activeTexture(gl.TEXTURE0 + ci);
+      gl.bindTexture(gl.TEXTURE_2D, shadowTex[ci]);
+    }
     frameDrawCalls = 0; frameTriangles = 0; // per-frame main-pass count; shadow pass excluded
     gl.clearColor(0.02, 0.04, 0.12, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     drawMesh(box, [0,0,0], { baseColor: [1,1,1], metalness: 0.9, roughness: 0.4 }); // #129: baseColor unused — per-face colors via faceColor
@@ -899,7 +937,7 @@ else {
     // Debug contract (cf. ForwardPlusRenderer.installDebugGlobals):
     // publish counted main-pass values every frame; shadow pass excluded.
     window.__lumen = { fps: Math.round(fps), drawCalls: frameDrawCalls,
-      frame: frames, triangles: frameTriangles, ok, shadow: true,
+      frame: frames, triangles: frameTriangles, ok, shadow: true, csm: CSM_COUNT,
       error: ok ? null : errStr(firstErr), errors: result.errors,
       monkey: window.__lumenMonkey ?? null };
     window.__lumenFps = Math.round(fps);
