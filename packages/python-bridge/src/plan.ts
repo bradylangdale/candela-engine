@@ -20,12 +20,7 @@ export interface SceneObjectState {
 
 /** Request kinds the bridge speaks: ping, load, run, tick, event, clear-handlers. */
 export type BridgeRequestKind =
-  | "ping"
-  | "load"
-  | "run"
-  | "tick"
-  | "event"
-  | "clear-handlers";
+  "ping" | "load" | "run" | "tick" | "event" | "clear-handlers";
 
 /** Id-tagged request: main thread -> worker. */
 export interface BridgeRequest {

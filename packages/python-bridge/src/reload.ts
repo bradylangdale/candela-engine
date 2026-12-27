@@ -29,7 +29,12 @@ export function parsePythonError(text: string): PythonBridgeError {
   const exc = tail.match(/^([A-Za-z_][\w.]*)\s*:\s*(.*)$/);
   const result: PythonBridgeError = { message: tail.trim() || text.trim() };
   if (line !== undefined) result.line = line;
-  if (exc && !tail.startsWith("File ") && exc[1] !== undefined && exc[2] !== undefined) {
+  if (
+    exc &&
+    !tail.startsWith("File ") &&
+    exc[1] !== undefined &&
+    exc[2] !== undefined
+  ) {
     result.name = exc[1];
     result.message = exc[2].trim();
   }
@@ -56,14 +61,20 @@ export class DevReloadController {
   loadCount = 0;
 
   /** Decide whether `source` should (re)load under `dev`. */
-  decide(source: string, dev: boolean): { action: "load" | "skip"; reason: string } {
+  decide(
+    source: string,
+    dev: boolean,
+  ): { action: "load" | "skip"; reason: string } {
     if (this.currentHash === null) {
       this.currentHash = source;
       this.loadCount += 1;
       return { action: "load", reason: "first load" };
     }
     if (!dev) {
-      return { action: "skip", reason: "production: bundled script loads once" };
+      return {
+        action: "skip",
+        reason: "production: bundled script loads once",
+      };
     }
     if (source === this.currentHash) {
       return { action: "skip", reason: "unchanged source" };

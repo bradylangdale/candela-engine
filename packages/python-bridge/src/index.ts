@@ -20,12 +20,12 @@ import {
   normalizeError,
   type SceneObjectState,
 } from "./plan";
-import { buildWorkerSource, PYODIDE_CDN } from "./worker-source";
 import {
   DevReloadController,
-  parsePythonError,
   type PythonBridgeError,
+  parsePythonError,
 } from "./reload";
+import { buildWorkerSource, PYODIDE_CDN } from "./worker-source";
 
 export * from "./reload";
 

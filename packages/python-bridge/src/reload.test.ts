@@ -4,8 +4,8 @@ import {
   DevReloadController,
   ErrorOverlay,
   formatPythonError,
-  parsePythonError,
   type OverlayElement,
+  parsePythonError,
 } from "./reload";
 import { buildWorkerSource, LUMEN_PYTHON_PRELUDE } from "./worker-source";
 
@@ -49,7 +49,12 @@ describe("hot reload (#178)", () => {
   it("reload unregisters old handlers: v2 only, no duplicates", () => {
     const out = execFileSync(
       "python3",
-      ["-c", `V1=${JSON.stringify(V1)}\nV2=${JSON.stringify(V2)}\n` + LUMEN_PYTHON_PRELUDE + SCENARIO],
+      [
+        "-c",
+        `V1=${JSON.stringify(V1)}\nV2=${JSON.stringify(V2)}\n` +
+          LUMEN_PYTHON_PRELUDE +
+          SCENARIO,
+      ],
       { encoding: "utf8" },
     );
     const report = JSON.parse(out.trim());
