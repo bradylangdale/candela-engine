@@ -37,6 +37,7 @@ export interface PythonBridgeReport {
   error?: string | undefined;
 }
 
+/** Options for constructing a PythonBridge. */
 export interface PythonBridgeOptions {
   /** Worker factory override for tests; defaults to a Blob Worker. */
   workerFactory?: (source: string) => Worker;

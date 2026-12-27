@@ -18,6 +18,7 @@ export interface SceneObjectState {
   rotation: Vec3;
 }
 
+/** Request kinds the bridge speaks: ping, load, run. */
 export type BridgeRequestKind = "ping" | "load" | "run";
 
 /** Id-tagged request: main thread -> worker. */
@@ -156,6 +157,7 @@ export interface StatePacket {
   rotations: Float32Array;
 }
 
+/** Encode scene objects into a transferable Float32Array state packet. */
 export function encodeStatePacket(objects: readonly SceneObjectState[]): StatePacket {
   const positions = new Float32Array(objects.length * 3);
   const rotations = new Float32Array(objects.length * 3);
@@ -170,6 +172,7 @@ export function encodeStatePacket(objects: readonly SceneObjectState[]): StatePa
   return { ids: objects.map((o) => o.id), positions, rotations };
 }
 
+/** Decode a Float32Array state packet back into scene objects. */
 export function decodeStatePacket(packet: StatePacket): SceneObjectState[] {
   return packet.ids.map((id, i) => ({
     id,

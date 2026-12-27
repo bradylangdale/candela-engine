@@ -5,8 +5,11 @@
 // namespace before any user code runs. apps/web/python-bridge.html
 // carries a JS twin of this source (static pages have no bundler).
 
+/** Pyodide version pinned for the bridge (decision #175). */
 export const PYODIDE_VERSION = "v0.27.4";
+/** jsDelivr CDN indexURL for the pinned Pyodide build. */
 export const PYODIDE_CDN = `https://cdn.jsdelivr.net/pyodide/${PYODIDE_VERSION}/full`;
+/** Name of the Python module injected before user code runs. */
 export const PYTHON_MODULE = "lumen";
 
 /**
