@@ -2,20 +2,21 @@
 // M4-1 (#176) implements the bridge; this replaces the stub that fixed
 // the shape only.
 
-export {
-  PYODIDE_VERSION,
-  PYODIDE_CDN,
-  LUMEN_PYTHON_PRELUDE,
-  buildWorkerSource,
-} from "./worker-source";
-export { PYTHON_MODULE } from "./worker-source";
 export * from "./plan";
+export {
+  buildWorkerSource,
+  LUMEN_PYTHON_PRELUDE,
+  PYODIDE_CDN,
+  PYODIDE_VERSION,
+  PYTHON_MODULE,
+} from "./worker-source";
+
 import {
-  LoadOnceGuard,
-  createIdCounter,
-  normalizeError,
   type BridgeRequest,
   type BridgeResponse,
+  createIdCounter,
+  LoadOnceGuard,
+  normalizeError,
   type SceneObjectState,
 } from "./plan";
 import { buildWorkerSource, PYODIDE_CDN } from "./worker-source";
@@ -68,11 +69,16 @@ export class PythonBridgeClient implements PythonBridge {
     const factory =
       options.workerFactory ??
       ((source: string) =>
-        new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" }))));
+        new Worker(
+          URL.createObjectURL(new Blob([source], { type: "text/javascript" })),
+        ));
     this.worker = factory(buildWorkerSource(options.indexURL ?? PYODIDE_CDN));
-    this.worker.onmessage = (event: MessageEvent<BridgeResponse>) => this.onMessage(event.data);
+    this.worker.onmessage = (event: MessageEvent<BridgeResponse>) =>
+      this.onMessage(event.data);
     this.worker.onerror = (event: ErrorEvent) => {
-      this.rejectAll(new Error(normalizeError(event.message || "worker error")));
+      this.rejectAll(
+        new Error(normalizeError(event.message || "worker error")),
+      );
     };
   }
 
@@ -109,7 +115,11 @@ export class PythonBridgeClient implements PythonBridge {
     this.assertAlive();
     const response = await this.request({ kind: "ping" });
     if (!response.ok) throw new Error(response.error ?? "ping failed");
-    this.report = { ok: true, loadMs: response.loadMs, version: response.version };
+    this.report = {
+      ok: true,
+      loadMs: response.loadMs,
+      version: response.version,
+    };
     return this.report;
   }
 
@@ -146,6 +156,8 @@ export class PythonBridgeClient implements PythonBridge {
 }
 
 /** Create a PythonBridge backed by a module-type Blob worker. */
-export function createPythonBridge(options: PythonBridgeOptions = {}): PythonBridge {
+export function createPythonBridge(
+  options: PythonBridgeOptions = {},
+): PythonBridge {
   return new PythonBridgeClient(options);
 }

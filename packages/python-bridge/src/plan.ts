@@ -113,14 +113,20 @@ export class SceneRegistry {
   setPosition(id: string, position: Vec3): SceneObjectState {
     const obj = this.require(id);
     if (position.some((v) => !Number.isFinite(v))) {
-      throw new RangeError(`position must be finite, got [${position.join(", ")}]`);
+      throw new RangeError(
+        `position must be finite, got [${position.join(", ")}]`,
+      );
     }
     obj.position = [position[0], position[1], position[2]];
     return obj;
   }
 
   /** Accumulate `angleDeg` onto the named Euler axis ('x' | 'y' | 'z'). */
-  rotate(id: string, axis: "x" | "y" | "z", angleDeg: number): SceneObjectState {
+  rotate(
+    id: string,
+    axis: "x" | "y" | "z",
+    angleDeg: number,
+  ): SceneObjectState {
     const obj = this.require(id);
     const index = { x: 0, y: 1, z: 2 }[axis];
     const rotation: [number, number, number] = [
@@ -158,7 +164,9 @@ export interface StatePacket {
 }
 
 /** Encode scene objects into a transferable Float32Array state packet. */
-export function encodeStatePacket(objects: readonly SceneObjectState[]): StatePacket {
+export function encodeStatePacket(
+  objects: readonly SceneObjectState[],
+): StatePacket {
   const positions = new Float32Array(objects.length * 3);
   const rotations = new Float32Array(objects.length * 3);
   objects.forEach((obj, i) => {

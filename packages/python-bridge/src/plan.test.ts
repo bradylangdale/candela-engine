@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  LoadOnceGuard,
-  SceneRegistry,
   createIdCounter,
   decodeStatePacket,
   encodeStatePacket,
+  LoadOnceGuard,
   normalizeError,
+  SceneRegistry,
 } from "./plan";
-import { PYODIDE_VERSION, buildWorkerSource } from "./worker-source";
+import { buildWorkerSource, PYODIDE_VERSION } from "./worker-source";
 
 describe("SceneRegistry", () => {
   it("spawns a box at the origin by default", () => {
@@ -32,9 +32,15 @@ describe("SceneRegistry", () => {
   it("rejects non-finite positions and unknown ids", () => {
     const registry = new SceneRegistry();
     const obj = registry.spawn("sphere");
-    expect(() => registry.setPosition(obj.id, [Number.NaN, 0, 0])).toThrow(RangeError);
-    expect(() => registry.setPosition("nope", [0, 0, 0])).toThrow(/unknown scene object/);
-    expect(() => registry.rotate("nope", "x", 10)).toThrow(/unknown scene object/);
+    expect(() => registry.setPosition(obj.id, [Number.NaN, 0, 0])).toThrow(
+      RangeError,
+    );
+    expect(() => registry.setPosition("nope", [0, 0, 0])).toThrow(
+      /unknown scene object/,
+    );
+    expect(() => registry.rotate("nope", "x", 10)).toThrow(
+      /unknown scene object/,
+    );
   });
 });
 
@@ -54,7 +60,7 @@ describe("state packets", () => {
     const registry = new SceneRegistry();
     const a = registry.spawn("box", [1.5, 0, 0]);
     registry.rotate(a.id, "y", 45);
-    const b = registry.spawn("sphere", [-2, 3, 4]);
+    registry.spawn("sphere", [-2, 3, 4]);
     const packet = encodeStatePacket(registry.list());
     expect(packet.positions).toBeInstanceOf(Float32Array);
     expect(packet.positions.length).toBe(6);
