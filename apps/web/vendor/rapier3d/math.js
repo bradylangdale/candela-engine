@@ -1,4 +1,4 @@
-import { RawVector, RawRotation } from "./raw";
+import { RawVector, RawRotation } from "./raw.js";
 // #endif
 // scratchBuffer should be as big as the biggest index Rust tries to set on it.
 export const scratchBuffer = new Float32Array(16);

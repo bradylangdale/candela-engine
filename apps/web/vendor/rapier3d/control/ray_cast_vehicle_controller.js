@@ -1,5 +1,5 @@
-import { RawDynamicRayCastVehicleController } from "../raw";
-import { scratchBuffer, VectorOps } from "../math";
+import { RawDynamicRayCastVehicleController } from "../raw.js";
+import { scratchBuffer, VectorOps } from "../math.js";
 /**
  * A character controller to simulate vehicles using ray-casting for the wheels.
  */

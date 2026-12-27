@@ -1,5 +1,5 @@
-import { VectorOps, scratchBuffer } from "../math";
-import { FeatureType } from "./feature";
+import { VectorOps, scratchBuffer } from "../math.js";
+import { FeatureType } from "./feature.js";
 /**
  * The projection of a point on a collider.
  */

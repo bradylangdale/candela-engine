@@ -1,14 +1,14 @@
-import { RawShape, RawVHACDParameters } from "../raw";
-import { RotationOps, VectorOps, scratchBuffer } from "../math";
-import { CoefficientCombineRule } from "../dynamics";
-import { ActiveHooks, ActiveEvents } from "../pipeline";
+import { RawShape, RawVHACDParameters } from "../raw.js";
+import { RotationOps, VectorOps, scratchBuffer } from "../math.js";
+import { CoefficientCombineRule } from "../dynamics/index.js";
+import { ActiveHooks, ActiveEvents } from "../pipeline/index.js";
 import { Shape, Cuboid, Ball, Capsule, Voxels, TriMesh, Polyline, Heightfield, Compound, Segment, Triangle, RoundTriangle, RoundCuboid, 
 // #if DIM3
-Cylinder, RoundCylinder, Cone, RoundCone, ConvexPolyhedron, RoundConvexPolyhedron, } from "./shape";
-import { RayIntersection } from "./ray";
-import { PointProjection } from "./point";
-import { ColliderShapeCastHit, ShapeCastHit } from "./toi";
-import { ShapeContact } from "./contact";
+Cylinder, RoundCylinder, Cone, RoundCone, ConvexPolyhedron, RoundConvexPolyhedron, } from "./shape.js";
+import { RayIntersection } from "./ray.js";
+import { PointProjection } from "./point.js";
+import { ColliderShapeCastHit, ShapeCastHit } from "./toi.js";
+import { ShapeContact } from "./contact.js";
 /**
  * Flags affecting whether collision-detection happens between two colliders
  * depending on the type of rigid-bodies they are attached to.

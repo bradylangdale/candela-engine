@@ -1,4 +1,4 @@
-import { RawIslandManager } from "../raw";
+import { RawIslandManager } from "../raw.js";
 /**
  * The CCD solver responsible for resolving Continuous Collision Detection.
  *

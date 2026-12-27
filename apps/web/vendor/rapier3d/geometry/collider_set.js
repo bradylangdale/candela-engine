@@ -1,7 +1,7 @@
-import { RawColliderSet } from "../raw";
-import { Coarena } from "../coarena";
-import { RotationOps, VectorOps } from "../math";
-import { Collider } from "./collider";
+import { RawColliderSet } from "../raw.js";
+import { Coarena } from "../coarena.js";
+import { RotationOps, VectorOps } from "../math.js";
+import { Collider } from "./collider.js";
 /**
  * A set of rigid bodies that can be handled by a physics pipeline.
  *

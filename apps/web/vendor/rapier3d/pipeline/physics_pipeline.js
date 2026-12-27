@@ -1,5 +1,5 @@
-import { RawPhysicsPipeline } from "../raw";
-import { VectorOps } from "../math";
+import { RawPhysicsPipeline } from "../raw.js";
+import { VectorOps } from "../math.js";
 export class PhysicsPipeline {
     free() {
         if (!!this.raw) {

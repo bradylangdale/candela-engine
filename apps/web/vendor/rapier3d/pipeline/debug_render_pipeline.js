@@ -1,4 +1,4 @@
-import { RawDebugRenderPipeline } from "../raw";
+import { RawDebugRenderPipeline } from "../raw.js";
 /**
  * The vertex and color buffers for debug-rendering the physics scene.
  */

@@ -1,4 +1,4 @@
-import { VectorOps } from "../math";
+import { VectorOps } from "../math.js";
 /**
  * The result of a shape-cast between two shapes, returned by the pairwise casts
  * `Shape.castShape` and `Collider.castShape`.
