@@ -146,6 +146,10 @@ class _LumenPhysics:
             self._force_handlers.append(handler)
         else:
             raise ValueError("unknown physics event: %r" % (event,))
+    def clear_handlers(self):
+        """Drop all physics event handlers (dev hot reload, #178)."""
+        self._collision_handlers.clear()
+        self._force_handlers.clear()
     def state(self):
         return [{"id": b.id, "kind": b.kind, "size": list(b.size),
                  "position": list(b._pos), "velocity": list(b._vel),
@@ -234,6 +238,9 @@ class _LumenInput:
             fired += 1
         return fired
     fire = emit
+    def clear(self):
+        """Drop all input handlers (dev hot reload, #178)."""
+        self._handlers.clear()
 
 _tick_handlers = []
 def _register_animate(handler):
@@ -258,6 +265,12 @@ def _run_tick_counted(dt):
     result = _run_tick(dt)
     _tick_state["count"] = result["tickCount"]
     return result
+def _clear_handlers():
+    """Unregister every animate/input/physics handler (dev hot reload,
+    #178) so the next load rebinds cleanly with no duplicate handlers."""
+    _tick_handlers.clear()
+    lumen.input.clear()
+    _physics.clear_handlers()
 
 lumen = _types.SimpleNamespace(
     scene=_LumenScene(),
@@ -265,6 +278,7 @@ lumen = _types.SimpleNamespace(
     input=_LumenInput(),
     animate=_register_animate,
     _tick=_run_tick_counted,
+    _clear_handlers=_clear_handlers,
 )
 `;
 
@@ -364,6 +378,13 @@ async function handle(e) {
         JSON.stringify(name) + ", " + JSON.stringify(payload ?? null) + ")})");
       const fired = JSON.parse(String(raw));
       postMessage({ id, ok: true, handlerCount: fired.handlerCount });
+      return;
+    }
+    if (kind === 'clear-handlers') {
+      // Dev hot reload (#178): unregister all handlers before the
+      // next load rebinds them — no duplicate tick/event handlers.
+      await py.runPythonAsync('lumen._clear_handlers()');
+      postMessage({ id, ok: true });
       return;
     }
     postMessage({ id, ok: false, error: 'unknown kind: ' + kind });

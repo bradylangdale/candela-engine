@@ -21,6 +21,13 @@ import {
   type SceneObjectState,
 } from "./plan";
 import { buildWorkerSource, PYODIDE_CDN } from "./worker-source";
+import {
+  DevReloadController,
+  parsePythonError,
+  type PythonBridgeError,
+} from "./reload";
+
+export * from "./reload";
 
 /** Python bridge: load a script (hook runs once), run code, tick, dispatch input, dispose. */
 export interface PythonBridge {
@@ -30,6 +37,16 @@ export interface PythonBridge {
   tick(dt?: number): Promise<{ tickCount: number; overheadMs: number }>;
   /** Fire a synthetic input event at `lumen.input` handlers. */
   dispatch(name: string, payload?: unknown): Promise<number>;
+  /**
+   * Dev hot reload (#178): clear all handlers, then load `source`.
+   * Returns true when (re)loaded, false when skipped (unchanged in
+   * dev, or production — the bundled script loads once). The render
+   * loop keeps running through a reload; failures surface via
+   * `lastError` / `onError` instead of a hung bridge.
+   */
+  reload(source: string, dev?: boolean): Promise<boolean>;
+  /** Latest parsed Python error, or null after a successful call. */
+  lastError: PythonBridgeError | null;
   dispose(): void;
 }
 
@@ -52,6 +69,8 @@ export interface PythonBridgeOptions {
   workerFactory?: (source: string) => Worker;
   /** Pyodide CDN indexURL (default: jsDelivr v0.27.4, decision #175). */
   indexURL?: string;
+  /** Called with the parsed error on any load/run/tick/event failure. */
+  onError?: (error: PythonBridgeError) => void;
 }
 
 type Pending = {
@@ -69,11 +88,17 @@ export class PythonBridgeClient implements PythonBridge {
   private readonly pending = new Map<number, Pending>();
   private readonly nextId = createIdCounter();
   private readonly loadGuard = new LoadOnceGuard();
+  private readonly reloadGate = new DevReloadController();
+  private readonly onError?: PythonBridgeOptions["onError"];
+  private reloadSeq = 0;
   private disposed = false;
   /** Last report from a successful ping/load/run. */
   report: PythonBridgeReport = { ok: false };
+  /** Latest parsed Python error; cleared on success. */
+  lastError: PythonBridgeError | null = null;
 
   constructor(options: PythonBridgeOptions = {}) {
+    this.onError = options.onError;
     const factory =
       options.workerFactory ??
       ((source: string) =>
@@ -95,7 +120,11 @@ export class PythonBridgeClient implements PythonBridge {
     const id = loadId ?? source;
     if (!this.loadGuard.shouldRun(id)) return; // hook already ran for this load
     const response = await this.request({ kind: "load", source, loadId: id });
-    if (!response.ok) throw new Error(response.error ?? "load failed");
+    if (!response.ok) {
+      this.recordError(response.error ?? "load failed");
+      throw new Error(response.error ?? "load failed");
+    }
+    this.clearError();
     this.report = {
       ok: true,
       loadMs: response.loadMs,
@@ -109,7 +138,11 @@ export class PythonBridgeClient implements PythonBridge {
   async run(code: string): Promise<unknown> {
     this.assertAlive();
     const response = await this.request({ kind: "run", source: code });
-    if (!response.ok) throw new Error(response.error ?? "run failed");
+    if (!response.ok) {
+      this.recordError(response.error ?? "run failed");
+      throw new Error(response.error ?? "run failed");
+    }
+    this.clearError();
     this.report = {
       ok: true,
       loadMs: response.loadMs,
@@ -123,7 +156,11 @@ export class PythonBridgeClient implements PythonBridge {
   async tick(dt = 1 / 60): Promise<{ tickCount: number; overheadMs: number }> {
     this.assertAlive();
     const response = await this.request({ kind: "tick", dt });
-    if (!response.ok) throw new Error(response.error ?? "tick failed");
+    if (!response.ok) {
+      this.recordError(response.error ?? "tick failed");
+      throw new Error(response.error ?? "tick failed");
+    }
+    this.clearError();
     this.report = {
       ...this.report,
       ok: true,
@@ -141,7 +178,11 @@ export class PythonBridgeClient implements PythonBridge {
   async dispatch(name: string, payload?: unknown): Promise<number> {
     this.assertAlive();
     const response = await this.request({ kind: "event", name, payload });
-    if (!response.ok) throw new Error(response.error ?? "event failed");
+    if (!response.ok) {
+      this.recordError(response.error ?? "event failed");
+      throw new Error(response.error ?? "event failed");
+    }
+    this.clearError();
     return response.handlerCount ?? 0;
   }
 
@@ -156,6 +197,35 @@ export class PythonBridgeClient implements PythonBridge {
       version: response.version,
     };
     return this.report;
+  }
+
+  /**
+   * Dev hot reload (#178): gate on DevReloadController, clear all
+   * handlers worker-side, then load under a unique reload loadId so
+   * the load-once guard never blocks the second version. Returns
+   * false when skipped (unchanged source / production).
+   */
+  async reload(source: string, dev = true): Promise<boolean> {
+    this.assertAlive();
+    const decision = this.reloadGate.decide(source, dev);
+    if (decision.action === "skip") return false;
+    const cleared = await this.request({ kind: "clear-handlers" });
+    if (!cleared.ok) {
+      this.recordError(cleared.error ?? "clear-handlers failed");
+      throw new Error(cleared.error ?? "clear-handlers failed");
+    }
+    this.reloadSeq += 1;
+    await this.load(source, `reload:${this.reloadSeq}`);
+    return true;
+  }
+
+  private recordError(raw: string): void {
+    this.lastError = parsePythonError(raw);
+    this.onError?.(this.lastError);
+  }
+
+  private clearError(): void {
+    this.lastError = null;
   }
 
   dispose(): void {
