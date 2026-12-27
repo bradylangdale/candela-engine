@@ -44,7 +44,17 @@ try {
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm', '.py': 'text/plain' };
 const server = createServer((req, res) => {
-  let path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
+  // Gate page fetches bare 'physics-sandbox.py' / 'light-playground.py'
+  // relative to /apps/web/, but they live in examples/ at the repo root
+  // (same mapping as scripts/m4-demo-check.mjs). Without this the fetch
+  // 404s, __lumenPython becomes {ok:false} and the ok===true wait below
+  // times out instead of failing with the fetch error.
+  const _pn = new URL(req.url, 'http://x').pathname; const reqPath = _pn.startsWith('/') ? _pn.slice(1) : _pn;
+  if (['physics-sandbox.py', 'light-playground.py'].includes(reqPath.split('/').pop())) {
+    const ex = join(root, 'examples', reqPath.split('/').pop());
+    if (existsSync(ex)) { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(readFileSync(ex)); return; }
+  }
+  let path = normalize(join(root, reqPath));
   if (existsSync(path) && statSync(path).isDirectory()) {
     if (!req.url.endsWith('/')) { res.writeHead(302, { Location: req.url + '/' }); res.end(); return; }
     path = join(path, 'index.js');
@@ -81,7 +91,7 @@ async function capture(browser, lane) {
   const entry = { name: `m4-${lane}`, lane, viewport: LANES[lane].viewport, ok: false, failures: [], lumen: null };
   try {
     await page.goto(`${base}/apps/web/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction(() => window.__lumenPython?.ok === true, { timeout: timeoutMs });
+    await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
     entry.lumen = await page.evaluate(() => window.__lumen);
     const L = entry.lumen || {};
     if (!L.ok) entry.failures.push(`__lumen.ok=${L.ok}`);
