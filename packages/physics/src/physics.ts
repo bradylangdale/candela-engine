@@ -50,6 +50,37 @@ export interface JointOptions {
   contactsEnabled?: boolean;
 }
 
+/** A contact start/end between two colliders, resolved to body ids. */
+export interface CollisionEvent {
+  type: "collision";
+  /** True when the contact started (`added`), false when it ended (`removed`). */
+  added: boolean;
+  /** First body id (`body-N`), or `collider:<handle>` if unresolved. */
+  bodyA: string;
+  /** Second body id (`body-N`), or `collider:<handle>` if unresolved. */
+  bodyB: string;
+}
+
+/** A contact-force event: summed force magnitudes for one collider pair. */
+export interface ContactForceEvent {
+  type: "contact-force";
+  /** First body id (`body-N`), or `collider:<handle>` if unresolved. */
+  bodyA: string;
+  /** Second body id (`body-N`), or `collider:<handle>` if unresolved. */
+  bodyB: string;
+  /** Sum of the magnitudes of each force between the two colliders. */
+  totalForceMagnitude: number;
+  /** Magnitude of the largest force at a contact point. */
+  maxForceMagnitude: number;
+}
+
+/** Union of collision and contact-force events. */
+export type PhysicsEvent = CollisionEvent | ContactForceEvent;
+/** Handler invoked once per collision added/removed event. */
+export type CollisionHandler = (event: CollisionEvent) => void;
+/** Handler invoked per contact-force event. */
+export type ContactForceHandler = (event: ContactForceEvent) => void;
+
 /** Options for constructing a PhysicsWorld. */
 export interface PhysicsWorldOptions {
   /** Gravity vector. Default [0, -9.81, 0]. */
@@ -99,9 +130,12 @@ export class PhysicsWorld {
   readonly fixedStep: number;
   readonly maxStepsPerFrame: number;
   private readonly world: RAPIER.World;
+  private readonly eventQueue: RAPIER.EventQueue;
   private readonly bodies = new Map<string, BodyRecord>();
   private readonly colliderToBody = new Map<number, string>();
   private readonly joints = new Map<string, JointRecord>();
+  private readonly collisionHandlers = new Set<CollisionHandler>();
+  private readonly contactForceHandlers = new Set<ContactForceHandler>();
   private nextId = 1;
   private nextJointId = 1;
   private accumulator = 0;
@@ -129,6 +163,9 @@ export class PhysicsWorld {
       z: gravity[2],
     });
     this.world.timestep = fixedStep;
+    // Manual drain (autoDrain=false): advance() drains after every fixed
+    // step, so multi-step frames dispatch events in step order.
+    this.eventQueue = new RAPIER.EventQueue(false);
   }
 
   /**
@@ -175,6 +212,12 @@ export class PhysicsWorld {
         break;
       }
     }
+    // Collision + contact-force events for every collider; threshold 0
+    // surfaces resting contacts (magnitude is reported by the handler).
+    desc.activeEvents =
+      RAPIER.ActiveEvents.COLLISION_EVENTS |
+      RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS;
+    desc.contactForceEventThreshold = 0;
     const position = requireFiniteVec3(
       options.position ?? [0, 0, 0],
       "position",
@@ -340,6 +383,58 @@ export class PhysicsWorld {
   }
 
   /**
+   * Register a collision handler, called once per contact start/end
+   * (`added`/`removed`), drained once per fixed step inside advance().
+   * Returns an unsubscribe function.
+   */
+  onCollision(handler: CollisionHandler): () => void {
+    this.collisionHandlers.add(handler);
+    return () => {
+      this.collisionHandlers.delete(handler);
+    };
+  }
+
+  /**
+   * Register a contact-force handler, called per contact-force event
+   * (magnitude above the collider threshold), drained once per fixed
+   * step inside advance(). Returns an unsubscribe function.
+   */
+  onContactForce(handler: ContactForceHandler): () => void {
+    this.contactForceHandlers.add(handler);
+    return () => {
+      this.contactForceHandlers.delete(handler);
+    };
+  }
+
+  private resolveHandle(handle: number): string {
+    return this.colliderToBody.get(handle) ?? `collider:${handle}`;
+  }
+
+  private drainEvents(): void {
+    this.eventQueue.drainCollisionEvents((h1, h2, started) => {
+      if (this.collisionHandlers.size === 0) return;
+      const event: CollisionEvent = {
+        type: "collision",
+        added: started,
+        bodyA: this.resolveHandle(h1),
+        bodyB: this.resolveHandle(h2),
+      };
+      for (const handler of this.collisionHandlers) handler(event);
+    });
+    this.eventQueue.drainContactForceEvents((event) => {
+      if (this.contactForceHandlers.size === 0) return;
+      const payload: ContactForceEvent = {
+        type: "contact-force",
+        bodyA: this.resolveHandle(event.collider1()),
+        bodyB: this.resolveHandle(event.collider2()),
+        totalForceMagnitude: event.totalForceMagnitude(),
+        maxForceMagnitude: event.maxForceMagnitude(),
+      };
+      for (const handler of this.contactForceHandlers) handler(payload);
+    });
+  }
+
+  /**
    * Accumulate `frameDt` seconds of real time and step the world in
    * whole fixed steps. Returns the number of steps executed.
    * Negative or non-finite frame times are rejected, not absorbed.
@@ -358,7 +453,8 @@ export class PhysicsWorld {
         const t = record.rapier.translation();
         record.prev = [t.x, t.y, t.z];
       }
-      this.world.step();
+      this.world.step(this.eventQueue);
+      this.drainEvents();
       this.accumulator -= this.fixedStep;
       steps += 1;
       this.stepCount += 1;
@@ -446,10 +542,13 @@ export class PhysicsWorld {
   }
 
   free(): void {
+    this.eventQueue.free();
     this.world.free();
     this.bodies.clear();
     this.colliderToBody.clear();
     this.joints.clear();
+    this.collisionHandlers.clear();
+    this.contactForceHandlers.clear();
   }
 
   private alpha(): number {
