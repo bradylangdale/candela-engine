@@ -19,114 +19,23 @@
 <canvas id="gl" width="480" height="480"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
+import { FACE_COLORS, FACE_NORMALS, sub, norm, lookAt, perspective, multiply, cubeGeometry } from './shared.js';
+import { groundGeometry, invert, ssaoKernel, SSAO_KERNEL_SIZE, SSAO_RADIUS, SSAO_BIAS, SSAO_INTENSITY } from './shared.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 // ssao.ts reference constants — keep in sync.
-const SSAO_KERNEL_SIZE = 32, SSAO_RADIUS = 0.6, SSAO_BIAS = 0.002, SSAO_INTENSITY = 0.85;
-const FACE_COLORS = { '+Z': [1, 0, 0], '-Z': [0, 1, 0], '+X': [0, 0, 1], '-X': [1, 1, 0], '+Y': [1, 0, 1], '-Y': [0, 1, 1] };
-function cubeGeometry(h) {
-  const pos = [], nor = [], col = [], idx = [];
-  const faces = [
-    ['+Z', [0,0,1],  [[-h,-h,h],[h,-h,h],[h,h,h],[-h,h,h]]],
-    ['-Z', [0,0,-1], [[h,-h,-h],[-h,-h,-h],[-h,h,-h],[h,h,-h]]],
-    ['+X', [1,0,0],  [[h,-h,h],[h,-h,-h],[h,h,-h],[h,h,h]]],
-    ['-X', [-1,0,0], [[-h,-h,-h],[-h,-h,h],[-h,h,h],[-h,h,-h]]],
-    ['+Y', [0,1,0],  [[-h,h,h],[h,h,h],[h,h,-h],[-h,h,-h]]],
-    ['-Y', [0,-1,0], [[h,-h,-h],[h,-h,h],[-h,-h,-h],[-h,h,-h]]],
-  ];
-  for (const [name, n, corners] of faces) {
-    const base = pos.length / 3;
-    for (const c of corners) { pos.push(...c); nor.push(...n); col.push(...FACE_COLORS[name]); }
-    idx.push(base, base+1, base+2, base, base+2, base+3);
-  }
-  const interleaved = new Float32Array(pos.length / 3 * 9);
-  for (let v = 0; v < pos.length / 3; v++)
-    interleaved.set([...pos.slice(v*3, v*3+3), ...nor.slice(v*3, v*3+3), ...col.slice(v*3, v*3+3)], v * 9);
-  return { data: interleaved, indices: new Uint16Array(idx) };
-}
+
+
 // Ground quad at y=-0.5, half extent 4, CCW from above (+Y normal).
-function groundGeometry() {
-  const h = 4, y = -0.5, g = 0.55;
-  const corners = [[-h,y,-h],[-h,y,h],[h,y,h],[h,y,-h]];
-  const pos = [], nor = [], col = [];
-  for (const c of corners) { pos.push(...c); nor.push(0,1,0); col.push(g,g,g); }
-  const interleaved = new Float32Array(4 * 9);
-  for (let v = 0; v < 4; v++)
-    interleaved.set([...pos.slice(v*3, v*3+3), ...nor.slice(v*3, v*3+3), ...col.slice(v*3, v*3+3)], v * 9);
-  return { data: interleaved, indices: new Uint16Array([0,1,2, 0,2,3]) };
-}
-const sub = (a,b) => a.map((v,i) => v-b[i]);
-const norm = v => { const l = Math.hypot(...v); return v.map(x => x/l); };
-function lookAt(eye, target, up) {
-  const f = norm(sub(target, eye));
-  const r = norm([f[1]*up[2]-f[2]*up[1], f[2]*up[0]-f[0]*up[2], f[0]*up[1]-f[1]*up[0]]);
-  const u = [r[1]*f[2]-r[2]*f[1], r[2]*f[0]-r[0]*f[2], r[0]*f[1]-r[1]*f[0]];
-  const m = new Float32Array(16);
-  m[0]=r[0]; m[4]=r[1]; m[8]=r[2]; m[1]=u[0]; m[5]=u[1]; m[9]=u[2];
-  m[2]=-f[0]; m[6]=-f[1]; m[10]=-f[2];
-  m[12]=-(r[0]*eye[0]+r[1]*eye[1]+r[2]*eye[2]);
-  m[13]=-(u[0]*eye[0]+u[1]*eye[1]+u[2]*eye[2]);
-  m[14]=f[0]*eye[0]+f[1]*eye[1]+f[2]*eye[2]; m[15]=1;
-  return m;
-}
-function perspective(fovY, aspect, near, far) {
-  const f = 1/Math.tan(fovY/2), m = new Float32Array(16);
-  m[0]=f/aspect; m[5]=f; m[10]=(far+near)/(near-far); m[11]=-1;
-  m[14]=2*far*near/(near-far); return m;
-}
-function multiply(a, b) {
-  const o = new Float32Array(16);
-  for (let c=0;c<4;c++) for (let r=0;r<4;r++) { let s=0; for (let k=0;k<4;k++) s += a[k*4+r]*b[c*4+k]; o[c*4+r]=s; }
-  return o;
-}
-function invert(m) {
-  // Gauss-Jordan on the augmented [m | I], column-major storage.
-  const a = [];
-  for (let r = 0; r < 4; r++) {
-    const row = [];
-    for (let c = 0; c < 4; c++) row.push(m[c * 4 + r]);
-    for (let c = 0; c < 4; c++) row.push(c === r ? 1 : 0);
-    a.push(row);
-  }
-  for (let col = 0, row = 0; col < 4; col++, row++) {
-    let sel = row;
-    for (let r = row + 1; r < 4; r++) if (Math.abs(a[r][col]) > Math.abs(a[sel][col])) sel = r;
-    if (!a[sel][col]) return null;
-    [a[row], a[sel]] = [a[sel], a[row]];
-    const d = a[row][col];
-    for (let k = 0; k < 8; k++) a[row][k] /= d;
-    for (let r = 0; r < 4; r++) {
-      if (r === row) continue;
-      const f = a[r][col];
-      for (let k = 0; k < 8; k++) a[r][k] -= f * a[row][k];
-    }
-  }
-  const out = new Float32Array(16);
-  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) out[c * 4 + r] = a[r][c + 4];
-  return out;
-}
+
+
+
+
+
 // ssaoKernel reference, mirrored from packages/engine/src/ssao.ts.
-function ssaoKernel(count, up) {
-  const ul = Math.hypot(...up); const u = up.map(v => v / ul);
-  const ref = Math.abs(u[1]) < 0.9 ? [0,1,0] : [1,0,0];
-  const t = [u[1]*ref[2]-u[2]*ref[1], u[2]*ref[0]-u[0]*ref[2], u[0]*ref[1]-u[1]*ref[0]];
-  const tl = Math.hypot(...t); const t1 = t.map(v => v / tl);
-  const t2 = [u[1]*t1[2]-u[2]*t1[1], u[2]*t1[0]-u[0]*t1[2], u[0]*t1[1]-u[1]*t1[0]];
-  const out = new Float32Array(count * 3);
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < count; i++) {
-    const y = 1 - ((i + 0.5) / count);
-    const r = Math.sqrt(Math.max(0, 1 - y * y));
-    const theta = golden * i;
-    const local = [r * Math.cos(theta), y, r * Math.sin(theta)];
-    out[i*3]   = t1[0]*local[0] + u[0]*local[1] + t2[0]*local[2];
-    out[i*3+1] = t1[1]*local[0] + u[1]*local[1] + t2[1]*local[2];
-    out[i*3+2] = t1[2]*local[0] + u[2]*local[1] + t2[2]*local[2];
-  }
-  return out;
-}
+
 function cameraMatrices() {
   const az = Math.PI / 4, polar = 1.2, dist = 5;
   const eye = [dist * Math.sin(polar) * Math.cos(az), dist * Math.cos(polar), dist * Math.sin(polar) * Math.sin(az)];
