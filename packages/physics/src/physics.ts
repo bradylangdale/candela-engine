@@ -4,9 +4,12 @@
 // current physics state. Stepping is headless — no GL context needed.
 import RAPIER from "@dimforge/rapier3d/rapier.js";
 
+/** 3D vector as a readonly [x, y, z] tuple. */
 export type Vec3 = readonly [number, number, number];
+/** Supported collider/body shape kinds. */
 export type BodyKind = "box" | "sphere" | "capsule";
 
+/** Options for spawning a rigid body via addBody(). */
 export interface AddBodyOptions {
   /** World-space spawn position. Default [0, 0, 0]. */
   position?: Vec3;
@@ -16,6 +19,7 @@ export interface AddBodyOptions {
   fixed?: boolean;
 }
 
+/** Snapshot of accumulator, interpolation, and step counters. */
 export interface PhysicsStats {
   /** Fixed steps executed since construction. */
   stepCount: number;
@@ -28,6 +32,7 @@ export interface PhysicsStats {
   bodyCount: number;
 }
 
+/** Options for constructing a PhysicsWorld. */
 export interface PhysicsWorldOptions {
   /** Gravity vector. Default [0, -9.81, 0]. */
   gravity?: Vec3;
