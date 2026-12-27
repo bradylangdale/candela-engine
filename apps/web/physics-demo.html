@@ -353,9 +353,17 @@ if (api === 'webgpu') {
       await buffer.mapAsync(GPUMapMode.READ, 0, buffer.size);
       const src = new Uint8Array(buffer.getMappedRange());
       const px = new Array(glCanvas.width * glCanvas.height * 4);
+      // copyTextureToBuffer returns bytes in the texture's native order:
+      // bgra8unorm (Windows Chrome) needs the swap, rgba8unorm (Linux
+      // CI) is already RGBA. Assuming BGRA always made every line pixel
+      // differ (R/B swapped) on CI while the near-clear bg passed the
+      // pixelmatch threshold — diff 0.0067 desktop / 0.0054 phone.
+      const bgra = wgpu.format === 'bgra8unorm';
       for (let y = 0; y < glCanvas.height; y++) for (let x = 0; x < glCanvas.width; x++) {
         const si = y * bytesPerRow + x * 4, di = (y * glCanvas.width + x) * 4;
-        px[di] = src[si + 2]; px[di + 1] = src[si + 1]; px[di + 2] = src[si]; px[di + 3] = src[si + 3]; // BGRA -> RGBA
+        if (bgra) { px[di] = src[si + 2]; px[di + 1] = src[si + 1]; px[di + 2] = src[si]; }
+        else { px[di] = src[si]; px[di + 1] = src[si + 1]; px[di + 2] = src[si + 2]; }
+        px[di + 3] = src[si + 3];
       }
       buffer.unmap();
       return { w: glCanvas.width, h: glCanvas.height, px };
