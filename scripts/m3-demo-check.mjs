@@ -51,14 +51,14 @@ async function runLane(browser, api, timeout) {
     if (!Number.isFinite(L.fps)) entry.failures.push(`fps=${L.fps}`);
     if (L.initError) entry.failures.push(`initError=${L.initError}`);
     await new Promise((r) => setTimeout(r, 500)); // let a frame present before sampling
-    const { PNG } = await import('pngjs');
-    const el = await page.$('#gl');
-    const shot = await el.screenshot();
-    const png = PNG.sync.read(Buffer.from(shot));
-    entry.sample = { w: png.width, h: png.height, pixels: png.width * png.height };
+    // Use __lumenSample on both lanes: an element screenshot of the
+    // WebGPU canvas comes back white (bright trap — white counts as
+    // bright), while the readback proves debug lines actually drew.
+    const sample = await page.evaluate(() => window.__lumenSample());
+    entry.sample = { w: sample.w, h: sample.h, pixels: Math.floor(sample.px.length / 4) };
     let bright = 0;
-    for (let i = 0; i < png.data.length; i += 4)
-      if (png.data[i] > 40 || png.data[i + 1] > 40 || png.data[i + 2] > 40) bright++;
+    for (let i = 0; i < sample.px.length; i += 4)
+      if (sample.px[i] > 40 || sample.px[i + 1] > 40 || sample.px[i + 2] > 40) bright++;
     entry.sample.brightPixels = bright;
     if (bright < 20) entry.failures.push(`bright pixels=${bright} < 20 (debug lines not rendering?)`);
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }

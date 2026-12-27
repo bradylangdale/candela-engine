@@ -102,8 +102,29 @@ async function capture(browser, api, lane) {
     if (L.bodyCount < 6) entry.failures.push(`bodyCount=${L.bodyCount} < 6`);
     if (L.jointCount < 1) entry.failures.push(`jointCount=${L.jointCount} < 1`);
     await new Promise((r) => setTimeout(r, 500));
-    const el = await page.$('#gl');
-    entry.png = await el.screenshot();
+    if (api === 'webgpu') {
+      // Element screenshots of a headless WebGPU canvas come back
+      // solid white (swapchain never flips without a present), so
+      // capture the frameTex readback instead — same pattern as
+      // m2-visual-check. Reject a blank capture outright: a white
+      // PNG would diff 1.0 against a real golden, but a white
+      // golden would pass trivially against itself.
+      const rb = await page.evaluate(() => window.__lumenSample());
+      const rbPng = new PNG({ width: rb.w, height: rb.h });
+      rbPng.data = Buffer.from(rb.px);
+      entry.png = PNG.sync.write(rbPng);
+      let nonClear = 0; const seen = new Set();
+      for (let i = 0; i < rb.px.length; i += 4) {
+        seen.add(`${rb.px[i]},${rb.px[i + 1]},${rb.px[i + 2]}`);
+        if (!(rb.px[i] === 13 && rb.px[i + 1] === 13 && rb.px[i + 2] === 20)) nonClear++;
+      }
+      entry.sample = { w: rb.w, h: rb.h, nonClearPixels: nonClear, uniqueColors: seen.size };
+      if (seen.size <= 1) entry.failures.push(`WebGPU readback has ${seen.size} unique color(s) — blank capture`);
+      if (nonClear < 100) entry.failures.push(`WebGPU readback non-clear pixels=${nonClear} < 100 (debug lines not rendered?)`);
+    } else {
+      const el = await page.$('#gl');
+      entry.png = await el.screenshot();
+    }
   } catch (e) {
     entry.failures.push(`exception: ${e.message}`);
   }
