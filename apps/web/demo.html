@@ -65,6 +65,7 @@ shows draw calls / fps.</p>
 <button id="reset">Reset camera</button>
 <pre id="out">running…</pre>
 <script type="module">
+import { lookAt, perspective, multiply, cubeGeometry } from './shared.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const result = { when: new Date().toISOString(), userAgent: navigator.userAgent,
@@ -79,37 +80,17 @@ const result = { when: new Date().toISOString(), userAgent: navigator.userAgent,
     : /Safari/.test(navigator.userAgent) ? 'Safari' : 'other',
   webgl2: null, webgpu: null, drawCalls: 0, fps: 0, frames: 0, error: null, errors: [] };
 
-// ---- geometry: 24-vertex indexed box (same layout as createBoxGeometry) ----
+// ---- geometry: 24-vertex indexed box — imported from shared.js (#158
+// residual): cubeGeometry(h) is the same per-face-colour interleaved
+// (pos+normal+faceColor, stride 9) box, returning { data, indices }.
+// Call sites alias data -> positions. ----
 // #129: per-face colors from PR #120 (spikes/m0/cube-faces.html):
 //   +Z red, -Z green, +X blue, -X yellow, +Y magenta, -Y cyan.
 // Interleaved position+normal+faceColor: 9 floats per box vertex
 // (stride 36); quad/ground stay position+normal only (stride 24).
-function boxGeometry(hx, hy, hz) {
-  const pos = [], idx = [];
-  const faces = [
-    // normal, faceColor, 4 corners CCW from outside
-    [[0,0,1],  [1,0,0], [[-hx,-hy,hz],[hx,-hy,hz],[hx,hy,hz],[-hx,hy,hz]]],
-    [[0,0,-1], [0,1,0], [[hx,-hy,-hz],[-hx,-hy,-hz],[-hx,hy,-hz],[hx,hy,-hz]]],
-    [[1,0,0],  [0,0,1], [[hx,-hy,hz],[hx,-hy,-hz],[hx,hy,-hz],[hx,hy,hz]]],
-    [[-1,0,0], [1,1,0], [[-hx,-hy,-hz],[-hx,-hy,hz],[-hx,hy,hz],[-hx,hy,-hz]]],
-    [[0,1,0],  [1,0,1], [[-hx,hy,hz],[hx,hy,hz],[hx,hy,-hz],[-hx,hy,-hz]]],
-    [[0,-1,0], [0,1,1], [[hx,-hy,-hz],[hx,-hy,hz],[-hx,-hy,hz],[-hx,-hy,-hz]]],
-  ];
-  for (const [n, fc, corners] of faces) {
-    // Interleaved position+normal+faceColor: 9 floats per vertex, so the
-    // vertex base is pos.length / 9, not / 3 or / 6 (Brady 8084517186:
-    // /3 indexed faces past the 24-vertex array — only +Z/+X/+Y drew).
-    const base = pos.length / 9;
-    for (const c of corners) { pos.push(...c, ...n, ...fc); }
-    idx.push(base, base+1, base+2, base, base+2, base+3);
-  }
-  // Uint16 indices: every geometry here maxes at index 23, and UNSIGNED_SHORT
-  // index buffers avoid any WebKit/ANGLE-Metal UNSIGNED_INT index quirk.
-  return { positions: new Float32Array(pos), indices: new Uint16Array(idx) };
-}
 // glTF fixture quad (pbr-quad.gltf): two triangles facing +Z.
 // Interleaved position+normal per vertex (stride 24, normal at offset 12) —
-// same layout as boxGeometry()/drawMesh(). A positions-then-normals packing
+// same layout as cubeGeometry()/drawMesh(). A positions-then-normals packing
 // decoded v1/v2/v3 as (1,1,0)/(0,0,1)/(0,0,1): one degenerate triangle and
 // a diagonal sliver instead of the quad (PR #85 head 7fcbab8 bug).
 const quadPositions = new Float32Array([
@@ -300,30 +281,8 @@ function cameraPosition() {
           cam.target[1] + cam.distance*Math.cos(cam.polar),
           cam.target[2] + cam.distance*sp*Math.cos(cam.azimuth)];
 }
-function lookAt(eye, target, up) {
-  const sub = (a,b) => a.map((v,i) => v-b[i]);
-  const norm = v => { const l = Math.hypot(...v); return v.map(x => x/l); };
-  const cross = (a,b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
-  const f = norm(sub(target, eye)), r = norm(cross(f, up)), u = cross(r, f);
-  const m = new Float32Array(16);
-  m[0]=r[0]; m[4]=r[1]; m[8]=r[2]; m[1]=u[0]; m[5]=u[1]; m[9]=u[2];
-  m[2]=-f[0]; m[6]=-f[1]; m[10]=-f[2];
-  m[12]=-(r[0]*eye[0]+r[1]*eye[1]+r[2]*eye[2]);
-  m[13]=-(u[0]*eye[0]+u[1]*eye[1]+u[2]*eye[2]);
-  m[14]=f[0]*eye[0]+f[1]*eye[1]+f[2]*eye[2]; m[15]=1;
-  return m;
-}
-function perspective(fovY, aspect, near, far) {
-  const f = 1/Math.tan(fovY/2), m = new Float32Array(16);
-  m[0]=f/aspect; m[5]=f; m[10]=(far+near)/(near-far); m[11]=-1;
-  m[14]=2*far*near/(near-far); return m;
-}
-function multiply(a, b) { // a * b, column-major
-  const o = new Float32Array(16);
-  for (let c=0;c<4;c++) for (let r=0;r<4;r++) {
-    let s=0; for (let k=0;k<4;k++) s += a[k*4+r]*b[c*4+k]; o[c*4+r]=s;
-  } return o;
-}
+// lookAt / perspective / multiply imported from shared.js (#158 residual);
+// the inline copies were identical except for local sub/norm/cross helpers.
 
 // ---- WebGPU probe (#93): adapter truth + error honesty, shared by the
 // tier1 button and scripts/demo-check.mjs (window.__lumenWebGPUProbe).
@@ -413,10 +372,11 @@ window.__lumenWebGPUShadowProof = async () => {
     const shadowVP = multiply(orthoLocal(-5, 5, -5, 5, 0.1, 20), lookAt([4, 6, 4], [0, 0, 0], [0, 1, 0]));
     const viewProj = flipY(multiply(perspective(Math.PI / 3, W / H, 0.1, 100),
       lookAt([0, 4.5, 7], [0, 0, 0], [0, 1, 0])));
-    // Positions-only cube (boxGeometry is interleaved pos+normal+faceColor, stride 9).
-    const box = boxGeometry(0.7, 0.7, 0.7);
-    const cubePos = new Float32Array(box.positions.length / 9 * 3);
-    for (let i = 0, j = 0; i < box.positions.length; i += 9) { cubePos[j++] = box.positions[i]; cubePos[j++] = box.positions[i + 1]; cubePos[j++] = box.positions[i + 2]; }
+    // Positions-only cube (cubeGeometry from shared.js is interleaved
+    // pos+normal+faceColor, stride 9 — .data alias).
+    const box = cubeGeometry(0.7);
+    const cubePos = new Float32Array(box.data.length / 9 * 3);
+    for (let i = 0, j = 0; i < box.data.length; i += 9) { cubePos[j++] = box.data[i]; cubePos[j++] = box.data[i + 1]; cubePos[j++] = box.data[i + 2]; }
     const groundPos = new Float32Array([
       -4, 0, -4,  4, 0, -4,  4, 0, 4,  -4, 0, 4,
     ]);
@@ -926,14 +886,14 @@ else {
     return out;
   }
   function initMeshes() {
-    const boxGeo = boxGeometry(0.5, 0.5, 0.5);
+    const boxGeo = cubeGeometry(0.5);
     // Regression guard for Brady 8084517186 (base = pos.length/3 vs /6):
     // publish index/normal sanity of the indexed box so orbit-check can
     // assert all 6 faces are actually in the expanded draw buffer.
     const drawnNormals = new Set(), drawnFaceColors = new Set();
     for (const idx of boxGeo.indices) {
-      drawnNormals.add([boxGeo.positions[idx * 9 + 3], boxGeo.positions[idx * 9 + 4], boxGeo.positions[idx * 9 + 5]].join(','));
-      drawnFaceColors.add([boxGeo.positions[idx * 9 + 6], boxGeo.positions[idx * 9 + 7], boxGeo.positions[idx * 9 + 8]].join(','));
+      drawnNormals.add([boxGeo.data[idx * 9 + 3], boxGeo.data[idx * 9 + 4], boxGeo.data[idx * 9 + 5]].join(','));
+      drawnFaceColors.add([boxGeo.data[idx * 9 + 6], boxGeo.data[idx * 9 + 7], boxGeo.data[idx * 9 + 8]].join(','));
     }
     window.__lumenBox = { maxIndex: Math.max(...boxGeo.indices), distinctNormals: drawnNormals.size,
                           distinctFaceColors: drawnFaceColors.size };
@@ -945,10 +905,10 @@ else {
     // for quad/ground). Draw the box expanded in draw order via
     // drawArrays instead — no index buffer, no UNSIGNED_SHORT fetch —
     // in both passes; quad/ground keep drawElements as controls.
-    box = makeNonIndexedBuffers(expandIndexed(boxGeo.positions, boxGeo.indices, 9), boxGeo.indices.length, { perFace: true, strideFloats: 9 });
+    box = makeNonIndexedBuffers(expandIndexed(boxGeo.data, boxGeo.indices, 9), boxGeo.indices.length, { perFace: true, strideFloats: 9 });
     quad = makeBuffers(quadPositions, quadIndices);
     ground = makeBuffers(groundPositions, groundIndices);
-    shadowBox = makeNonIndexedBuffers(expandIndexed(positionsOnly(boxGeo.positions, 9), boxGeo.indices, 3), boxGeo.indices.length);
+    shadowBox = makeNonIndexedBuffers(expandIndexed(positionsOnly(boxGeo.data, 9), boxGeo.indices, 3), boxGeo.indices.length);
     shadowQuad = makeBuffers(positionsOnly(quadPositions), quadIndices);
     if (monkeyGeo) {
       monkey = makeBuffers(monkeyGeo.interleaved, monkeyGeo.indices);
