@@ -74,6 +74,14 @@ DEMOS = [
      "M2 light-bake demo",
      "Offline light bake consumed at runtime.",
      "#146"),
+    ("apps/web/physics-demo.html", "demos/m3/index.html",
+     "M3 physics demo",
+     "Rapier debug draw + physics-driven camera — the M3 gate (#169).",
+     "#169"),
+    ("apps/web/python-bridge.html", "demos/m4/index.html",
+     "M4 Python bridge demo",
+     "Pyodide worker + lumen module: spawn/move/rotate a box from Python (#176).",
+     "#176"),
 ]
 
 EXPORT_RE = re.compile(
@@ -179,6 +187,15 @@ def theme_demos(out):
             if bake.exists():
                 (dpath.parent / "data").mkdir(exist_ok=True)
                 shutil.copyfile(bake, dpath.parent / "data" / "m2-bake.json")
+        if src == "apps/web/physics-demo.html":
+            # physics-demo imports './shared.js' and './vendor/rapier3d/rapier.js'
+            # relative to its own dir — copy both alongside the themed copy.
+            shared = ROOT / "apps/web/shared.js"
+            if shared.exists():
+                shutil.copyfile(shared, dpath.parent / "shared.js")
+            vendor_src = ROOT / "apps/web/vendor"
+            if vendor_src.exists():
+                shutil.copytree(vendor_src, dpath.parent / "vendor", dirs_exist_ok=True)
     return problems
 
 
