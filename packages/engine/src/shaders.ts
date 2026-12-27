@@ -38,6 +38,13 @@ export interface PBRShaderOptions {
   ibl?: boolean;
   /** Mip-chain maxLevel baked into the IBL code. Default 5. */
   iblMaxLevel?: number;
+  /**
+   * M2-2 (#143): baked SH2 light probes as diffuse irradiance
+   * (view-independent, no per-frame solve). Coefficients arrive as a
+   * 9 x vec3 uniform array in the same basis/order as `probes.ts`
+   * (`sh2Basis`); the shader only evaluates `probeIrradiance()`.
+   */
+  probes?: boolean;
 }
 
 const WGSL_COMMON = `
@@ -45,6 +52,7 @@ const LUMEN_LDR_PLACEHOLDER: bool = false;
 const LUMEN_TONEMAP_PLACEHOLDER: i32 = 0; // 0=ACES 1=Neutral 2=AgX
 const LUMEN_IBL_PLACEHOLDER: bool = false;
 const LUMEN_IBL_MAX_LEVEL_PLACEHOLDER: i32 = 0;
+const LUMEN_PROBES_PLACEHOLDER: bool = false;
 const MAX_LIGHTS: i32 = 16;
 
 struct Light {
@@ -152,6 +160,27 @@ fn sampleIbl(envTex: texture_cube<f32>, envSampler: sampler,
   let diff = (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * diffuse;
   return spec + diff;
 }
+// M2-2 (#143): baked SH2 probe irradiance, same basis/order as
+// sh2Basis in probes.ts (Condon–Shortley). View-independent: no
+// per-frame solve, the caller picks the nearest probe's coefficients.
+fn probeIrradiance(coeffs: array<vec3f, 9>, nIn: vec3f) -> vec3f {
+  let n = normalize(nIn);
+  let basis = array<f32, 9>(
+    0.28209479,
+    0.48860252 * n.y,
+    0.48860252 * n.z,
+    0.48860252 * n.x,
+    1.158825 * (n.x * n.x - n.y * n.y),
+    2.31765 * n.x * n.y,
+    2.31765 * n.z * n.x,
+    2.31765 * n.y * n.z,
+    0.15769568 * (3.0 * n.z * n.z - 1.0));
+  var irr = vec3f(0.0);
+  for (var i: i32 = 0; i < 9; i = i + 1) {
+    irr += coeffs[i] * basis[i];
+  }
+  return irr;
+}
 fn perturbNormal(tangent: vec3f, normal: vec3f, sampled: vec3f) -> vec3f {
   let n = normalize(sampled * 2.0 - vec3f(1.0));
   let t = normalize(tangent);
@@ -172,7 +201,8 @@ fn fs_main(in: VertexOutput,
            @group(0) @binding(10) lightCount: i32,
            @group(0) @binding(11) cameraPos: vec3f,
            @group(0) @binding(12) envTex: texture_cube<f32>,
-           @group(0) @binding(13) envSampler: sampler) -> @location(0) vec4f {
+           @group(0) @binding(13) envSampler: sampler,
+           @group(0) @binding(14) probeSH: array<vec3f, 9>) -> @location(0) vec4f {
   let baseColor = srgbToLinear(textureSampled(baseColorTex, texSampler, in.uv).rgb) * material.baseColorFactor.rgb;
   let normal = perturbNormal(in.worldTangent, normalize(in.worldNormal),
                              textureSampled(normalTex, texSampler, in.uv).rgb);
@@ -202,6 +232,9 @@ fn fs_main(in: VertexOutput,
   }
   if (LUMEN_IBL) {
     radiance += ao * sampleIbl(envTex, envSampler, normal, viewDir, baseColor, metalness, roughness);
+  }
+  if (LUMEN_PROBES) {
+    radiance += ao * (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * probeIrradiance(probeSH, normal);
   }
   if (LUMEN_LDR_PLACEHOLDER) {
     return vec4f(linearToSrgb(applyTonemap(radiance)), 1.0);
@@ -245,6 +278,7 @@ uniform sampler2D uRoughnessTex;
 uniform sampler2D uMetalnessTex;
 uniform sampler2D uAoTex;
 uniform samplerCube uEnvTex; // #42 prefiltered mip chain (M2-1 IBL)
+uniform vec3 uProbeSH[9]; // #143 baked SH2 coefficients, sh2Basis order
 uniform Material uMaterial;
 uniform Light uLights[MAX_LIGHTS];
 uniform int uLightCount;
@@ -313,6 +347,22 @@ vec3 sampleIbl(vec3 normal, vec3 viewDir, vec3 baseColor, float metalness, float
   vec3 diff = (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * diffuse;
   return spec + diff;
 }
+// M2-2 (#143): baked SH2 probe irradiance, same basis/order as
+// sh2Basis in probes.ts (Condon–Shortley). View-independent.
+vec3 probeIrradiance(vec3 nIn) {
+  vec3 n = normalize(nIn);
+  vec3 irr = vec3(0.0);
+  irr += uProbeSH[0] * 0.28209479;
+  irr += uProbeSH[1] * (0.48860252 * n.y);
+  irr += uProbeSH[2] * (0.48860252 * n.z);
+  irr += uProbeSH[3] * (0.48860252 * n.x);
+  irr += uProbeSH[4] * (1.158825 * (n.x * n.x - n.y * n.y));
+  irr += uProbeSH[5] * (2.31765 * n.x * n.y);
+  irr += uProbeSH[6] * (2.31765 * n.z * n.x);
+  irr += uProbeSH[7] * (2.31765 * n.y * n.z);
+  irr += uProbeSH[8] * (0.15769568 * (3.0 * n.z * n.z - 1.0));
+  return irr;
+}
 vec3 perturbNormal(vec3 tangent, vec3 normal, vec3 sampled) {
   vec3 n = normalize(sampled * 2.0 - vec3(1.0));
   vec3 t = normalize(tangent);
@@ -350,6 +400,9 @@ void main() {
 #ifdef LUMEN_IBL
   radiance += ao * sampleIbl(normal, viewDir, baseColor, metalness, roughness);
 #endif
+#ifdef LUMEN_PROBES
+  radiance += ao * (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * probeIrradiance(normal);
+#endif
 #ifdef LUMEN_LDR
     fragColor = vec4(linearToSrgb(applyTonemap(radiance)), 1.0);
   #else
@@ -386,10 +439,15 @@ export function wgslPbrFor(opts: PBRShaderOptions = { ldr: false }): string {
       "const LUMEN_IBL_MAX_LEVEL_PLACEHOLDER: i32 = 0;",
       `const LUMEN_IBL_MAX_LEVEL: i32 = ${opts.ibl ? (opts.iblMaxLevel ?? 5) : 0};`,
     )
+    .replace(
+      "const LUMEN_PROBES_PLACEHOLDER: bool = false;",
+      `const LUMEN_PROBES: bool = ${opts.probes ? "true" : "false"};`,
+    )
     .replaceAll("LUMEN_LDR_PLACEHOLDER", "LUMEN_LDR")
     .replaceAll("LUMEN_TONEMAP_PLACEHOLDER", "LUMEN_TONEMAP")
     .replaceAll("LUMEN_IBL_PLACEHOLDER", "LUMEN_IBL")
-    .replaceAll("LUMEN_IBL_MAX_LEVEL_PLACEHOLDER", "LUMEN_IBL_MAX_LEVEL");
+    .replaceAll("LUMEN_IBL_MAX_LEVEL_PLACEHOLDER", "LUMEN_IBL_MAX_LEVEL")
+    .replaceAll("LUMEN_PROBES_PLACEHOLDER", "LUMEN_PROBES");
 }
 
 /** GLSL ES 3.0 PBR shader with LDR/HDR + tonemap + IBL defines baked in. */
@@ -397,7 +455,8 @@ export function glslPbrFor(opts: PBRShaderOptions = { ldr: false }): string {
   const iblPrefix = opts.ibl
     ? `#define LUMEN_IBL\n#define LUMEN_IBL_MAX_LEVEL ${opts.iblMaxLevel ?? 5}\n`
     : "";
-  const prefix = `${opts.ldr ? "#define LUMEN_LDR\n" : ""}${iblPrefix}${tonemapDefine(opts.tonemap ?? "aces")}\n`;
+  const probesPrefix = opts.probes ? "#define LUMEN_PROBES\n" : "";
+  const prefix = `${opts.ldr ? "#define LUMEN_LDR\n" : ""}${iblPrefix}${probesPrefix}${tonemapDefine(opts.tonemap ?? "aces")}\n`;
   return prefix + GLSL_COMMON;
 }
 
