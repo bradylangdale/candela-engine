@@ -222,7 +222,10 @@ describe("PhysicsWorld M3-2 removal, joints, and collision response", () => {
   it("dynamic box falls onto a fixed plane and rests, deterministically", () => {
     const run = (): [number, number, number] => {
       const world = new PhysicsWorld({ gravity: [0, -9.81, 0] });
-      world.addBody("box", [10, 1, 10], { position: [0, -0.5, 0], fixed: true });
+      world.addBody("box", [10, 1, 10], {
+        position: [0, -0.5, 0],
+        fixed: true,
+      });
       const id = world.addBody("box", [1, 1, 1], { position: [0, 3, 0] });
       for (let i = 0; i < 300; i++) world.advance(FIXED);
       const pose = world.getPose(id);

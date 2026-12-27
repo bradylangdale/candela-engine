@@ -297,14 +297,26 @@ export class PhysicsWorld {
     if (options.limits) {
       const [min, max] = options.limits;
       if (!Number.isFinite(min) || !Number.isFinite(max) || min > max)
-        throw new RangeError("limits must be a finite [min, max] with min <= max");
+        throw new RangeError(
+          "limits must be a finite [min, max] with min <= max",
+        );
       data.limitsEnabled = true;
       data.limits = [min, max];
     }
     const joint =
       kind === "impulse"
-        ? this.world.createImpulseJoint(data, recordA.rapier, recordB.rapier, true)
-        : this.world.createMultibodyJoint(data, recordA.rapier, recordB.rapier, true);
+        ? this.world.createImpulseJoint(
+            data,
+            recordA.rapier,
+            recordB.rapier,
+            true,
+          )
+        : this.world.createMultibodyJoint(
+            data,
+            recordA.rapier,
+            recordB.rapier,
+            true,
+          );
     joint.setContactsEnabled(options.contactsEnabled ?? true);
     const id = `joint-${this.nextJointId++}`;
     this.joints.set(id, {
@@ -317,10 +329,7 @@ export class PhysicsWorld {
 
   private removeJointRecord(id: string, record: JointRecord): void {
     if (record.kind === "impulse") {
-      this.world.removeImpulseJoint(
-        record.joint as RAPIER.ImpulseJoint,
-        true,
-      );
+      this.world.removeImpulseJoint(record.joint as RAPIER.ImpulseJoint, true);
     } else {
       this.world.removeMultibodyJoint(
         record.joint as RAPIER.MultibodyJoint,
