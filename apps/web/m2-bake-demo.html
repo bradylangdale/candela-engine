@@ -1,0 +1,373 @@
+<!doctype html>
+<!-- M2-2 (#143) headless proof: ONE baked SH2 light probe (manual
+     placement at the origin, baked offline in-page from the same
+     gradient equirect source as the #149 IBL demo) lights the unit
+     cube on both lanes — WebGL2 (uProbeSH[9], GLSL twin of
+     probes.ts/shaders.ts) and WebGPU (array<vec3f,9> uniform, WGSL
+     twin). No per-frame solve: the fragment shader only evaluates
+     the SH2 basis. ?face=+Y/-Y views a single face straight-on for
+     the up-vs-down contrast check.
+     Debug contract: window.__lumen = { frame, drawCalls: 1,
+     triangles: 12, ok, glError, bake: true, api } after each frame;
+     window.__lumenBake = { coefficients[27], upIrradiance,
+     downIrradiance }; window.__lumenSample() pixel readback. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen M2 — light probe SH2 demo (#143)</title></head>
+<body>
+<h1>Lumen M2 — light probes (SH2, baked)</h1>
+<p>One cube lit only by a baked SH2 probe at the origin. <code>?api=webgpu</code> runs the WebGPU lane; <code>?face=+Y</code> views a single face straight-on.</p>
+<canvas id="gl" width="480" height="480"></canvas>
+<pre id="out">running…</pre>
+<script type="module">
+const out = document.querySelector('#out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+const params = new URLSearchParams(location.search);
+const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
+const FACE_COLORS = {
+  '+Z': [1, 0, 0], '-Z': [0, 1, 0], '+X': [0, 0, 1],
+  '-X': [1, 1, 0], '+Y': [1, 0, 1], '-Y': [0, 1, 1],
+};
+const FACE_NORMALS = {
+  '+X': [1, 0, 0], '-X': [-1, 0, 0], '+Y': [0, 1, 0],
+  '-Y': [0, -1, 0], '+Z': [0, 0, 1], '-Z': [0, 0, -1],
+};
+const faceParam = params.get('face');
+const faceView = FACE_NORMALS[faceParam] ? faceParam : null;
+function cubeGeometry(h) {
+  const pos = [], nor = [], col = [], idx = [];
+  const faces = [
+    ['+Z', [0,0,1],  [[-h,-h,h],[h,-h,h],[h,h,h],[-h,h,h]]],
+    ['-Z', [0,0,-1], [[h,-h,-h],[-h,-h,-h],[-h,h,-h],[h,h,-h]]],
+    ['+X', [1,0,0],  [[h,-h,h],[h,-h,-h],[h,h,-h],[h,h,h]]],
+    ['-X', [-1,0,0], [[-h,-h,-h],[-h,-h,h],[-h,h,h],[-h,h,-h]]],
+    ['+Y', [0,1,0],  [[-h,h,h],[h,h,h],[h,h,-h],[-h,h,-h]]],
+    ['-Y', [0,-1,0], [[h,-h,-h],[h,-h,h],[-h,-h,-h],[-h,-h,h]]],
+  ];
+  for (const [name, n, corners] of faces) {
+    const base = pos.length / 3;
+    for (const c of corners) { pos.push(...c); nor.push(...n); col.push(...FACE_COLORS[name]); }
+    idx.push(base, base+1, base+2, base, base+2, base+3);
+  }
+  const interleaved = new Float32Array(pos.length / 3 * 9);
+  for (let v = 0; v < pos.length / 3; v++)
+    interleaved.set([...pos.slice(v*3, v*3+3), ...nor.slice(v*3, v*3+3), ...col.slice(v*3, v*3+3)], v * 9);
+  return { data: interleaved, indices: new Uint16Array(idx) };
+}
+const sub = (a,b) => a.map((v,i) => v-b[i]);
+const norm = v => { const l = Math.hypot(...v); return v.map(x => x/l); };
+function lookAt(eye, target, up) {
+  const f = norm(sub(target, eye));
+  const r = norm([f[1]*up[2]-f[2]*up[1], f[2]*up[0]-f[0]*up[2], f[0]*up[1]-f[1]*up[0]]);
+  const u = [r[1]*f[2]-r[2]*f[1], r[2]*f[0]-r[0]*f[2], r[0]*f[1]-r[1]*f[0]];
+  const m = new Float32Array(16);
+  m[0]=r[0]; m[4]=r[1]; m[8]=r[2]; m[1]=u[0]; m[5]=u[1]; m[9]=u[2];
+  m[2]=-f[0]; m[6]=-f[1]; m[10]=-f[2];
+  m[12]=-(r[0]*eye[0]+r[1]*eye[1]+r[2]*eye[2]);
+  m[13]=-(u[0]*eye[0]+u[1]*eye[1]+u[2]*eye[2]);
+  m[14]=f[0]*eye[0]+f[1]*eye[1]+f[2]*eye[2]; m[15]=1;
+  return m;
+}
+function perspective(fovY, aspect, near, far) {
+  const f = 1/Math.tan(fovY/2), m = new Float32Array(16);
+  m[0]=f/aspect; m[5]=f; m[10]=(far+near)/(near-far); m[11]=-1;
+  m[14]=2*far*near/(near-far); return m;
+}
+function multiply(a, b) {
+  const o = new Float32Array(16);
+  for (let c=0;c<4;c++) for (let r=0;r<4;r++) { let s=0; for (let k=0;k<4;k++) s += a[k*4+r]*b[c*4+k]; o[c*4+r]=s; }
+  return o;
+}
+// Same gradient env as the IBL demo's equirectSample: warm top,
+// cool horizon, dark floor, sun spot toward -X/+Z-ish.
+function envRadiance(dir) {
+  const t = Math.min(1, Math.max(-1, dir[1]));
+  const top = [1.0, 0.85, 0.55], horizon = [0.30, 0.45, 0.70], floor = [0.08, 0.08, 0.12];
+  const c = t > 0 ? top.map((v,i) => v*t + horizon[i]*(1-t))
+                  : horizon.map((v,i) => v*(1+t) + floor[i]*(-t));
+  const sun = [-0.6, 0.35, -0.7], sl = Math.hypot(...sun);
+  const spot = Math.max(0, (dir[0]*sun[0] + dir[1]*sun[1] + dir[2]*sun[2]) / sl);
+  return c.map((v, i) => Math.min(2.2, v + spot * spot * [1.8, 1.4, 0.8][i]));
+}
+// JS twin of sh2Basis in packages/engine/src/probes.ts.
+function sh2Basis(n) {
+  const [x, y, z] = n;
+  return [0.28209479, 0.48860252*y, 0.48860252*z, 0.48860252*x,
+    1.158825*(x*x - y*y), 2.31765*x*y, 2.31765*z*x, 2.31765*y*z,
+    0.15769568*(3*z*z - 1)];
+}
+function fibonacci(count) {
+  const out = [], golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < count; i++) {
+    const y = 1 - (i / (count - 1)) * 2, r = Math.sqrt(Math.max(0, 1 - y*y));
+    out.push([r * Math.cos(golden * i), y, r * Math.sin(golden * i)]);
+  }
+  return out;
+}
+// M2-5 (#146): consume the offline bake (apps/web/data/m2-bake.json,
+// generated by scripts/gen-m2-bake.mjs) — no runtime solve. Validate
+// version/length/checksum/splits loudly, then decode probe 0 (nearest
+// to the origin cube) from the binary payload.
+function fromHalfFloat(half) {
+  const sign = half & 0x8000 ? -1 : 1, exp = (half >> 10) & 0x1f, frac = half & 0x3ff;
+  if (exp === 0) return sign * 2 ** -14 * (frac / 1024);
+  if (exp === 31) return sign * (frac ? NaN : Infinity);
+  return sign * 2 ** (exp - 15) * (1 + frac / 1024);
+}
+function fnv1a(bytes) {
+  let hash = 0x811c9dc5;
+  for (const b of bytes) { hash ^= b; hash = Math.imul(hash, 0x01000193) >>> 0; }
+  return hash >>> 0;
+}
+// JS twin of sampleSH2 (probes.ts): evaluate SH2 irradiance for normal n.
+function sampleSH2(coeffs, n) {
+  const basis = sh2Basis(n), out = [0, 0, 0];
+  for (let i = 0; i < 9; i++) for (let c = 0; c < 3; c++) out[c] += coeffs[i * 3 + c] * basis[i];
+  return out;
+}
+async function loadBake() {
+  const data = await (await fetch('data/m2-bake.json')).json();
+  const m = data.manifest;
+  if (!m) throw new Error('bake: missing bake manifest');
+  if (m.version !== 1) throw new Error(`bake: unsupported version ${m.version}`);
+  const binary = atob(data.payloadBase64);
+  const payload = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) payload[i] = binary.charCodeAt(i);
+  if (payload.length !== m.payloadBytes)
+    throw new Error(`bake: payload length ${payload.length} != manifest ${m.payloadBytes}`);
+  if (fnv1a(payload) !== m.checksum) throw new Error('bake: checksum mismatch (corrupt payload)');
+  if (m.probeCount > m.probeCap) throw new Error(`bake: probe count ${m.probeCount} exceeds cap ${m.probeCap}`);
+  if (m.cascadeCount !== m.splits.length - 1)
+    throw new Error(`bake: cascade count ${m.cascadeCount} != splits-1 (${m.splits.length - 1})`);
+  for (let i = 1; i < m.splits.length; i++)
+    if (!(m.splits[i] > m.splits[i - 1])) throw new Error('bake: splits not strictly increasing');
+  const view = new DataView(payload.buffer);
+  const coeffs = new Float32Array(27);
+  for (let i = 0; i < 27; i++) coeffs[i] = fromHalfFloat(view.getUint16(12 + i * 2, true));
+  for (let i = 0; i < 27; i++) if (!Number.isFinite(coeffs[i])) throw new Error(`bake: non-finite coefficient ${i} in probe 0`);
+  return { manifest: m, coefficients: coeffs };
+}
+let probeCoeffs = null;
+const bakePromise = loadBake().then(b => {
+  probeCoeffs = b.coefficients;
+  const upIrr = sampleSH2(probeCoeffs, [0, 1, 0]), downIrr = sampleSH2(probeCoeffs, [0, -1, 0]);
+  window.__lumenBake = { version: b.manifest.version, probeCount: b.manifest.probeCount,
+    cascadeCount: b.manifest.cascadeCount, checksumOk: true,
+    upIrradiance: upIrr.map(v => +v.toFixed(4)), downIrradiance: downIrr.map(v => +v.toFixed(4)) };
+  log('READY bake up=' + JSON.stringify(upIrr.map(v => +v.toFixed(3))) + ' down=' + JSON.stringify(downIrr.map(v => +v.toFixed(3))));
+  return b;
+}).catch(e => { window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: String(e?.message ?? e), bake: true, api, initError: true, init: 'bake' }; log('BAKE FAIL', e.message); throw e; });
+// Render starts only once the bake is validated (await bakePromise below).
+function cameraMatrices() {
+  let eye, up;
+  if (faceView) {
+    const n = FACE_NORMALS[faceView];
+    eye = n.map(v => v * 5);
+    up = (faceView === '+Y' || faceView === '-Y') ? [0, 0, -1] : [0, 1, 0];
+  } else {
+    const az = Math.PI / 4, polar = 1.2, dist = 5;
+    eye = [dist * Math.sin(polar) * Math.cos(az), dist * Math.cos(polar), dist * Math.sin(polar) * Math.sin(az)];
+    up = [0, 1, 0];
+  }
+  return { eye, vp: multiply(perspective(Math.PI/3, 1, 0.1, 100), lookAt(eye, [0,0,0], up)) };
+}
+if (api === 'webgpu') {
+  await bakePromise;
+  const canvas = document.querySelector('#gl');
+  if (!navigator.gpu) {
+    window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no navigator.gpu', bake: true, api, initError: true, init: 'adapter' };
+  } else {
+    (async () => {
+      try {
+      window.__lumenInit = 'adapter';
+      let adapter = null;
+      for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
+        adapter = await navigator.gpu.requestAdapter();
+        if (!adapter && attempt < 3) await new Promise((r) => setTimeout(r, 500));
+      }
+      if (!adapter) { window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no adapter', bake: true, api, initError: true, init: 'adapter' }; return; }
+      window.__lumenInit = 'device';
+      const device = await adapter.requestDevice();
+      let uncaptured = null;
+      device.addEventListener('uncapturederror', e => { uncaptured = e.error?.message ?? 'uncapturederror'; });
+      const context = canvas.getContext('webgpu');
+      context.configure({ device, format: 'bgra8unorm', size: [canvas.width, canvas.height], colorSpace: 'srgb', alphaMode: 'opaque' });
+      const geo = cubeGeometry(0.5);
+      const vbo = device.createBuffer({ size: geo.data.byteLength, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true });
+      new Float32Array(vbo.getMappedRange()).set(geo.data); vbo.unmap();
+      const ibo = device.createBuffer({ size: geo.indices.byteLength, usage: GPUBufferUsage.INDEX, mappedAtCreation: true });
+      new Uint16Array(ibo.getMappedRange()).set(geo.indices); ibo.unmap();
+      const probeBuf = device.createBuffer({ size: 9 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      // Uniform vec3 arrays stride at 16 bytes on the GPU; pad each
+      // coefficient triple with one float (tight packing errors the
+      // first submit, invalidating every later command buffer).
+      const probePadded = new Float32Array(9 * 4);
+      for (let i = 0; i < 9; i++) probePadded.set(probeCoeffs.subarray(i * 3, i * 3 + 3), i * 4);
+      device.queue.writeBuffer(probeBuf, 0, probePadded.buffer);
+      const module = device.createShaderModule({ code: `
+        struct Uniforms { viewProj: mat4x4f, cameraPos: vec3f, pad: f32 }
+        @group(0) @binding(0) var<uniform> u: Uniforms;
+        @group(0) @binding(1) var<uniform> probeSH: array<vec3f, 9>;
+        struct VertexOut { @location(0) normal: vec3f, @location(1) color: vec3f, @builtin(position) position: vec4f }
+        @vertex fn vs(@location(0) position: vec3f, @location(1) faceNormal: vec3f, @location(2) faceColor: vec3f) -> VertexOut {
+          var o: VertexOut; o.normal = faceNormal; o.color = faceColor;
+          o.position = u.viewProj * vec4f(position, 1.0); return o; }
+        fn probeIrradiance(coeffs: array<vec3f, 9>, nIn: vec3f) -> vec3f {
+          let n = normalize(nIn);
+          let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z, 0.48860252*n.x,
+            1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y, 2.31765*n.z*n.x, 2.31765*n.y*n.z,
+            0.15769568*(3.0*n.z*n.z - 1.0));
+          var irr = vec3f(0.0);
+          for (var i: i32 = 0; i < 9; i = i + 1) { irr += coeffs[i] * basis[i]; }
+          return irr; }
+        @fragment fn fs(in: VertexOut) -> @location(0) vec4f {
+          let irr = probeIrradiance(probeSH, in.normal);
+          return vec4f(in.color * (0.15 + irr / 3.14159265), 1.0); }` });
+      window.__lumenInit = 'pipeline';
+      const layout = device.createBindGroupLayout({ entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: false } },
+      ]});
+      const pLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const pipeline = device.createRenderPipeline({ layout: pLayout, vertex: { module, entryPoint: 'vs',
+        buffers: [{ arrayStride: 36, attributes: [
+          { format: 'float32x3', offset: 0, shaderLocation: 0 },
+          { format: 'float32x3', offset: 12, shaderLocation: 1 },
+          { format: 'float32x3', offset: 24, shaderLocation: 2 } ]}]},
+        fragment: { module, entryPoint: 'fs', targets: [{ format: context.getConfiguration().format }] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } });
+      const uniformData = new Float32Array(80);
+      const uniformBuffer = device.createBuffer({ size: uniformData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const bindGroup = device.createBindGroup({ layout, entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: { buffer: probeBuf } },
+      ]});
+      const depthTex = device.createTexture({ size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+      const frameTex = device.createTexture({ size: [canvas.width, canvas.height], format: context.getConfiguration().format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+      const { eye, vp } = cameraMatrices();
+      uniformData.set(vp, 0);
+      uniformData[16] = eye[0]; uniformData[17] = eye[1]; uniformData[18] = eye[2];
+      let frame = 0; let sampling = false;
+      function drawPass(tex) {
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }], depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
+        device.queue.writeBuffer(uniformBuffer, 0, uniformData.buffer);
+        pass.setPipeline(pipeline); pass.setBindGroup(0, bindGroup);
+        pass.setVertexBuffer(0, vbo); pass.setIndexBuffer(ibo, 'uint16');
+        pass.drawIndexed(36, 1, 0); pass.end();
+        return encoder;
+      }
+      function renderFrame() {
+        if (sampling) return;
+        try {
+          device.queue.submit([drawPass(frameTex).finish()]);
+          frame++;
+          window.__lumenFrame = frame;
+          window.__lumen = { frame, drawCalls: 1, triangles: 12, ok: !uncaptured, glError: uncaptured ?? null, bake: true, api };
+          requestAnimationFrame(renderFrame);
+        } catch (e) { window.__renderErr = String(e?.message ?? e); }
+      }
+      window.__lumenSample = async () => {
+        sampling = true;
+        try {
+          const encoder = drawPass(frameTex);
+          const bytesPerRow = 2048;
+          const buffer = device.createBuffer({ size: bytesPerRow * canvas.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+          encoder.copyTextureToBuffer({ texture: frameTex, mipLevel: 0 }, { buffer, bytesPerRow, rowsPerImage: canvas.height }, [canvas.width, canvas.height, 1]);
+          device.queue.submit([encoder.finish()]);
+          await buffer.mapAsync(GPUMapMode.READ, 0, buffer.size);
+          const src = new Uint8Array(buffer.getMappedRange());
+          const px = new Array(canvas.width * canvas.height * 4);
+          for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+            const si = y * bytesPerRow + x * 4, di = (y * canvas.width + x) * 4;
+            px[di] = src[si + 2]; px[di + 1] = src[si + 1]; px[di + 2] = src[si]; px[di + 3] = src[si + 3];
+          }
+          buffer.unmap();
+          return { w: canvas.width, h: canvas.height, px };
+        } finally { sampling = false; renderFrame(); }
+      };
+      renderFrame();
+      window.__lumenInit = 'ready';
+      log('READY bake up=' + JSON.stringify(window.__lumenBake?.upIrradiance) + ' down=' + JSON.stringify(window.__lumenBake?.downIrradiance));
+      } catch (e) {
+        window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: String(e?.message ?? e), bake: true, api, initError: true, init: window.__lumenInit ?? 'adapter' };
+      }
+    })();
+  }
+} else {
+  await bakePromise;
+  const gl = document.querySelector('#gl').getContext('webgl2', { preserveDrawingBuffer: true });
+  if (!gl) { log('NO_WEBGL2'); window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no webgl2', bake: true, api }; }
+  else {
+    const vs = `#version 300 es
+      layout(location=0) in vec3 position; layout(location=1) in vec3 faceNormal; layout(location=2) in vec3 faceColor;
+      uniform mat4 viewProj; out vec3 vNormal; out vec3 vColor;
+      void main(){ vNormal = faceNormal; vColor = faceColor; gl_Position = viewProj * vec4(position, 1.0); }`;
+    const fs = `#version 300 es
+      precision highp float;
+      uniform vec3 uProbeSH[9];
+      in vec3 vNormal; in vec3 vColor; out vec4 fragColor;
+      vec3 probeIrradiance(vec3 nIn) {
+        vec3 n = normalize(nIn); vec3 irr = vec3(0.0);
+        irr += uProbeSH[0] * 0.28209479;
+        irr += uProbeSH[1] * (0.48860252 * n.y);
+        irr += uProbeSH[2] * (0.48860252 * n.z);
+        irr += uProbeSH[3] * (0.48860252 * n.x);
+        irr += uProbeSH[4] * (1.158825 * (n.x * n.x - n.y * n.y));
+        irr += uProbeSH[5] * (2.31765 * n.x * n.y);
+        irr += uProbeSH[6] * (2.31765 * n.z * n.x);
+        irr += uProbeSH[7] * (2.31765 * n.y * n.z);
+        irr += uProbeSH[8] * (0.15769568 * (3.0 * n.z * n.z - 1.0));
+        return irr; }
+      void main(){
+        vec3 irr = probeIrradiance(vNormal);
+        fragColor = vec4(vColor * (0.15 + irr / 3.14159265), 1.0); }`;
+    const prog = gl.createProgram();
+    for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { log('SHADER', gl.getShaderInfoLog(s)); console.log('SHADERLOG', gl.getShaderInfoLog(s)); }
+    }
+    gl.linkProgram(prog); gl.useProgram(prog);
+    const geo = cubeGeometry(0.5);
+    const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, geo.data, gl.STATIC_DRAW);
+    const ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.STATIC_DRAW);
+    const aPos = gl.getAttribLocation(prog, 'position');
+    const aNor = gl.getAttribLocation(prog, 'faceNormal');
+    const aCol = gl.getAttribLocation(prog, 'faceColor');
+    const uVP = gl.getUniformLocation(prog, 'viewProj');
+    for (let i = 0; i < 9; i++) {
+      const loc = gl.getUniformLocation(prog, `uProbeSH[${i}]`);
+      gl.uniform3f(loc, probeCoeffs[i*3], probeCoeffs[i*3+1], probeCoeffs[i*3+2]);
+    }
+    gl.enable(gl.DEPTH_TEST);
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    const { eye, vp } = cameraMatrices();
+    let frame = 0;
+    function render() {
+      gl.clearColor(0.02, 0.04, 0.12, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.uniformMatrix4fv(uVP, false, vp);
+      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 36, 0);
+      gl.vertexAttribPointer(aNor, 3, gl.FLOAT, false, 36, 12);
+      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 36, 24);
+      gl.enableVertexAttribArray(aPos); gl.enableVertexAttribArray(aNor); gl.enableVertexAttribArray(aCol);
+      gl.drawElements(gl.TRIANGLES, geo.indices.length, gl.UNSIGNED_SHORT, 0);
+      let err = null; while ((err = gl.getError()) !== gl.NO_ERROR) {}
+      frame++;
+      window.__lumenFrame = frame;
+      window.__lumen = { frame, drawCalls: 1, triangles: 12, ok: err === gl.NO_ERROR,
+        glError: err === gl.NO_ERROR ? null : '0x' + err.toString(16), bake: true, api };
+      requestAnimationFrame(render);
+    }
+    window.__lumenSample = () => {
+      const px = new Uint8Array(gl.canvas.width * gl.canvas.height * 4);
+      gl.readPixels(0, 0, gl.canvas.width, gl.canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return { w: gl.canvas.width, h: gl.canvas.height, px: Array.from(px) };
+    };
+    render();
+    log('READY bake up=' + JSON.stringify(window.__lumenBake?.upIrradiance) + ' down=' + JSON.stringify(window.__lumenBake?.downIrradiance));
+  }
+}
+</script>
+</body></html>

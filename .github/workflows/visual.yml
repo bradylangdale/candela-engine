@@ -18,6 +18,10 @@ on:
       - 'scripts/m2-ibl-check.mjs'
       - 'apps/web/m2-probes-demo.html'
       - 'scripts/m2-probes-check.mjs'
+      - 'apps/web/m2-bake-demo.html'
+      - 'scripts/m2-bake-check.mjs'
+      - 'scripts/gen-m2-bake.mjs'
+      - 'apps/web/data/m2-bake.json'
       - 'scripts/post-visual-report.py'
       - '.github/workflows/visual.yml'
   workflow_dispatch:
@@ -45,6 +49,8 @@ jobs:
         run: node scripts/m2-ibl-check.mjs --out m2-ibl-check.json
       - name: M2 probes gate (baked SH2, WebGL2 + WebGPU/SwiftShader, +Y/-Y contrast)
         run: node scripts/m2-probes-check.mjs --out m2-probes-check.json
+      - name: M2 bake gate (offline bake, WebGL2 + WebGPU/SwiftShader, checksum + up>down)
+        run: node scripts/m2-bake-check.mjs --out m2-bake-check.json
       - name: Upload visual artifacts
         if: always()
         uses: actions/upload-artifact@v4
