@@ -23,6 +23,16 @@
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
+// ?canvas=WxH resizes the backing store before any context is created
+// (the golden gate's phone leg renders at 390x844, not a 480x480
+// duplicate). Default stays 480x480.
+const glCanvas = document.querySelector('#gl');
+const canvasSize = /^(\d+)x(\d+)$/.exec(params.get('canvas') ?? '');
+if (canvasSize) {
+  glCanvas.width = Number(canvasSize[1]);
+  glCanvas.height = Number(canvasSize[2]);
+}
+const CANVAS_ASPECT = glCanvas.width / glCanvas.height;
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 const roughness = Math.min(1, Math.max(0, Number(params.get('rough') ?? '0.9') || 0.9));
 const FACE_COLORS = { '+Z': [1, 0, 0], '-Z': [0, 1, 0], '+X': [0, 0, 1], '-X': [1, 1, 0], '+Y': [1, 0, 1], '-Y': [0, 1, 1] };
@@ -249,7 +259,12 @@ async function loadBake() {
 }
 
 // ---- shared: camera, CSM splits, shadow VPs, bake decode ----
-const KEY_LIGHT_POS = [4, 6, 4];
+// Key light on the far side of the default orbit view (camera at
+// azimuth PI/4, +X/+Z): the cube's shadow falls toward the camera
+// on the ground in front of the cube, not behind it where the cube
+// occludes the footprint (#156 reviewer: no visible patch at the
+// default orbit with the light at [4,6,4]).
+const KEY_LIGHT_POS = [-4, 6, -4];
 function ortho(left, right, bottom, top, near, far) {
   const m = new Float32Array(16);
   m[0] = 2/(right-left); m[5] = 2/(top-bottom); m[10] = -2/(far-near);
@@ -279,7 +294,7 @@ const cam = { azimuth: Math.PI / 4, polar: 1.2, distance: 5 };
 function cameraMatrices() {
   const { azimuth, polar, distance } = cam;
   const eye = [distance * Math.sin(polar) * Math.cos(azimuth), distance * Math.cos(polar), distance * Math.sin(polar) * Math.sin(azimuth)];
-  return { eye, vp: multiply(perspective(Math.PI/3, 1, 0.1, 100), lookAt(eye, [0,0,0], [0,1,0])) };
+  return { eye, vp: multiply(perspective(Math.PI/3, CANVAS_ASPECT, 0.1, 100), lookAt(eye, [0,0,0], [0,1,0])) };
 }
 window.__lumenSetCamera = (azimuth, polar, distance = 5) => {
   cam.azimuth = azimuth;
@@ -450,7 +465,7 @@ if (api === 'webgpu') {
             lit += step(d - bias, textureSampleLevel(shadowTex, shadowSampler, suv + vec2(-texel, texel), ci, 0));
             lit += step(d - bias, textureSampleLevel(shadowTex, shadowSampler, suv + vec2(texel, texel), ci, 0));
             shadow = lit * 0.25; }
-          let keyDir = normalize(vec3f(4.0, 6.0, 4.0) - in.world);
+          let keyDir = normalize(vec3f(-4.0, 6.0, -4.0) - in.world);
           let key = max(dot(n, keyDir), 0.0) * shadow;
           let lit = diff * 0.4 + spec * 1.2 + probe / 3.14159265 + vec3f(0.9, 0.8, 0.7) * key;
           return vec4f(in.color * (0.15 + lit), 1.0); }` });
@@ -479,7 +494,7 @@ if (api === 'webgpu') {
         { binding: 5, resource: depthSampler },
       ]});
       // SSAO pass (same kernel/upView reconstruction as m2-ssao-demo.html).
-      const proj = perspective(Math.PI/3, 1, 0.1, 100);
+      const proj = perspective(Math.PI/3, CANVAS_ASPECT, 0.1, 100);
       const view = lookAt(eye, [0, 0, 0], [0, 1, 0]);
       const invVP = invert(proj);
       const upView = [view[4], view[5], view[6]];
@@ -757,7 +772,7 @@ if (api === 'webgpu') {
           if (ci == 4) shadow = pcf4(uShadowMaps[4], suv, d, 1.0 / 1024.0, uCascadeBias[4]);
           if (ci == 5) shadow = pcf4(uShadowMaps[5], suv, d, 1.0 / 1024.0, uCascadeBias[5]);
         }
-        vec3 keyDir = normalize(vec3(4.0, 6.0, 4.0) - vWorld);
+        vec3 keyDir = normalize(vec3(-4.0, 6.0, -4.0) - vWorld);
         float key = max(dot(n, keyDir), 0.0) * shadow;
         vec3 lit = diff * 0.4 + spec * 1.2 + probe / 3.14159265 + vec3(0.9, 0.8, 0.7) * key;
         fragColor = vec4(vColor * (0.15 + lit), 1.0); }`;

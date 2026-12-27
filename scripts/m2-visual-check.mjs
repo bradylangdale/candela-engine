@@ -12,10 +12,9 @@
 // 4 probes, 6 cascades, checksum ok, up > down), then diffs each
 // capture against a committed golden in tests/visual/golden/ with
 // pixelmatch (threshold 0.1, includeAA: false, pass if diff ratio
-// < 0.1% of pixels). m2-demo.html's canvas is a fixed 480x480
-// surface, so both lanes capture the same GL pixels — the phone
-// leg proves the page renders at phone viewport without hiding
-// the canvas, the desktop leg is the visual baseline.
+// < 0.1% of pixels). m2-demo.html's canvas is a fixed 480x480 surface by default; the
+// phone leg loads ?canvas=390x844, so the phone capture is a real
+// phone-shaped render on both APIs, not a viewport-only duplicate.
 //   node scripts/m2-visual-check.mjs [--lane desktop|phone|all]
 //                                    [--api webgl2|webgpu|all]
 //                                    [--golden-dir DIR] [--out-dir DIR]
@@ -121,7 +120,7 @@ async function capture(browser, api, lane) {
   const entry = { name: `m2-${api}-${lane}`, api, lane, viewport: LANES[lane].viewport,
                   ok: false, failures: [], lumen: null, bake: null, sample: null };
   try {
-    await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu' : ''}`,
+    await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu' : ''}${lane === 'phone' ? `${api === 'webgpu' ? '&' : '?'}canvas=390x844` : ''}`,
                     { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError),
                                { timeout }, minFrames);
@@ -156,20 +155,18 @@ async function capture(browser, api, lane) {
       if (sample.px[i] > 40 || sample.px[i + 1] > 40 || sample.px[i + 2] > 40) bright++;
     entry.sample.brightPixels = bright;
     if (bright < 100) entry.failures.push(`bright pixels=${bright} < 100 (scene not rendering?)`);
-    // Capture: WebGL2 screenshots the #gl element. WebGPU's headless
-    // SwiftShader-Vulkan surface does not flip after getCurrentTexture
-    // in this Chrome build (verified: solid-red blit + presentTexture
-    // still capture white), so the WebGPU lane captures the same
-    // frameTex the counters prove, via __lumenSample readback ->
-    // PNG. The canvas is a fixed 480x480 surface, so phone and
-    // desktop readbacks are the same GL pixels; the phone leg proves
-    // the page renders at phone viewport with counters intact.
+    // Capture: WebGL2 screenshots the #gl element. WebGPU renders
+    // offscreen (frameTex) in the rAF loop and the headless surface
+    // does not reliably flip after presentTexture (element screenshots
+    // come back white/black), so WebGPU captures frameTex via the
+    // __lumenSample readback. The phone leg loads ?canvas=390x844,
+    // so both APIs render a real phone-shaped backing store there —
+    // the WebGPU phone readback is 390x844, distinct from desktop.
     if (api === 'webgpu') {
       const rb = await page.evaluate(() => window.__lumenSample());
       const rbPng = new PNG({ width: rb.w, height: rb.h });
       rbPng.data = Buffer.from(rb.px);
       entry.png = PNG.sync.write(rbPng);
-      entry.sample = { w: rb.w, h: rb.h, pixels: Math.floor(rb.px.length / 4) };
     } else {
       const el = await page.$('#gl');
       entry.png = await el.screenshot();
