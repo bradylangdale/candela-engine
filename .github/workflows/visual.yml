@@ -26,6 +26,11 @@ on:
       - 'scripts/m2-demo-check.mjs'
       - 'scripts/m2-visual-check.mjs'
       - 'tests/visual/golden/m2-*.png'
+      - 'apps/web/physics-demo.html'
+      - 'scripts/m3-demo-check.mjs'
+      - 'scripts/m3-visual-check.mjs'
+      - 'scripts/build-vendor.mjs'
+      - 'tests/visual/golden/physics-*.png'
       - 'scripts/post-visual-report.py'
       - '.github/workflows/visual.yml'
   workflow_dispatch:
@@ -59,6 +64,10 @@ jobs:
         run: node scripts/m2-demo-check.mjs --out m2-demo-check.json
       - name: "M2 golden visual gate (#157: m2-demo.html desktop+phone golden diff, WebGL2 + WebGPU)"
         run: node scripts/m2-visual-check.mjs --out m2-visual-check.json --out-dir m2-visual-check
+      - name: "M3 golden visual gate (#169: physics-demo.html desktop+phone golden diff, WebGL2 + WebGPU)"
+        run: node scripts/m3-visual-check.mjs --out m3-visual-check.json --out-dir m3-visual-check
+      - name: "M3 demo gate (#169: physics-demo.html headless, WebGL2 + WebGPU)"
+        run: node scripts/m3-demo-check.mjs --out m3-demo-check.json
       - name: Upload visual artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -69,6 +78,9 @@ jobs:
             visual-check/*.png
             m2-visual-check.json
             m2-visual-check/*.png
+            m3-visual-check.json
+            m3-visual-check/*.png
+            m3-demo-check.json
           if-no-files-found: warn
           retention-days: 14
       - name: Post visual report to PR

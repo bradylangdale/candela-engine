@@ -28,10 +28,10 @@
 - M2 sign-off page: `apps/web/m2-demo.html` (#154/PR #156) — combined IBL + probes + CSM 6 + SSAO (WebGPU) + bake on both lanes, WebGL2 Tier 0 / WebGPU Tier 1, orbit camera, golden visual gate (`scripts/m2-visual-check.mjs`).
 
 ## M3 — Physics — build issues #166–#169 (filed 2026-12-27; #166 Ready head, rest Backlog; ADR-005 Rapier, fixed step 1/60 + interpolation default)
-- [ ] Rapier world, fixed-step accumulator, interpolation — #166
-- [ ] Bodies/colliders/joints — #167
-- [ ] Collision events — #168
-- [ ] Debug draw + physics-driven camera demo (M3 gate) — #169
+- [x] Rapier world, fixed-step accumulator, interpolation — #166 (PR #171)
+- [x] Bodies/colliders/joints — #167 (PR #172)
+- [x] Collision events — #168 (PR #173)
+- [x] Debug draw + physics-driven camera demo (M3 gate) — #169 (PR pending)
 
 ## M4 — Python scripting
 - [ ] `lumen` Python API (spawn, transform, physics, input, animate)
