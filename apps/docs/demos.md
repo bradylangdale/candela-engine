@@ -9,6 +9,11 @@ contract the same way.
 
 | Demo | What it proves | Issue |
 |---|---|---|
+| [M2 combined demo](../demos/m2/index.html) | IBL + probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page | #154 |
+| [M2 IBL](../demos/m2/ibl.html) | Image-based lighting, prefiltered mip chain | #142 |
+| [M2 light probes](../demos/m2/probes.html) | SH2 light probes (manual + baked) | #143 |
+| [M2 SSAO](../demos/m2/ssao.html) | Tier 1 screen-space ambient occlusion (WebGPU) | #145 |
+| [M2 light bake](../demos/m2/bake.html) | Offline bake consumed at runtime | #146 |
 | [M1 smoke demo](../demos/smoke/index.html) | PBR box + glTF quad, orbit camera, forward+, HDR env — the product-verification page. | #46 |
 | [M0 capabilities](../demos/m0/capabilities.html) | WebGPU/WebGL2, compute, HDR and MSAA detection. | #2 |
 | [M0 triangle](../demos/m0/triangle.html) | Same triangle via raw WebGPU and raw WebGL2. | #3 |

@@ -4,7 +4,7 @@
 The site itself is built by `pnpm --filter @lumen/docs build` (Astro
 Starlight, docs/*.md synced by apps/docs/sync-content.mjs, API reference
 generated from packages/*/src/*.ts by starlight-typedoc). This script
-orchestrates that build, themes the 5 demo/spike pages, and validates:
+orchestrates that build, themes the 10 demo/spike pages, and validates:
 
 1. Every internal href in every built HTML file resolves to a file in the
    output tree (with the /lumen-engine base applied).
@@ -54,6 +54,26 @@ DEMOS = [
      "M0 frame-time harness",
      "fps, p50/p95/max frame time and JS heap.",
      "#5"),
+    ("apps/web/m2-demo.html", "demos/m2/index.html",
+     "M2 combined demo",
+     "IBL + probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page (#154).",
+     "#154"),
+    ("apps/web/m2-ibl-demo.html", "demos/m2/ibl.html",
+     "M2 IBL demo",
+     "Image-based lighting with the prefiltered mip chain.",
+     "#142"),
+    ("apps/web/m2-probes-demo.html", "demos/m2/probes.html",
+     "M2 light probes demo",
+     "SH2 light probes (manual + baked).",
+     "#143"),
+    ("apps/web/m2-ssao-demo.html", "demos/m2/ssao.html",
+     "M2 SSAO demo",
+     "Tier 1 screen-space ambient occlusion (WebGPU).",
+     "#145"),
+    ("apps/web/m2-bake-demo.html", "demos/m2/bake.html",
+     "M2 light-bake demo",
+     "Offline light bake consumed at runtime.",
+     "#146"),
 ]
 
 EXPORT_RE = re.compile(
@@ -149,6 +169,16 @@ def theme_demos(out):
                 src_fixture = ROOT / "packages/engine/fixtures" / fixture_name
                 if src_fixture.exists():
                     shutil.copyfile(src_fixture, dpath.parent / fixture_name)
+        if src.startswith("apps/web/m2-"):
+            # M2 demos import './shared.js' and fetch 'data/m2-bake.json'
+            # relative to their own dir — copy both alongside the themed copy.
+            shared = ROOT / "apps/web/shared.js"
+            if shared.exists():
+                shutil.copyfile(shared, dpath.parent / "shared.js")
+            bake = ROOT / "apps/web/data/m2-bake.json"
+            if bake.exists():
+                (dpath.parent / "data").mkdir(exist_ok=True)
+                shutil.copyfile(bake, dpath.parent / "data" / "m2-bake.json")
     return problems
 
 
