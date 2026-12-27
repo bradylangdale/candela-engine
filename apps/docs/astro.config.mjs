@@ -11,6 +11,7 @@ export default defineConfig({
       title: 'Lumen Engine',
       description:
         'Cross-platform 3D engine: WebGPU primary / WebGL2 fallback, PBR with tiered global illumination, rigid-body physics, and a real Python interpreter for runtime scripting.',
+      customCss: ['./src/styles/starlight.css'],
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/bradylangdale/lumen-engine' },
       ],

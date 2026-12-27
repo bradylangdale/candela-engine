@@ -1,0 +1,15 @@
+/* Lumen Engine Starlight theme — dark is Starlight's base :root (the
+ * theme picker follows prefers-color-scheme), warm lumen accent. */
+:root {
+  --sl-color-accent-low: #4a2f0b;
+  --sl-color-accent: #f5a524;
+  --sl-color-accent-high: #ffc65c;
+  --sl-color-text-accent: #ffc65c;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #fbe9c7;
+  --sl-color-accent: #9a6203;
+  --sl-color-accent-high: #7a4d01;
+  --sl-color-text-accent: #7a4d01;
+}
