@@ -18,8 +18,9 @@ export interface SceneObjectState {
   rotation: Vec3;
 }
 
-/** Request kinds the bridge speaks: ping, load, run, tick, event. */
-export type BridgeRequestKind = "ping" | "load" | "run" | "tick" | "event";
+/** Request kinds the bridge speaks: ping, load, run, tick, event, clear-handlers. */
+export type BridgeRequestKind =
+  "ping" | "load" | "run" | "tick" | "event" | "clear-handlers";
 
 /** Id-tagged request: main thread -> worker. */
 export interface BridgeRequest {
