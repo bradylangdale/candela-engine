@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+// M4-4 (#179) demo-gate proof: drives apps/web/m4-demo.html on the
+// WebGL2/SwiftShader launch profile (scripts/harness.mjs) and asserts
+// the __lumenPython contract: Pyodide loaded, physics sandbox bodies
+// move with real collision/contact-force counts, the light ramps and
+// toggles from Python, a hot reload leaves exactly one handler set,
+// per-tick overhead < 1 ms, warm second load reported, error drain
+// clean apart from the deliberate error leg.
+//   node scripts/m4-demo-check.mjs [--out m4-demo-check.json]
+import { createServer } from 'node:http';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, normalize, resolve } from 'node:path';
+import puppeteer from 'puppeteer-core';
+import { launchOptions } from './harness.mjs';
+
+const out = process.argv.includes('--out')
+  ? process.argv[process.argv.indexOf('--out') + 1] : 'm4-demo-check.json';
+const profile = process.argv.includes('--profile')
+  ? process.argv[process.argv.indexOf('--profile') + 1] : 'webgl2';
+const timeoutMs = 120000; // Pyodide CDN load is the long pole
+const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.py': 'text/plain' };
+const server = createServer((req, res) => {
+  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
+  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
+  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
+  res.end(readFileSync(path));
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+const record = { url: `${base}/apps/web/m4-demo.html`, profile, ok: false, failures: [], report: null };
+const fail = (msg) => record.failures.push(msg);
+
+const browser = await puppeteer.launch(launchOptions(profile));
+try {
+  const page = await browser.newPage();
+  await page.goto(`${base}/apps/web/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
+  record.report = await page.evaluate(() => window.__lumenPython);
+  const r = record.report ?? {};
+  if (r.ok !== true) fail(`ok=${r.ok}`);
+  if (!(typeof r.loadMs === 'number' && r.loadMs > 0)) fail(`loadMs=${r.loadMs}`);
+  if (!(typeof r.warmLoadMs === 'number' && r.warmLoadMs > 0)) fail(`warmLoadMs=${r.warmLoadMs}`);
+  if (!(r.warmLoadMs < 2000)) fail(`warmLoadMs=${r.warmLoadMs} >= 2000ms budget`);
+  if (!r.version) fail('version missing');
+  if (!r.physics) fail('physics report missing');
+  else {
+    if (r.physics.body_count < 4) fail(`physics body_count=${r.physics.body_count} < 4`);
+    if (!(r.physics.collisions > 0)) fail(`physics collisions=${r.physics.collisions}`);
+    if (!(r.physics.forces > 0)) fail(`physics forces=${r.physics.forces}`);
+    if (!(r.physics.ticks >= 30)) fail(`physics ticks=${r.physics.ticks} < 30`);
+  }
+  if (!r.light) fail('light report missing');
+  else {
+    if (!(r.light.ticks >= 10)) fail(`light ticks=${r.light.ticks} < 10`);
+    if (r.light.toggles < 1) fail(`light toggles=${r.light.toggles}`);
+    if (Math.abs((r.light.light?.intensity ?? -1) - 3.0) > 0.001) fail(`light intensity=${r.light.light?.intensity} != 3.0 after toggle`);
+    if (JSON.stringify(r.light.light?.color) !== '[1,0.8,0.6]') fail(`light color=${JSON.stringify(r.light.light?.color)}`);
+    if ((r.light.scene ?? []).length !== 2) fail(`light scene props=${(r.light.scene ?? []).length} != 2`);
+  }
+  if (!r.reload) fail('reload report missing');
+  else if (r.reload.ticks !== 5) fail(`reload ticks=${r.reload.ticks} != 5 (v2 only)`);
+  if (r.reloadSpawnHandlerCount !== 1) fail(`reloadSpawnHandlerCount=${r.reloadSpawnHandlerCount} != 1`);
+  if (!(typeof r.tickOverheadMs === 'number' && r.tickOverheadMs >= 0)) fail(`tickOverheadMs=${r.tickOverheadMs}`);
+  if (!(r.tickOverheadMs < 1)) fail(`tickOverheadMs=${r.tickOverheadMs} >= 1ms budget`);
+  if (!r.errorCase) fail('error leg did not surface');
+  if (!Array.isArray(r.errors) || r.errors.length !== 0) fail(`error drain=${JSON.stringify(r.errors)}`);
+  const pixels = await page.evaluate(() => {
+    const c = document.querySelector('#scene');
+    const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let nonBg = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i + 1] > 20) nonBg++;
+    return nonBg;
+  });
+  record.canvasNonBgPixels = pixels;
+  if (pixels < 100) fail(`canvas non-background pixels=${pixels} < 100`);
+} finally {
+  await browser.close();
+  server.close();
+}
+record.ok = record.failures.length === 0;
+writeFileSync(out, JSON.stringify(record, null, 2));
+console.log(JSON.stringify({ ok: record.ok, failures: record.failures, canvasNonBgPixels: record.canvasNonBgPixels }));
+process.exit(record.ok ? 0 : 1);

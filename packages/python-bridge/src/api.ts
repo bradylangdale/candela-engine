@@ -34,6 +34,18 @@ export interface LumenPhysics {
   step(dt: number): number;
 }
 
+/** Python `lumen.light` handle: key-light intensity, color, position. */
+export interface LumenLight {
+  /** Set key-light intensity; must be in [0, 10]. */
+  set_intensity(value: number): void;
+  /** Set key-light color; 3 components in [0, 1]. */
+  set_color(rgb: number[]): void;
+  /** Set key-light position (3 components). */
+  set_position(position: Vec3): void;
+  /** Read back the current light state. */
+  state(): { intensity: number; color: number[]; position: Vec3 };
+}
+
 /** Python `lumen.input` handle: register handlers, fire synthetic events. */
 export interface LumenInput {
   /** Register `handler` for event `name` (e.g. "click", "key"). */
@@ -55,6 +67,8 @@ export interface LumenModule {
   physics: LumenPhysics;
   /** Input event registry (M4-2). */
   input: LumenInput;
+  /** Key-light intensity / color / position (M4-4 light playground). */
+  light: LumenLight;
   /** Register an animate tick handler; runs every frame, worker-side. */
   animate(handler: LumenAnimateHandler): void;
 }
