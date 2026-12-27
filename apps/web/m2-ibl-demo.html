@@ -176,8 +176,10 @@ if (api === 'webgpu') {
   } else {
     (async () => {
       try {
+      window.__lumenInit = 'adapter';
       const adapter = await navigator.gpu.requestAdapter();
       if (!adapter) { window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no adapter', roughness, mipLevels: 0, api }; return; }
+      window.__lumenInit = 'device';
       const device = await adapter.requestDevice();
       let uncaptured = null;
       device.addEventListener('uncapturederror', e => { uncaptured = e.error?.message ?? 'uncapturederror'; });
@@ -220,6 +222,7 @@ if (api === 'webgpu') {
           let lit = diff * 0.4 + spec * 1.2;
           return vec4f(in.color * (0.15 + lit), 1.0); }` });
       const fmt = context.getConfiguration().format;
+      window.__lumenInit = 'pipeline';
       const layout = device.createBindGroupLayout({ entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: 'cube' } },
@@ -299,11 +302,12 @@ if (api === 'webgpu') {
         } finally { sampling = false; renderFrame(); }
       };
       renderFrame();
+      window.__lumenInit = 'ready';
       log('READY roughness=' + roughness + ' mipLevels=' + LEVELS.length);
       } catch (e) {
         // Dead lane fails fast with a reason instead of leaving
         // __lumenFrame unset until the check's timeout (CI #149).
-        window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: String(e?.message ?? e), roughness, mipLevels: 0, api, initError: true };
+        window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: String(e?.message ?? e), roughness, mipLevels: 0, api, initError: true, init: window.__lumenInit ?? 'adapter' };
       }
     })();
   }

@@ -21,6 +21,11 @@ import { launchOptions } from './harness.mjs';
 const out = process.argv.includes('--out')
   ? process.argv[process.argv.indexOf('--out') + 1] : 'm2-ibl-check.json';
 const minFrames = 30, timeoutMs = 30000;
+// WebGPU (Dawn/Vulkan) first cold init in CI takes >30s (adapter +
+// device + pipeline compile); the second load in the same browser is
+// warm and passes in seconds. Give the WebGPU wait room and warm the
+// adapter before the first (glossy) leg instead of timing it out.
+const webgpuTimeoutMs = 120000;
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript' };
 const server = createServer((req, res) => {
@@ -74,8 +79,9 @@ async function runWebGPU(browser, rough) {
   try {
     await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     // Fail fast on a dead lane: demo sets __lumen.initError instead of
-    // ever incrementing __lumenFrame when async init throws.
-    await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout: timeoutMs }, minFrames);
+    // ever incrementing __lumenFrame when async init throws. Cold
+    // first-load init gets the longer WebGPU budget.
+    await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout: webgpuTimeoutMs }, minFrames);
     entry.lumen = await page.evaluate(() => window.__lumen);
     const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
@@ -94,10 +100,33 @@ async function runWebGPU(browser, rough) {
     entry.meanLum = +(n ? sum / n / 255 : 0).toFixed(4);
     if (!(entry.meanLum > 0.02)) entry.failures.push(`meanLum=${entry.meanLum} <= 0.02 (background only?)`);
     }
-  } catch (e) { entry.failures.push(`exception: ${e.message}`); }
+  } catch (e) {
+    // Surface init stage / last __lumen so a slow-but-alive init reads
+    // differently from a dead one in the JSON record.
+    try {
+      const diag = await page.evaluate(() => ({ init: window.__lumenInit ?? null, lumen: window.__lumen ?? null, renderErr: window.__renderErr ?? null }));
+      entry.failures.push(`exception: ${e.message} init=${diag.init} lumen=${JSON.stringify(diag.lumen)} renderErr=${diag.renderErr}`);
+    } catch { entry.failures.push(`exception: ${e.message}`); }
+  }
   await page.close();
   entry.ok = entry.failures.length === 0;
   return entry;
+}
+
+// Throwaway adapter/device warm-up on a blank page: first cold
+// requestAdapter/requestDevice absorbs the Dawn/Vulkan ICD cost, so
+// the glossy leg (first real load) starts warm like the rough leg did.
+async function warmWebGPU(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.evaluate(async () => {
+      if (!navigator.gpu) return;
+      const adapter = await navigator.gpu.requestAdapter();
+      const device = await adapter?.requestDevice();
+      device?.destroy();
+    });
+  } catch (e) { console.log(`webgpu warmup: ${e.message}`); }
+  await page.close();
 }
 
 // 6-face straight-on check (WebGL2): centre-region mean RGB per face.
@@ -159,6 +188,7 @@ try {
 } finally { await webgl2.close(); }
 const webgpu = await puppeteer.launch(launchOptions('webgpu-vulkan'));
 try {
+  await warmWebGPU(webgpu);
   wgGlossy = await runWebGPU(webgpu, 0.05);
   wgRough = await runWebGPU(webgpu, 0.9);
 } finally { await webgpu.close(); server.close(); }
