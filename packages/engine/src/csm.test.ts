@@ -79,10 +79,15 @@ describe("M2-3 CSM (#144) — PCF4 reference", () => {
 
   it("two of four taps lit => 0.5, sampling exactly the ±texel offsets", () => {
     const seen: [number, number][] = [];
-    const lit = pcf4((uv) => {
-      seen.push(uv);
-      return uv[0] > 0.5 ? 1.0 : 0.0;
-    }, [0.5, 0.5], 0.5, texel);
+    const lit = pcf4(
+      (uv) => {
+        seen.push(uv);
+        return uv[0] > 0.5 ? 1.0 : 0.0;
+      },
+      [0.5, 0.5],
+      0.5,
+      texel,
+    );
     expect(lit).toBe(0.5);
     expect(seen).toHaveLength(4);
     expect(seen.map((u) => u[0]).sort()).toEqual([
@@ -111,7 +116,9 @@ describe("M2-3 CSM (#144) — shader twins", () => {
     expect(glsl).toContain("uniform mat4 uShadowVPs[6]");
     expect(wgsl).toContain("const LUMEN_CSM: bool = true");
     expect(glsl).toContain("#define LUMEN_CSM");
-    expect(wgslPbrFor({ ldr: false })).toContain("const LUMEN_CSM: bool = false");
+    expect(wgslPbrFor({ ldr: false })).toContain(
+      "const LUMEN_CSM: bool = false",
+    );
     expect(glslPbrFor({ ldr: false })).not.toContain("#define LUMEN_CSM");
   });
 });
