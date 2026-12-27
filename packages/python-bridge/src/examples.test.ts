@@ -23,10 +23,7 @@ function runPython(scenario: string): Record<string, unknown> {
 
 describe("M4 demo gate examples (#179)", () => {
   it("physics sandbox: bodies move, events counted on ticks, spawn on input", () => {
-    const src = readFileSync(
-      join(examplesDir, "physics-sandbox.py"),
-      "utf8",
-    );
+    const src = readFileSync(join(examplesDir, "physics-sandbox.py"), "utf8");
     const report = runPython(
       `exec(${JSON.stringify(src)})
 for _ in range(120): lumen._tick(1/60)
@@ -53,16 +50,11 @@ print(json.dumps({"report": demo_report(), "spawn_fired": fired}))`,
     expect(fixed?.kind).toBe("box");
     // Dynamic bodies left their spawn heights (gravity integrated).
     const dropped = bodies.filter((b) => !b.fixed);
-    expect(
-      dropped.every((b) => (b.position[1] ?? 99) < 4.0),
-    ).toBe(true);
+    expect(dropped.every((b) => (b.position[1] ?? 99) < 4.0)).toBe(true);
   });
 
   it("light playground: light state set from Python, ramps on ticks, toggles on input", () => {
-    const src = readFileSync(
-      join(examplesDir, "light-playground.py"),
-      "utf8",
-    );
+    const src = readFileSync(join(examplesDir, "light-playground.py"), "utf8");
     const report = runPython(
       `exec(${JSON.stringify(src)})
 initial = demo_report()
@@ -84,10 +76,9 @@ print(json.dumps({"initial": initial, "mid": mid, "final": final}))`,
     expect(Array.isArray(initial.scene)).toBe(true);
     expect((initial.scene as unknown[]).length).toBe(2);
     expect(mid.ticks).toBe(10);
-    expect(Number((mid.light as Record<string, unknown>).intensity)).toBeCloseTo(
-      1.5,
-      10,
-    );
+    expect(
+      Number((mid.light as Record<string, unknown>).intensity),
+    ).toBeCloseTo(1.5, 10);
     expect(Number((final.light as Record<string, unknown>).intensity)).toBe(
       3.0,
     );
@@ -108,10 +99,7 @@ except ValueError:
   });
 
   it("hot reload leg: clear-handlers then v2 leaves exactly one handler each", () => {
-    const src = readFileSync(
-      join(examplesDir, "physics-sandbox.py"),
-      "utf8",
-    );
+    const src = readFileSync(join(examplesDir, "physics-sandbox.py"), "utf8");
     const report = runPython(
       `exec(${JSON.stringify(src)})
 lumen._tick(1/60)
