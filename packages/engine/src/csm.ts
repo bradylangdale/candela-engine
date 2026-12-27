@@ -9,9 +9,12 @@
  * precision up close. Each interior boundary is the mean of the log
  * and uniform positions, so near cascades stay tight and far cascades
  * still cover. Cascades are depth ranges, not frustum cross-sections:
- * every cascade renders the same ±5 ortho cross-section with its own
- * near/far, so depth precision improves per cascade instead of the
- * cross-section shrinking.
+ * every cascade renders the same ±5 ortho cross-section, so depth
+ * precision improves per cascade instead of the cross-section
+ * shrinking. The render near is the global near for every cascade
+ * (see `cascadeRenderNearFar`): occluders can sit arbitrarily closer
+ * to the light than the receiver they shadow, so a split-bounded
+ * near clips them out of the map the receiver samples.
  *
  * PCF: 4 taps at ±1 texel on both axes, lit iff the stored occluder
  * is at or behind the fragment (stored >= d - bias) — the same
@@ -68,6 +71,32 @@ export function cascadeNearFar(
   if (lo === undefined || hi === undefined)
     throw new Error(`cascadeNearFar: missing split for index ${index}`);
   return [lo, hi];
+}
+
+/**
+ * Near/far to render cascade `index` with: `[splits[0], splits[index + 1]]`.
+ * The render near is the global near, not the cascade's own split.
+ * A fragment samples the cascade owning its own light-space depth,
+ * but an occluder can sit arbitrarily closer to the light than the
+ * receiver it shadows (demo: box/quad at 6.3–9.1 light-depth shadow
+ * ground receivers at 12.3–14.9), so a split-bounded near clips the
+ * occluder out of the map the receiver samples and the shadow goes
+ * missing — pad-by-1 fixes only boundary straddles, not that gap.
+ * Every cascade therefore renders the full geometry; cascades differ
+ * only by far plane, giving near cascades the tight depth range and
+ * far cascades the full one. Render and sample share the same VP,
+ * so depth stays consistent. Sampling is unchanged: still by owning
+ * cascade.
+ */
+export function cascadeRenderNearFar(
+  index: number,
+  splits: readonly number[],
+): [number, number] {
+  const [, hi] = cascadeNearFar(index, splits);
+  const globalNear = splits[0];
+  if (globalNear === undefined)
+    throw new Error("cascadeRenderNearFar: empty splits");
+  return [globalNear, hi];
 }
 
 /**

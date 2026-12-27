@@ -450,8 +450,9 @@ else {
       // Key directional light, dimmed where the owning cascade's
       // shadow map occludes it (PCF4, depth bias). Ground is the main
       // receiver. Cascade selected by light-space depth (-z in the
-      // shadow view); each cascade renders its own near/far range
-      // through the same M1 depth program.
+      // shadow view); each cascade renders the full geometry from the
+      // global near to its own far plane through the same M1 depth
+      // program.
       vec4 lPos = shadowView * vec4(vWorld, 1.0);
       int ci = cascadeIndex(-lPos.z);
       // ES 1.00 array indexing needs a const/loop index: select the
@@ -607,7 +608,8 @@ else {
   // maps at bias 0.003. Each cascade gets its own samplable depth
   // texture (512^2 x 6) + depth/color renderbuffer FBO pair, rendered
   // through the SAME depth program / shadow VAO / drawShadowMesh as the
-  // M1 single map — cascades differ only in ortho near/far. The
+  // M1 single map — cascades differ only in far plane (global near
+  // for all, see cascadeRenderNearFar in csm.ts). The
   // renderbuffer draw + blit path (not texture-as-render-target) is
   // kept from the #112 Apple 0x502 fix: depth + color renderbuffers
   // for the draw, then blit the depth renderbuffer into the samplable
@@ -685,11 +687,18 @@ else {
     m[14] = -(far+near)/(far-near); m[15] = 1; return m;
   }
   const shadowView = lookAt(KEY_LIGHT_POS, [0, 0, 0], [0, 1, 0]);
+  // Render near is the global near for every cascade (mirror of
+  // cascadeRenderNearFar in csm.ts): occluders sit arbitrarily closer
+  // to the light than the ground receivers they shadow (box/quad
+  // 6.3–9.1 light-depth vs receivers 12.3–14.9), so a split-bounded
+  // near clips the occluder out of the map the receiver samples and
+  // the shadow goes missing. Cascades differ only by far plane.
+  // Render and sample share the same VP.
   const cascadeVP = [];
   for (let ci = 0; ci < CSM_COUNT; ci++)
-    cascadeVP.push(multiply(ortho(-5, 5, -5, 5, cascadeSplits[ci], cascadeSplits[ci + 1]), shadowView));
+    cascadeVP.push(multiply(ortho(-5, 5, -5, 5, cascadeSplits[0], cascadeSplits[ci + 1]), shadowView));
   // Publish the boundaries once: every cascade renders the same ±5
-  // cross-section, differing only in near/far (depth precision).
+  // cross-section, differing only by far plane (depth precision).
   gl.uniform1fv(uCascadeSplits, new Float32Array(cascadeSplits));
   gl.uniformMatrix4fv(uShadowView, false, shadowView);
   for (let ci = 0; ci < CSM_COUNT; ci++)

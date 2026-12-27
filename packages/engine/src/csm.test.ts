@@ -7,6 +7,7 @@ import {
   CSM_RESOLUTION,
   cascadeIndexForDepth,
   cascadeNearFar,
+  cascadeRenderNearFar,
   cascadeSplits,
   pcf4,
 } from "./csm";
@@ -50,6 +51,25 @@ describe("M2-3 CSM (#144) — split math", () => {
     ]);
     expect(() => cascadeNearFar(CASCADE_COUNT, splits)).toThrow(/index/);
     expect(() => cascadeNearFar(-1, splits)).toThrow(/index/);
+  });
+
+  it("cascadeRenderNearFar renders every cascade from the global near", () => {
+    const splits = cascadeSplits(CSM_NEAR, CSM_FAR);
+    // Every cascade: [splits[0], splits[i + 1]] — occluders sit
+    // arbitrarily closer to the light than their receivers, so a
+    // split-bounded near clips them out of the sampled map.
+    for (let i = 0; i < CASCADE_COUNT; i++) {
+      expect(cascadeRenderNearFar(i, splits)).toEqual([
+        splits[0],
+        splits[i + 1],
+      ]);
+    }
+    // Spot-check the demo geometry: cascade 4's render range must
+    // contain occluders at 6.3 (quad) through receivers at 14.9.
+    const [rNear, rFar] = cascadeRenderNearFar(4, splits);
+    expect(rNear).toBeLessThanOrEqual(6.3);
+    expect(rFar).toBeGreaterThanOrEqual(14.9);
+    expect(() => cascadeRenderNearFar(CASCADE_COUNT, splits)).toThrow(/index/);
   });
 
   it("cascadeIndexForDepth picks the owning cascade, clamping outside", () => {
