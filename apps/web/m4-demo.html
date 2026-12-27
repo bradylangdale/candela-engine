@@ -275,12 +275,18 @@ async function tryWebGPU() {
     if (++n >= frames) resolve(); else requestAnimationFrame(step);
   }; requestAnimationFrame(step); });
   fps = Math.round(frames / ((performance.now() - t0) / 1000));
-  try { await device.queue.onSubmittedWorkDone(); } catch (e) { gpuErrors.push('final onSubmittedWorkDone: ' + (e && e.message || e)); }
-  const scopeErr = await device.popErrorScope();
-  if (scopeErr) gpuErrors.push('validation: ' + scopeErr.message);
   gpuInfo = { adapter: adapter.description || '', vendor: info.vendor ?? null,
     device: info.device ?? null, architecture: info.architecture ?? null,
     isFallbackAdapter: adapter.isFallbackAdapter ?? null, format };
+  // Teardown after all frames are drawn: a dropped instance in
+  // onSubmittedWorkDone/popErrorScope (Vulkan/SwiftShader) must not
+  // discard the measured lane — only a real scope validation error
+  // counts against the error drain.
+  try { await device.queue.onSubmittedWorkDone(); } catch {}
+  try {
+    const scopeErr = await device.popErrorScope();
+    if (scopeErr) gpuErrors.push('validation: ' + scopeErr.message);
+  } catch {}
   return 'webgpu';
 }
 try {

@@ -52,7 +52,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # #179 M4 demo gate: Pyodide physics+light gate on both lanes —
-    # WebGL2 default and WebGPU (SwiftShader adapter, --profile webgpu).
+    # WebGL2 default and WebGPU (SwiftShader Vulkan adapter,
+    # --profile webgpu-vulkan; libvulkan1/mesa-vulkan-drivers provide
+    # the loader/ICD without which requestAdapter() returns null).
     # (script self-serves the repo; same puppeteer-core / Chrome driver
     # as the integration job).
     steps:
@@ -61,6 +63,7 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-save --no-package-lock puppeteer-core
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
       - run: |
           wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
           sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
@@ -68,7 +71,7 @@ jobs:
       - run: |
           node scripts/m4-demo-check.mjs --out m4-demo-check.json
           cat m4-demo-check.json
-          node scripts/m4-demo-check.mjs --profile webgpu --out m4-demo-check-webgpu.json
+          node scripts/m4-demo-check.mjs --profile webgpu-vulkan --out m4-demo-check-webgpu.json
           cat m4-demo-check-webgpu.json
       - uses: actions/upload-artifact@v4
         if: always()
