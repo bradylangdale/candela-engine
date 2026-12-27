@@ -282,3 +282,17 @@ export function fixedCameraMatrices(faceView) {
   const view = lookAt(eye, [0, 0, 0], up);
   return { eye, view, vp: multiply(perspective(Math.PI / 3, 1, 0.1, 100), view) };
 }
+
+// Single-cube WebGPU draw pass shared by the bake and probes demos
+// (byte-identical bodies before #158). ctx carries the per-demo closure
+// state: { device, depthTex, uniformBuffer, uniformData, pipeline,
+// bindGroup, vbo, ibo }.
+export function drawPass(ctx, tex) {
+  const encoder = ctx.device.createCommandEncoder();
+  const pass = encoder.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }], depthStencilAttachment: { view: ctx.depthTex.createView(), depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
+  ctx.device.queue.writeBuffer(ctx.uniformBuffer, 0, ctx.uniformData.buffer);
+  pass.setPipeline(ctx.pipeline); pass.setBindGroup(0, ctx.bindGroup);
+  pass.setVertexBuffer(0, ctx.vbo); pass.setIndexBuffer(ctx.ibo, 'uint16');
+  pass.drawIndexed(36, 1, 0); pass.end();
+  return encoder;
+}
