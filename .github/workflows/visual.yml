@@ -29,6 +29,9 @@ on:
       - 'apps/web/physics-demo.html'
       - 'scripts/m3-demo-check.mjs'
       - 'scripts/m3-visual-check.mjs'
+      - 'apps/web/m4-demo.html'
+      - 'scripts/m4-visual-check.mjs'
+      - 'tests/visual/golden/m4-*.png'
       - 'scripts/build-vendor.mjs'
       - 'tests/visual/golden/physics-*.png'
       - 'scripts/post-visual-report.py'
@@ -68,6 +71,8 @@ jobs:
         run: node scripts/m3-visual-check.mjs --out m3-visual-check.json --out-dir m3-visual-check
       - name: "M3 demo gate (#169: physics-demo.html headless, WebGL2 + WebGPU)"
         run: node scripts/m3-demo-check.mjs --out m3-demo-check.json
+      - name: "M4 golden visual gate (#179: m4-demo.html #scene canvas desktop+phone golden diff)"
+        run: node scripts/m4-visual-check.mjs --out m4-visual-check.json --out-dir m4-visual-check
       - name: Upload visual artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -81,6 +86,8 @@ jobs:
             m3-visual-check.json
             m3-visual-check/*.png
             m3-demo-check.json
+            m4-visual-check.json
+            m4-visual-check/*.png
           if-no-files-found: warn
           retention-days: 14
       - name: Post visual report to PR
