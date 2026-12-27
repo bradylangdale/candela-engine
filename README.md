@@ -11,8 +11,9 @@ rendering with tiered global illumination, rigid-body physics, and a real
 
 Status: **M2 Lighting & GI complete** — M0 spikes (#2–#5), M1 Core
 (#39–#46), and the M2 build (#142–#146, sign-off #154/PR #156) are
-closed, and the repo-wide refactor (#158, PRs #160/#161) deduped the
-M2 demos onto a shared helper module. **M3 Physics (Rapier) is next.**
+closed, and the repo-wide refactor (#158, PRs #160–#164) deduped the
+M2 demos onto a shared helper module — the last identical duplicate
+(`drawPass`, #164) landed with #158 closed. **M3 Physics (Rapier) is next.**
 Engine packages (`packages/engine`, `packages/physics`,
 `packages/python-bridge`), the M1 smoke demo (`apps/web/demo.html`),
 and the combined M2 demo (`apps/web/m2-demo.html`) all run with CI,
