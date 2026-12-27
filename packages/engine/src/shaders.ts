@@ -45,6 +45,14 @@ export interface PBRShaderOptions {
    * (`sh2Basis`); the shader only evaluates `probeIrradiance()`.
    */
   probes?: boolean;
+  /**
+   * M2-3 (#144): cascaded shadow maps — 6 depth-range cascades with
+   * PCF4 filtering. Boundaries come from `cascadeSplits()` in
+   * `csm.ts` (uniform+log blend); the shader only selects the
+   * owning cascade and filters. Uniform arrays are sized for the
+   * locked 6 cascades / 7 boundaries.
+   */
+  csm?: boolean;
 }
 
 const WGSL_COMMON = `
@@ -53,6 +61,7 @@ const LUMEN_TONEMAP_PLACEHOLDER: i32 = 0; // 0=ACES 1=Neutral 2=AgX
 const LUMEN_IBL_PLACEHOLDER: bool = false;
 const LUMEN_IBL_MAX_LEVEL_PLACEHOLDER: i32 = 0;
 const LUMEN_PROBES_PLACEHOLDER: bool = false;
+const LUMEN_CSM_PLACEHOLDER: bool = false;
 const MAX_LIGHTS: i32 = 16;
 
 struct Light {
@@ -180,6 +189,25 @@ fn probeIrradiance(coeffs: array<vec3f, 9>, nIn: vec3f) -> vec3f {
     irr += coeffs[i] * basis[i];
   }
   return irr;
+}
+// M2-3 (#144): cascaded shadow maps — cascade owning a light-space
+// depth from the uniform+log boundary array (cascadeSplits in
+// csm.ts), and PCF4 over a depth texture array. Same step(d-bias,
+// stored) lit semantics as the CPU reference and the GLSL twin.
+fn cascadeIndex(lightDepth: f32, splits: array<f32, 7>) -> i32 {
+  for (var i: i32 = 0; i < 6; i = i + 1) {
+    if (lightDepth < splits[i + 1]) { return i; }
+  }
+  return 5;
+}
+fn pcf4(depthMap: texture_2d<f32>, depthSampler: sampler, uv: vec2f,
+        d: f32, texel: f32, bias: f32) -> f32 {
+  var lit: f32 = 0.0;
+  lit += select(0.0, 1.0, textureSample(depthMap, depthSampler, uv + vec2f(-texel, -texel)).r >= d - bias);
+  lit += select(0.0, 1.0, textureSample(depthMap, depthSampler, uv + vec2f(texel, -texel)).r >= d - bias);
+  lit += select(0.0, 1.0, textureSample(depthMap, depthSampler, uv + vec2f(-texel, texel)).r >= d - bias);
+  lit += select(0.0, 1.0, textureSample(depthMap, depthSampler, uv + vec2f(texel, texel)).r >= d - bias);
+  return lit * 0.25;
 }
 fn perturbNormal(tangent: vec3f, normal: vec3f, sampled: vec3f) -> vec3f {
   let n = normalize(sampled * 2.0 - vec3f(1.0));
@@ -363,6 +391,28 @@ vec3 probeIrradiance(vec3 nIn) {
   irr += uProbeSH[8] * (0.15769568 * (3.0 * n.z * n.z - 1.0));
   return irr;
 }
+#ifdef LUMEN_CSM
+// M2-3 (#144): 6 depth-range cascades over the same ±5 ortho
+// cross-section; boundaries from cascadeSplits() (uniform+log blend).
+uniform mat4 uShadowView;
+uniform mat4 uShadowVPs[6];
+uniform sampler2D uShadowMaps[6];
+uniform float uCascadeSplits[7];
+int cascadeIndex(float lightDepth) {
+  for (int i = 0; i < 6; i++) {
+    if (lightDepth < uCascadeSplits[i + 1]) return i;
+  }
+  return 5;
+}
+float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
+  float lit = 0.0;
+  lit += step(d - bias, texture2D(depthMap, uv + vec2(-texel, -texel)).r);
+  lit += step(d - bias, texture2D(depthMap, uv + vec2(texel, -texel)).r);
+  lit += step(d - bias, texture2D(depthMap, uv + vec2(-texel, texel)).r);
+  lit += step(d - bias, texture2D(depthMap, uv + vec2(texel, texel)).r);
+  return lit * 0.25;
+}
+#endif
 vec3 perturbNormal(vec3 tangent, vec3 normal, vec3 sampled) {
   vec3 n = normalize(sampled * 2.0 - vec3(1.0));
   vec3 t = normalize(tangent);
@@ -443,6 +493,12 @@ export function wgslPbrFor(opts: PBRShaderOptions = { ldr: false }): string {
       "const LUMEN_PROBES_PLACEHOLDER: bool = false;",
       `const LUMEN_PROBES: bool = ${opts.probes ? "true" : "false"};`,
     )
+    .replace(
+      "const LUMEN_CSM_PLACEHOLDER: bool = false;",
+      `const LUMEN_CSM: bool = ${opts.csm ? "true" : "false"};`,
+    )
+    .replaceAll("LUMEN_PROBES_PLACEHOLDER", "LUMEN_PROBES")
+    .replaceAll("LUMEN_CSM_PLACEHOLDER", "LUMEN_CSM")
     .replaceAll("LUMEN_LDR_PLACEHOLDER", "LUMEN_LDR")
     .replaceAll("LUMEN_TONEMAP_PLACEHOLDER", "LUMEN_TONEMAP")
     .replaceAll("LUMEN_IBL_PLACEHOLDER", "LUMEN_IBL")
@@ -456,7 +512,8 @@ export function glslPbrFor(opts: PBRShaderOptions = { ldr: false }): string {
     ? `#define LUMEN_IBL\n#define LUMEN_IBL_MAX_LEVEL ${opts.iblMaxLevel ?? 5}\n`
     : "";
   const probesPrefix = opts.probes ? "#define LUMEN_PROBES\n" : "";
-  const prefix = `${opts.ldr ? "#define LUMEN_LDR\n" : ""}${iblPrefix}${probesPrefix}${tonemapDefine(opts.tonemap ?? "aces")}\n`;
+  const csmPrefix = opts.csm ? "#define LUMEN_CSM\n" : "";
+  const prefix = `${opts.ldr ? "#define LUMEN_LDR\n" : ""}${iblPrefix}${probesPrefix}${csmPrefix}${tonemapDefine(opts.tonemap ?? "aces")}\n`;
   return prefix + GLSL_COMMON;
 }
 

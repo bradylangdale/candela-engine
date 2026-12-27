@@ -12,6 +12,7 @@ export * from "./bounds";
 export * from "./camera";
 export * from "./clusters";
 export * from "./counts";
+export * from "./csm";
 export * from "./device";
 export * from "./env";
 export * from "./gltf";
