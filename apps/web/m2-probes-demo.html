@@ -191,8 +191,13 @@ if (api === 'webgpu') {
       new Float32Array(vbo.getMappedRange()).set(geo.data); vbo.unmap();
       const ibo = device.createBuffer({ size: geo.indices.byteLength, usage: GPUBufferUsage.INDEX, mappedAtCreation: true });
       new Uint16Array(ibo.getMappedRange()).set(geo.indices); ibo.unmap();
-      const probeBuf = device.createBuffer({ size: probeCoeffs.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(probeBuf, 0, probeCoeffs.buffer);
+      const probeBuf = device.createBuffer({ size: 9 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      // Uniform vec3 arrays stride at 16 bytes on the GPU; pad each
+      // coefficient triple with one float (tight packing errors the
+      // first submit, invalidating every later command buffer).
+      const probePadded = new Float32Array(9 * 4);
+      for (let i = 0; i < 9; i++) probePadded.set(probeCoeffs.subarray(i * 3, i * 3 + 3), i * 4);
+      device.queue.writeBuffer(probeBuf, 0, probePadded.buffer);
       const module = device.createShaderModule({ code: `
         struct Uniforms { viewProj: mat4x4f, cameraPos: vec3f, pad: f32 }
         @group(0) @binding(0) var<uniform> u: Uniforms;

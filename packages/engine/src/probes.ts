@@ -131,8 +131,7 @@ export function bakeProbe(
   for (let e = 0; e < evals.length; e++) {
     const basis = sh2Basis(evals[e]!);
     for (let i = 0; i < SH2_COEFFS; i++) {
-      for (let j = 0; j < SH2_COEFFS; j++)
-        ata[i]![j]! += basis[i]! * basis[j]!;
+      for (let j = 0; j < SH2_COEFFS; j++) ata[i]![j]! += basis[i]! * basis[j]!;
       for (let c = 0; c < 3; c++) atb[i]![c]! += basis[i]! * target[e]![c]!;
     }
   }
@@ -144,9 +143,14 @@ export function bakeProbe(
 }
 
 /** Evaluate baked SH2 coefficients as diffuse irradiance for normal `n`. */
-export function sampleSH2(coeffs: Float32Array, n: Vec3): [number, number, number] {
+export function sampleSH2(
+  coeffs: Float32Array,
+  n: Vec3,
+): [number, number, number] {
   if (coeffs.length !== SH2_COEFFS * 3)
-    throw new Error(`sampleSH2: need ${SH2_COEFFS * 3} coefficients, got ${coeffs.length}`);
+    throw new Error(
+      `sampleSH2: need ${SH2_COEFFS * 3} coefficients, got ${coeffs.length}`,
+    );
   const len = Math.hypot(n[0], n[1], n[2]);
   if (len === 0) throw new Error("sampleSH2: zero normal");
   const basis = sh2Basis([n[0] / len, n[1] / len, n[2] / len]);
@@ -174,9 +178,9 @@ export function fromHalfFloat(half: number): number {
   const sign = half & 0x8000 ? -1 : 1;
   const exp = (half >> 10) & 0x1f;
   const frac = half & 0x3ff;
-  if (exp === 0) return sign * Math.pow(2, -14) * (frac / 1024);
+  if (exp === 0) return sign * 2 ** -14 * (frac / 1024);
   if (exp === 31) return sign * (frac ? NaN : Infinity);
-  return sign * Math.pow(2, exp - 15) * (1 + frac / 1024);
+  return sign * 2 ** (exp - 15) * (1 + frac / 1024);
 }
 
 /** One light probe: manual placement + baked SH2 (9 x RGB, half-float storage). */
@@ -190,11 +194,16 @@ export interface LightProbe {
 /** Create a probe, storing coefficients as half-floats (~54 bytes/probe). */
 export function createProbe(position: Vec3, coeffs: Float32Array): LightProbe {
   if (coeffs.length !== SH2_COEFFS * 3)
-    throw new Error(`createProbe: need ${SH2_COEFFS * 3} coefficients, got ${coeffs.length}`);
+    throw new Error(
+      `createProbe: need ${SH2_COEFFS * 3} coefficients, got ${coeffs.length}`,
+    );
   const stored = new Float32Array(SH2_COEFFS * 3);
   for (let i = 0; i < stored.length; i++)
     stored[i] = fromHalfFloat(toHalfFloat(coeffs[i]!));
-  return { position: [position[0], position[1], position[2]], coefficients: stored };
+  return {
+    position: [position[0], position[1], position[2]],
+    coefficients: stored,
+  };
 }
 
 /** Serialized probe set: versioned JSON, half-float coefficients. */

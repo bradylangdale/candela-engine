@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { glslPbrFor, wgslPbrFor } from "./shaders";
 import {
-  PROBE_BYTES,
-  PROBE_CAP,
-  ProbeSet,
   bakeProbe,
   createProbe,
   fibonacciDirections,
   fromHalfFloat,
+  PROBE_BYTES,
+  PROBE_CAP,
+  ProbeSet,
   sampleSH2,
   sh2Basis,
   toHalfFloat,
 } from "./probes";
+import { glslPbrFor, wgslPbrFor } from "./shaders";
 
 describe("M2-2 probes (#143) — SH2 reference", () => {
   it("constant radiance 1 bakes to irradiance π for every normal", () => {
@@ -75,8 +75,15 @@ describe("M2-2 probes (#143) — SH2 reference", () => {
 
   it("serialize/deserialize roundtrip preserves positions and irradiance", () => {
     const set = new ProbeSet();
-    set.add(createProbe([1, 2, 3], bakeProbe((d) => [1 + d[1], 0.5, 0.25])));
-    const restored = ProbeSet.fromJSON(JSON.parse(JSON.stringify(set.toJSON())));
+    set.add(
+      createProbe(
+        [1, 2, 3],
+        bakeProbe((d) => [1 + d[1], 0.5, 0.25]),
+      ),
+    );
+    const restored = ProbeSet.fromJSON(
+      JSON.parse(JSON.stringify(set.toJSON())),
+    );
     expect(restored.size).toBe(1);
     expect(restored.probes[0]!.position).toEqual([1, 2, 3]);
     const a = sampleSH2(set.probes[0]!.coefficients, [0, 1, 0]);
@@ -94,7 +101,9 @@ describe("M2-2 probes (#143) — SH2 reference", () => {
     expect(src).toContain("fn probeIrradiance(coeffs: array<vec3f, 9>");
     expect(src).toContain("probeIrradiance(probeSH, normal)");
     expect(src).toContain("if (LUMEN_PROBES)");
-    expect(wgslPbrFor({ ldr: false })).toContain("const LUMEN_PROBES: bool = false;");
+    expect(wgslPbrFor({ ldr: false })).toContain(
+      "const LUMEN_PROBES: bool = false;",
+    );
   });
 
   it("GLSL twin defines LUMEN_PROBES and evaluates SH2 from uProbeSH[9]", () => {
