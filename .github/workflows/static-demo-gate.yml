@@ -1,0 +1,55 @@
+name: Static demo gate
+# #190: build the docs site and serve the built output as plain static
+# files (no extensionless/directory resolution, like GitHub Pages),
+# then headless-check every demo under demos/ leaves "running…" with
+# its __lumen / *_JSON / READY contract and no local 404. Catches the
+# missing-sibling-asset class that broke demos/smoke (#46) and
+# demos/m3 (#187) while repo-tree checks stayed green.
+on:
+  pull_request:
+    paths:
+      - 'apps/web/demo.html'
+      - 'apps/web/m2-*.html'
+      - 'apps/web/physics-demo.html'
+      - 'apps/web/python-bridge.html'
+      - 'apps/web/shared.js'
+      - 'apps/web/data/m2-bake.json'
+      - 'spikes/m0/**'
+      - 'scripts/build-docs.py'
+      - 'scripts/static-demo-check.mjs'
+      - 'scripts/test_build_docs.py'
+      - '.github/workflows/static-demo-gate.yml'
+  workflow_dispatch:
+
+jobs:
+  static-demo-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install puppeteer-core
+        run: npm install --no-save --no-package-lock puppeteer-core
+      - run: pnpm install --frozen-lockfile
+      - name: Build docs site
+        run: python3 scripts/build-docs.py --out _site
+      - name: Static demo gate (built output, plain static, WebGL2/SwiftShader)
+        run: |
+          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+          node scripts/static-demo-check.mjs --site _site --out static-demo-check.json
+          cat static-demo-check.json
+      - name: Upload static-demo-check artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-demo-gate
+          path: static-demo-check.json
+          if-no-files-found: warn
+          retention-days: 14
