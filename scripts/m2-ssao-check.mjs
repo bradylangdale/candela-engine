@@ -31,8 +31,8 @@ const base = `http://127.0.0.1:${server.address().port}`;
 async function lumAt(page, sample, x, y, z, api) {
   const p = await page.evaluate(([x, y, z]) => window.__lumenProject(x, y, z), [x, y, z]);
   if (!p) return null;
-  // GL readPixels rows are bottom-up; WebGPU copyTextureToBuffer rows are top-down.
-  const row = api === 'webgl2' ? sample.h - 1 - Math.round(p.y) : Math.round(p.y);
+  // Engine sample() returns top-down rows on both lanes (#204).
+  const row = Math.round(p.y);
   let sum = 0, n = 0;
   for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
     const px = Math.round(p.x) + dx, py = row + dy;

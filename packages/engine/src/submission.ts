@@ -82,6 +82,32 @@ export interface SubmissionScene {
   envChain?: Uint8Array[][];
   /** Surface roughness 0..1 for `ibl` LOD selection. */
   roughness?: number;
+  /**
+   * Tier 1 SSAO post pass (#145): WebGPU only — scene renders to
+   * colour+depth textures, then a fullscreen AO pass reconstructs
+   * view-space position from depth and modulates colour. WebGL2
+   * (Tier 0) ignores it and renders flat, by design. Counts as
+   * +1 draw call / +1 triangle when active.
+   */
+  ssao?: SubmissionSSAO;
+}
+
+/** SSAO post-pass parameters (kernel from `ssaoKernel` helper). */
+export interface SubmissionSSAO {
+  /** Hemisphere kernel, 32 vec3 (96 floats), view-space oriented. */
+  kernel: Float32Array;
+  /** Inverse projection matrix (view-space reconstruction). */
+  invProj: Float32Array;
+  /** Projection matrix (sample re-projection). */
+  proj: Float32Array;
+  /** View-space up vector the kernel was oriented on. */
+  upView: readonly [number, number, number];
+  /** Sample radius in view units. */
+  radius: number;
+  /** Depth bias. */
+  bias: number;
+  /** AO intensity 0..1. */
+  intensity: number;
 }
 
 /** Options for `createEngineRenderer`. */
@@ -190,6 +216,38 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
   }
   return vec4f(rgb + u.emissive, 1.0);
 }`;
+
+const AO_WGSL = /* wgsl */ `
+struct AOUniforms { invVP: mat4x4f, proj: mat4x4f, upView: vec3f, resolution: vec2f, radius: f32, bias: f32, intensity: f32 }
+@group(0) @binding(0) var<uniform> ao: AOUniforms;
+@group(0) @binding(1) var<uniform> kernel: array<vec3f, 32>;
+@group(0) @binding(2) var depthTex: texture_depth_2d;
+@group(0) @binding(3) var depthSampler: sampler;
+@group(0) @binding(4) var colorTex: texture_2d<f32>;
+@group(0) @binding(5) var colorSampler: sampler;
+@vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[idx], 0.0, 1.0); }
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let uv = position.xy / ao.resolution;
+  let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
+  let ndc = vec3(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0), depth * 2.0 - 1.0);
+  var viewPos = ao.invVP * vec4f(ndc, 1.0);
+  viewPos /= viewPos.w;
+  var hits = 0;
+  for (var i: i32 = 0; i < 32; i = i + 1) {
+    let samplePos = viewPos.xyz + kernel[i] * ao.radius;
+    let clip = ao.proj * vec4f(samplePos, 1.0);
+    if (clip.w <= 0.0001) { continue; }
+    let suvNdc = clip.xy / clip.w * 0.5 + 0.5;
+    let suv = vec2(suvNdc.x, 1.0 - suvNdc.y);
+    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
+    let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
+    let depthAtSample = (clip.z / clip.w + 1.0) * 0.5;
+    if (sampled < depthAtSample - ao.bias) { hits = hits + 1; } }
+  let occlusion = 1.0 - f32(hits) / 32.0;
+  let factor = 1.0 - (1.0 - occlusion * occlusion) * ao.intensity;
+  return vec4f(textureSampleLevel(colorTex, colorSampler, uv, 0).rgb * factor, 1.0); }`;
 
 const GLSL_VERT = `#version 300 es
 layout(location=0) in vec3 position;
@@ -494,6 +552,9 @@ class WebGPURenderer implements EngineRenderer {
   private layout: any;
   private depthTex: any;
   private frameTex: any;
+  private sceneTex: any;
+  private aoPipeline: any;
+  private aoLayout: any;
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
   private envTextures = new WeakMap<object, any>();
   private envSampler: any;
@@ -590,12 +651,38 @@ class WebGPURenderer implements EngineRenderer {
     r.depthTex = r.device.createTexture({
       size: [canvas.width, canvas.height],
       format: "depth24plus",
-      usage: 0x10, // RENDER_ATTACHMENT
+      usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING (SSAO)
     });
     r.frameTex = r.device.createTexture({
       size: [canvas.width, canvas.height],
       format: r.format,
       usage: 0x10 | 0x01, // RENDER_ATTACHMENT | COPY_SRC
+    });
+    r.sceneTex = r.device.createTexture({
+      size: [canvas.width, canvas.height],
+      format: r.format,
+      usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
+    });
+    const aoModule = r.device.createShaderModule({ code: AO_WGSL });
+    r.aoLayout = r.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
+        { binding: 1, visibility: 0x2, buffer: { type: "uniform" } },
+        { binding: 2, visibility: 0x2, texture: { sampleType: "depth" } },
+        { binding: 3, visibility: 0x2, sampler: { type: "non-filtering" } },
+        { binding: 4, visibility: 0x2, texture: { sampleType: "float" } },
+        { binding: 5, visibility: 0x2, sampler: { type: "filtering" } },
+      ],
+    });
+    r.aoPipeline = r.device.createRenderPipeline({
+      layout: r.device.createPipelineLayout({ bindGroupLayouts: [r.aoLayout] }),
+      vertex: { module: aoModule, entryPoint: "vs" },
+      fragment: {
+        module: aoModule,
+        entryPoint: "fs",
+        targets: [{ format: r.format }],
+      },
+      primitive: { topology: "triangle-list" },
     });
     return r;
   }
@@ -689,10 +776,11 @@ class WebGPURenderer implements EngineRenderer {
   private draw(scene: SubmissionScene, target: any): any {
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     const encoder = this.device.createCommandEncoder();
+    const sceneTarget = scene.ssao ? this.sceneTex : target;
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
-          view: target.createView(),
+          view: sceneTarget.createView(),
           loadOp: "clear",
           clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
           storeOp: "store",
@@ -702,7 +790,7 @@ class WebGPURenderer implements EngineRenderer {
         view: this.depthTex.createView(),
         depthClearValue: 1.0,
         depthLoadOp: "clear",
-        depthStoreOp: "discard",
+        depthStoreOp: scene.ssao ? "store" : "discard",
       },
     });
     let triangles = 0;
@@ -737,6 +825,61 @@ class WebGPURenderer implements EngineRenderer {
       if (!mesh.lines) triangles += mesh.geometry.indices.length / 3;
     }
     pass.end();
+    if (scene.ssao) {
+      const ao = scene.ssao;
+      const aoData = new Float32Array(44);
+      aoData.set(ao.invProj.subarray(0, 16), 0);
+      aoData.set(ao.proj.subarray(0, 16), 16);
+      aoData.set(ao.upView, 32);
+      aoData[36] = this.canvas.width;
+      aoData[37] = this.canvas.height;
+      aoData[38] = ao.radius;
+      aoData[39] = ao.bias;
+      aoData[40] = ao.intensity;
+      const kernelPadded = new Float32Array(32 * 4);
+      for (let i = 0; i < 32; i++)
+        kernelPadded.set(ao.kernel.subarray(i * 3, i * 3 + 3), i * 4);
+      const mkUniform = (data: Float32Array) => {
+        const buf = this.device.createBuffer({
+          size: data.byteLength,
+          usage: 0x40 | 0x08, // UNIFORM | COPY_DST
+        });
+        this.device.queue.writeBuffer(buf, 0, data);
+        return buf;
+      };
+      const bindGroup = this.device.createBindGroup({
+        layout: this.aoLayout,
+        entries: [
+          { binding: 0, resource: { buffer: mkUniform(aoData) } },
+          { binding: 1, resource: { buffer: mkUniform(kernelPadded) } },
+          { binding: 2, resource: this.depthTex.createView() },
+          { binding: 3, resource: this.device.createSampler({}) },
+          { binding: 4, resource: this.sceneTex.createView() },
+          {
+            binding: 5,
+            resource: this.device.createSampler({
+              magFilter: "linear",
+              minFilter: "linear",
+            }),
+          },
+        ],
+      });
+      const aoPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: target.createView(),
+            loadOp: "clear",
+            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+            storeOp: "store",
+          },
+        ],
+      });
+      aoPass.setPipeline(this.aoPipeline);
+      aoPass.setBindGroup(0, bindGroup);
+      aoPass.draw(3);
+      aoPass.end();
+      triangles += 1;
+    }
     return { encoder, triangles };
   }
 
@@ -751,7 +894,10 @@ class WebGPURenderer implements EngineRenderer {
       this.context.getCurrentTexture(),
     );
     this.device.queue.submit([encoder.finish()]);
-    return { drawCalls: scene.meshes.length, triangles };
+    return {
+      drawCalls: scene.meshes.length + (scene.ssao ? 1 : 0),
+      triangles,
+    };
   }
 
   async sample(): Promise<SubmissionSample> {
