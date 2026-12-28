@@ -1,0 +1,334 @@
+{
+  "issue": 225,
+  "profile": "webgpu-native",
+  "deviceLabel": "Windows 11, NVIDIA GeForce RTX 4070 Ti SUPER, headless Chrome native adapter",
+  "lanes": {
+    "m1": {
+      "url": "http://127.0.0.1:57984/apps/web/demo.html",
+      "lumen": {
+        "fps": 222,
+        "drawCalls": 4,
+        "frame": 30,
+        "triangles": 3952,
+        "ok": true,
+        "shadow": true,
+        "csm": 6,
+        "error": null,
+        "errors": [],
+        "monkey": {
+          "name": "Suzanne",
+          "vertexCount": 11808,
+          "triangleCount": 3936,
+          "scale": 0.6,
+          "offset": [
+            -1.6,
+            -0.6152345895767212,
+            0
+          ],
+          "parsedMaterial": {
+            "baseColorFactor": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "metallicFactor": 1,
+            "roughnessFactor": 1
+          },
+          "material": {
+            "baseColor": [
+              0.55,
+              0.1,
+              0.9
+            ],
+            "metalness": 0.3,
+            "roughness": 0.5
+          }
+        }
+      },
+      "pageErrors": [],
+      "evidenceClass": "adapter absent/fallback on native profile (supporting only)",
+      "pixelCheck": {
+        "nonClearPixels": 356596
+      },
+      "webgpuProbe": {
+        "present": false,
+        "powerPreference": "high-performance",
+        "reason": "requestAdapter() returned null after 3 attempts — cold-start GPU process, missing Vulkan loader/ICD, or missing --enable-unsafe-webgpu / --use-webgpu-adapter flags (not \"no WebGPU\")"
+      },
+      "realDevice": false
+    },
+    "m5": {
+      "url": "http://127.0.0.1:57984/apps/web/m5-demo.html",
+      "report": {
+        "ok": true,
+        "lane": "webgl2",
+        "boxCount": 1,
+        "boxes": [
+          {
+            "id": "body-2",
+            "kind": "box",
+            "bodyType": "dynamic",
+            "position": [
+              -0.006077795289456844,
+              -0.00006255077460082248,
+              0.8033396005630493
+            ],
+            "rotation": [
+              0.6837032437324524,
+              0.6836661100387573,
+              0.18053412437438965,
+              0.18043851852416992
+            ],
+            "eulerDeg": [
+              -179.99227067502963,
+              29.576347274440273,
+              -89.99892850240116
+            ],
+            "linvel": [
+              -0.19562935829162598,
+              -0.00031511764973402023,
+              0.8494827151298523
+            ],
+            "angvel": [
+              -0.0005197670543566346,
+              -2.393124143296177e-9,
+              0.0006226917030289769
+            ],
+            "mass": 1,
+            "density": 1,
+            "gravityScale": 1,
+            "sleeping": false,
+            "ccd": false,
+            "sensor": false,
+            "friction": 0.5,
+            "restitution": 0,
+            "enabled": true,
+            "enabledTranslations": [
+              true,
+              true,
+              true
+            ],
+            "enabledRotations": [
+              true,
+              true,
+              true
+            ],
+            "fixed": false,
+            "size": [
+              1,
+              1,
+              1
+            ],
+            "velocity": [
+              -0.19562935829162598,
+              -0.00031511764973402023,
+              0.8494827151298523
+            ]
+          }
+        ],
+        "bodies": [
+          {
+            "id": "body-1",
+            "kind": "box",
+            "bodyType": "fixed",
+            "position": [
+              0,
+              -0.6000000238418579,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "eulerDeg": [
+              0,
+              0,
+              0
+            ],
+            "linvel": [
+              0,
+              0,
+              0
+            ],
+            "angvel": [
+              0,
+              0,
+              0
+            ],
+            "mass": 12.800000190734863,
+            "density": 1,
+            "gravityScale": 1,
+            "sleeping": false,
+            "ccd": false,
+            "sensor": false,
+            "friction": 0.5,
+            "restitution": 0,
+            "enabled": true,
+            "enabledTranslations": [
+              true,
+              true,
+              true
+            ],
+            "enabledRotations": [
+              true,
+              true,
+              true
+            ],
+            "fixed": true,
+            "size": [
+              8,
+              0.2,
+              8
+            ],
+            "velocity": [
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "body-2",
+            "kind": "box",
+            "bodyType": "dynamic",
+            "position": [
+              -0.006077795289456844,
+              -0.00006255077460082248,
+              0.8033396005630493
+            ],
+            "rotation": [
+              0.6837032437324524,
+              0.6836661100387573,
+              0.18053412437438965,
+              0.18043851852416992
+            ],
+            "eulerDeg": [
+              -179.99227067502963,
+              29.576347274440273,
+              -89.99892850240116
+            ],
+            "linvel": [
+              -0.19562935829162598,
+              -0.00031511764973402023,
+              0.8494827151298523
+            ],
+            "angvel": [
+              -0.0005197670543566346,
+              -2.393124143296177e-9,
+              0.0006226917030289769
+            ],
+            "mass": 1,
+            "density": 1,
+            "gravityScale": 1,
+            "sleeping": false,
+            "ccd": false,
+            "sensor": false,
+            "friction": 0.5,
+            "restitution": 0,
+            "enabled": true,
+            "enabledTranslations": [
+              true,
+              true,
+              true
+            ],
+            "enabledRotations": [
+              true,
+              true,
+              true
+            ],
+            "fixed": false,
+            "size": [
+              1,
+              1,
+              1
+            ],
+            "velocity": [
+              -0.19562935829162598,
+              -0.00031511764973402023,
+              0.8494827151298523
+            ]
+          }
+        ],
+        "bodyCount": 2,
+        "physics": {
+          "startY": 2.5,
+          "restY": -0.00006255077460082248,
+          "fell": true,
+          "settled": true,
+          "rotated": true,
+          "startEuler": [
+            24.99999965218808,
+            -1.436010237051637e-7,
+            14.999999551014971
+          ],
+          "settledEuler": [
+            -179.99227067502963,
+            29.576347274440273,
+            -89.99892850240116
+          ]
+        },
+        "light": {
+          "intensity": 2.833847032264392,
+          "color": [
+            1,
+            0.75,
+            0.45
+          ],
+          "position": [
+            1.6081886688291998,
+            2.6734096786066193,
+            2.5325341469463676
+          ]
+        },
+        "lightMoved": true,
+        "errorCase": "Traceback (most recent call last):\n  File \"/lib/python312.zip/_pyodide/_base.py\", line 597, in eval_code_async\n    await CodeRunner(\n  File \"/lib/python312.zip/_pyodide/_base.py\", line 411, in run_async\n    coroutine = eval(self.code, globals, locals)\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<exec>\", line 1, in <module>\nValueError: m5 gate boom\n",
+        "loadMs": 1055,
+        "version": "0.27.4",
+        "runCount": 1,
+        "tickCount": 60,
+        "lastError": null,
+        "frame": 130,
+        "drawCalls": 3,
+        "error": null
+      },
+      "pageErrors": [],
+      "evidenceClass": "headless/SwiftShader (supporting only)",
+      "canvasNonBgPixels": 206002
+    }
+  },
+  "budgets": {
+    "desktopFps": {
+      "value": 222,
+      "threshold": 60,
+      "claimed": false,
+      "class": "adapter absent/fallback on native profile (supporting only)",
+      "note": "SwiftShader/headless fps is supporting evidence only — needs a real-device run"
+    },
+    "drawCallsM1": {
+      "value": 4,
+      "threshold": "<100",
+      "pass": true
+    },
+    "drawCallsM5": {
+      "value": 3,
+      "threshold": "<100",
+      "pass": true
+    },
+    "pythonLoad": {
+      "valueMs": 1055,
+      "thresholdMs": 2000,
+      "pass": true,
+      "note": "loadMs as reported by the Pyodide worker (first init); warm re-ping returns the same cached value"
+    },
+    "mobileFps": {
+      "value": null,
+      "threshold": 30,
+      "claimed": false,
+      "class": "unmeasured — needs named weakest-target phone @720p"
+    }
+  },
+  "ok": true,
+  "failures": []
+}
