@@ -1,6 +1,6 @@
-import { RotationOps, VectorOps, scratchBuffer } from "../math";
+import { RotationOps, VectorOps, scratchBuffer } from "../math.js";
 // #if DIM3
-import { SdpMatrix3Ops } from "../math";
+import { SdpMatrix3Ops } from "../math.js";
 /**
  * The simulation status of a rigid-body.
  */

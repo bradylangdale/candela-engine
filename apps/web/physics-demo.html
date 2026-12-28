@@ -27,6 +27,21 @@
 <style>body{margin:0}canvas{display:block}</style>
 <canvas id="gl" width="480" height="480"></canvas>
 <pre id="out">running…</pre>
+<script>
+  // Non-module handler: if the module below dies on load (e.g. a
+  // 404'd relative import on static hosting), surface it in #out
+  // instead of hanging on `running…` forever (#187).
+  window.addEventListener('error', (e) => {
+    const out = document.querySelector('#out');
+    if (out) out.textContent = `error: ${e.message || e.type}`;
+    if (!window.__lumen || !window.__lumen.ok) window.__lumen = { ok: false, initError: String(e.message || e.type) };
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const out = document.querySelector('#out');
+    if (out) out.textContent = `error: ${e.reason?.message || e.reason}`;
+    if (!window.__lumen || !window.__lumen.ok) window.__lumen = { ok: false, initError: String(e.reason?.message || e.reason) };
+  });
+</script>
 <script type="module">
 import { lookAt, perspective, multiply } from './shared.js';
 import RAPIER from './vendor/rapier3d/rapier.js'; // vendored @dimforge/rapier3d (scripts/build-vendor.mjs)
@@ -319,7 +334,7 @@ async function start() {
   }
   try {
     if (api === 'webgpu') { await initWebGPU(); } else { glVpLoc = initWebGL2().vpLoc; }
-  } catch (e) { initError = String(e?.message ?? e); window.__lumen.initError = initError; window.__lumen.ok = false; return; }
+  } catch (e) { initError = String(e?.message ?? e); window.__lumen.initError = initError; window.__lumen.ok = false; out.textContent = `error: ${initError}`; return; }
   let last = performance.now();
   async function loop(now) {
     const dt = Math.min(0.1, (now - last) / 1000); last = now;

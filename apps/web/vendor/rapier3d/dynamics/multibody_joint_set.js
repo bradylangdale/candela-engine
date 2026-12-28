@@ -1,8 +1,8 @@
-import { RawMultibodyJointSet } from "../raw";
-import { Coarena } from "../coarena";
+import { RawMultibodyJointSet } from "../raw.js";
+import { Coarena } from "../coarena.js";
 import { MultibodyJoint,
 // #endif
- } from "./multibody_joint";
+ } from "./multibody_joint.js";
 /**
  * A set of joints.
  *

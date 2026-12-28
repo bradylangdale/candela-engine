@@ -1,6 +1,6 @@
-import { RawSerializationPipeline } from "../raw";
-import { VectorOps } from "../math";
-import { World } from "./world";
+import { RawSerializationPipeline } from "../raw.js";
+import { VectorOps } from "../math.js";
+import { World } from "./world.js";
 /**
  * A pipeline for serializing the physics scene.
  *

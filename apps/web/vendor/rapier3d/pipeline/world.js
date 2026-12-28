@@ -1,12 +1,12 @@
-import { BroadPhase, ColliderSet, NarrowPhase, } from "../geometry";
-import { CCDSolver, IntegrationParameters, IslandManager, ImpulseJointSet, MultibodyJointSet, RigidBodySet, SoftBodySet, } from "../dynamics";
-import { VectorOps } from "../math";
-import { PhysicsPipeline } from "./physics_pipeline";
-import { SerializationPipeline } from "./serialization_pipeline";
-import { DebugRenderBuffers, DebugRenderPipeline } from "./debug_render_pipeline";
-import { KinematicCharacterController, PidController, } from "../control";
+import { BroadPhase, ColliderSet, NarrowPhase, } from "../geometry/index.js";
+import { CCDSolver, IntegrationParameters, IslandManager, ImpulseJointSet, MultibodyJointSet, RigidBodySet, SoftBodySet, } from "../dynamics/index.js";
+import { VectorOps } from "../math.js";
+import { PhysicsPipeline } from "./physics_pipeline.js";
+import { SerializationPipeline } from "./serialization_pipeline.js";
+import { DebugRenderBuffers, DebugRenderPipeline } from "./debug_render_pipeline.js";
+import { KinematicCharacterController, PidController, } from "../control/index.js";
 // #if DIM3
-import { DynamicRayCastVehicleController } from "../control";
+import { DynamicRayCastVehicleController } from "../control/index.js";
 // #endif
 /**
  * The physics world.

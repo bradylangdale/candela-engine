@@ -1,5 +1,5 @@
-import { RawIntegrationParameters } from "../raw";
-import { SoftRecoverySettings } from "./soft_body";
+import { RawIntegrationParameters } from "../raw.js";
+import { SoftRecoverySettings } from "./soft_body.js";
 export class IntegrationParameters {
     constructor(raw) {
         this.raw = raw || new RawIntegrationParameters();

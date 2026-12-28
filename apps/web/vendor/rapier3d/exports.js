@@ -1,4 +1,4 @@
-import { version as vers, reserve_memory as reserve } from "./raw";
+import { version as vers, reserve_memory as reserve } from "./raw.js";
 export function version() {
     return vers();
 }
@@ -16,10 +16,10 @@ export function version() {
 export function reserveMemory(extraBytesCount) {
     reserve(extraBytesCount);
 }
-export * from "./math";
-export * from "./dynamics";
-export * from "./geometry";
-export * from "./pipeline";
-export * from "./init";
-export * from "./control";
+export * from "./math.js";
+export * from "./dynamics/index.js";
+export * from "./geometry/index.js";
+export * from "./pipeline/index.js";
+export * from "./init.js";
+export * from "./control/index.js";
 //# sourceMappingURL=exports.js.map

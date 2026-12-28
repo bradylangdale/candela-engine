@@ -1,5 +1,5 @@
-import { RawKinematicCharacterController, RawCharacterCollision } from "../raw";
-import { VectorOps, scratchBuffer } from "../math";
+import { RawKinematicCharacterController, RawCharacterCollision } from "../raw.js";
+import { VectorOps, scratchBuffer } from "../math.js";
 /**
  * A collision between the character and an obstacle hit on its path.
  */

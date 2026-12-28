@@ -1,9 +1,9 @@
-import { VectorOps, RotationOps, scratchBuffer } from "../math";
-import { RawShape, RawShapeType } from "../raw";
-import { ShapeContact } from "./contact";
-import { PointProjection } from "./point";
-import { RayIntersection } from "./ray";
-import { ShapeCastHit } from "./toi";
+import { VectorOps, RotationOps, scratchBuffer } from "../math.js";
+import { RawShape, RawShapeType } from "../raw.js";
+import { ShapeContact } from "./contact.js";
+import { PointProjection } from "./point.js";
+import { RayIntersection } from "./ray.js";
+import { ShapeCastHit } from "./toi.js";
 export class Shape {
     /**
      * instant mode without cache

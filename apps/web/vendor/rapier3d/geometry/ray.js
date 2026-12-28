@@ -1,5 +1,5 @@
-import { VectorOps, scratchBuffer } from "../math";
-import { FeatureType } from "./feature";
+import { VectorOps, scratchBuffer } from "../math.js";
+import { FeatureType } from "./feature.js";
 /**
  * A ray. This is a directed half-line.
  */

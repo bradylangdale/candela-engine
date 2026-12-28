@@ -170,6 +170,31 @@ def theme_demos(out):
         depth = dest.count("/")  # parent dirs to climb from dest to site root
         prefix = "../" * depth
         text = text.replace("</head>", f'<link rel="stylesheet" href="{prefix}docs-theme.css"></head>', 1)
+        # Non-module error handler (#190): a classic <script> before the
+        # module script, so a module-load failure (missing sibling asset,
+        # 404, syntax error) surfaces in #out instead of hanging on
+        # "running…". Module scripts are deferred, so this runs first.
+        if '<pre id="out">running' in text and 'window.__lumenInitError' not in text:
+            handler = (
+                "<script>\n"
+                "window.addEventListener('error', function (e) {\n"
+                "  var o = document.querySelector('#out');\n"
+                "  if (o && o.textContent.indexOf('running') === 0) {\n"
+                "    o.textContent = 'ERROR: ' + (e.message || e.type || 'load error')\n"
+                "      + ' @ ' + (e.filename || '') + ':' + (e.lineno || '');\n"
+                "  }\n"
+                "  window.__lumenInitError = String(e.message || e.type || 'load error');\n"
+                "}, true);\n"
+                "window.addEventListener('unhandledrejection', function (e) {\n"
+                "  var o = document.querySelector('#out');\n"
+                "  if (o && o.textContent.indexOf('running') === 0) {\n"
+                "    o.textContent = 'ERROR: unhandled rejection: ' + String(e.reason && (e.reason.message || e.reason));\n"
+                "  }\n"
+                "  window.__lumenInitError = String(e.reason && (e.reason.message || e.reason));\n"
+                "});\n"
+                "</script>\n"
+            )
+            text = text.replace('<script type="module">', handler + '<script type="module">', 1)
         dpath = out / dest
         dpath.parent.mkdir(parents=True, exist_ok=True)
         dpath.write_text(text)
@@ -181,12 +206,20 @@ def theme_demos(out):
                 src_fixture = ROOT / "packages/engine/fixtures" / fixture_name
                 if src_fixture.exists():
                     shutil.copyfile(src_fixture, dpath.parent / fixture_name)
-        if src.startswith("apps/web/m2-"):
-            # M2 demos import './shared.js' and fetch 'data/m2-bake.json'
-            # relative to their own dir — copy both alongside the themed copy.
+        # Generic sibling rule (#190): any demo importing './shared.js'
+        # gets apps/web/shared.js copied next to the themed copy —
+        # plain static hosting resolves nothing, so per-demo special
+        # cases silently 404'd the smoke demo (#46) the same way
+        # #187 did for physics. Import presence drives the copy.
+        if re.search(r"""from\s+['"]\./shared\.js['"]""", text):
             shared = ROOT / "apps/web/shared.js"
             if shared.exists():
                 shutil.copyfile(shared, dpath.parent / "shared.js")
+            else:
+                problems.append(f"demo imports ./shared.js but apps/web/shared.js missing: {src}")
+        if src.startswith("apps/web/m2-"):
+            # M2 demos fetch 'data/m2-bake.json' relative to their own
+            # dir — copy it alongside the themed copy.
             bake = ROOT / "apps/web/data/m2-bake.json"
             if bake.exists():
                 (dpath.parent / "data").mkdir(exist_ok=True)
@@ -199,11 +232,9 @@ def theme_demos(out):
                 if src_py.exists():
                     shutil.copyfile(src_py, dpath.parent / py_name)
         if src == "apps/web/physics-demo.html":
-            # physics-demo imports './shared.js' and './vendor/rapier3d/rapier.js'
-            # relative to its own dir — copy both alongside the themed copy.
-            shared = ROOT / "apps/web/shared.js"
-            if shared.exists():
-                shutil.copyfile(shared, dpath.parent / "shared.js")
+            # physics-demo imports './vendor/rapier3d/rapier.js'
+            # relative to its own dir — copy the vendor tree alongside
+            # the themed copy.
             vendor_src = ROOT / "apps/web/vendor"
             if vendor_src.exists():
                 shutil.copytree(vendor_src, dpath.parent / "vendor", dirs_exist_ok=True)

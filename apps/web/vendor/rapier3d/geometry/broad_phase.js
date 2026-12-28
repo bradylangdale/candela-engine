@@ -1,8 +1,8 @@
-import { RawBroadPhase } from "../raw";
-import { RayColliderHit, RayColliderIntersection } from "./ray";
-import { RotationOps, VectorOps, scratchBuffer } from "../math";
-import { PointColliderProjection } from "./point";
-import { ColliderShapeCastHit } from "./toi";
+import { RawBroadPhase } from "../raw.js";
+import { RayColliderHit, RayColliderIntersection } from "./ray.js";
+import { RotationOps, VectorOps, scratchBuffer } from "../math.js";
+import { PointColliderProjection } from "./point.js";
+import { ColliderShapeCastHit } from "./toi.js";
 /**
  * The broad-phase used for coarse collision-detection.
  *
