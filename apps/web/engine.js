@@ -202,6 +202,7 @@ export function packSubmissionUniforms(scene, mesh) {
 }
 class WebGL2Renderer {
     backend = "webgl2";
+    format = "rgba8unorm";
     presentCount = 0;
     gl;
     canvas;

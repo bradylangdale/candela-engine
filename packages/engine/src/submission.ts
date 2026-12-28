@@ -113,12 +113,16 @@ export interface SubmissionSample {
 export interface EngineRenderer {
   /** Lane actually in use. */
   readonly backend: SubmissionBackend;
+  /** Canvas colour format in use (WebGPU preferred format; WebGL2: rgba8). */
+  format: string;
   /** Frames successfully presented to the canvas (WebGPU: swapchain present() calls; WebGL2: renders). */
   readonly presentCount: number;
   /** Submit one frame; returns draw calls + triangles submitted, and whether it was presented. */
-  render(
-    scene: SubmissionScene,
-  ): { drawCalls: number; triangles: number; presented: boolean };
+  render(scene: SubmissionScene): {
+    drawCalls: number;
+    triangles: number;
+    presented: boolean;
+  };
   /** Read back the last rendered scene's pixels. */
   sample(): Promise<SubmissionSample>;
   /** Last backend error string, or null. */
@@ -314,6 +318,7 @@ export function packSubmissionUniforms(
 
 class WebGL2Renderer implements EngineRenderer {
   readonly backend: SubmissionBackend = "webgl2";
+  readonly format = "rgba8unorm";
   presentCount = 0;
   private gl: any;
   private canvas: any;
@@ -424,9 +429,11 @@ class WebGL2Renderer implements EngineRenderer {
     return entry;
   }
 
-  render(
-    scene: SubmissionScene,
-  ): { drawCalls: number; triangles: number; presented: boolean } {
+  render(scene: SubmissionScene): {
+    drawCalls: number;
+    triangles: number;
+    presented: boolean;
+  } {
     const gl = this.gl;
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -507,7 +514,7 @@ class WebGPURenderer implements EngineRenderer {
   private canvas: any;
   private device: any;
   private context: any;
-  private format: string;
+  format: string;
   private presentEnabled = true;
   // Dawn/SwiftShader: any getCurrentTexture() call permanently breaks
   // every later mapAsync ("valid external Instance reference no longer
@@ -775,9 +782,11 @@ class WebGPURenderer implements EngineRenderer {
     return { encoder, triangles };
   }
 
-  render(
-    scene: SubmissionScene,
-  ): { drawCalls: number; triangles: number; presented: boolean } {
+  render(scene: SubmissionScene): {
+    drawCalls: number;
+    triangles: number;
+    presented: boolean;
+  } {
     this.lastScene = scene;
     if (this.sampling) return { drawCalls: 0, triangles: 0, presented: false };
     // Draw to the offscreen frameTex first — never draw directly to

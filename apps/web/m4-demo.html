@@ -202,7 +202,7 @@ try {
   for (let i = 0; i < sample.px.length; i += 4)
     if (sample.px[i] > 20 || sample.px[i + 1] > 20 || sample.px[i + 2] > 20) canvasNonBgPixels++;
   if (renderer.error()) gpuErrors.push(renderer.error());
-  gpuInfo = { backend: lane };
+  gpuInfo = { backend: lane, format: renderer.format ?? null };
 } catch (e) {
   gpuErrors.push('render setup: ' + String(e && e.message || e));
   lane = 'none';
