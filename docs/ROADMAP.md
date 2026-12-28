@@ -33,16 +33,16 @@
 - [x] Collision events — #168 (PR #173)
 - [x] Debug draw + physics-driven camera demo (M3 gate) — #169 (PR #174)
 
-## M4 — Python scripting — decision #175 filed 2026-12-27, #176 Ready head (build issues #176–#179)
-- [ ] PythonBridge worker + `lumen` module — load/run, spawn/move/rotate — #176
-- [ ] Typed API: `physics.add_body`, `input.on`, `animate` tick handlers — #177
-- [ ] Hot reload (dev) + error overlay — #178
-- [ ] Demo gate: physics sandbox + light playground, both lanes + golden — #179
+## M4 — Python scripting — closed 2026-12-27 (#175 decided-on-defaults A, #176–#179 closed, PR #188 merged eb7ec02, milestone 0/12)
+- [x] PythonBridge worker + `lumen` module — load/run, spawn/move/rotate — #176
+- [x] Typed API: `physics.add_body`, `input.on`, `animate` tick handlers — #177
+- [x] Hot reload (dev) + error overlay — #178
+- [x] Demo gate: physics sandbox + light playground, both lanes + golden — #179
 
-## M5 — Platforms
-- [ ] PWA (installable, offline)
-- [ ] Tauri desktop (Windows first, then macOS/Linux)
-- [ ] Capacitor Android, then iOS; touch + safe-area pass
+## M5 — Platforms — decision #193, #194 PWA Ready head (build issues #194–#196)
+- [ ] PWA (installable, offline) — #194
+- [ ] Tauri desktop (Windows first, then macOS/Linux) — #195
+- [ ] Capacitor Android, then iOS; touch + safe-area pass — #196
 
 ## M6 — v1.0
 - [ ] Published demo scene + docs site
