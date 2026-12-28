@@ -55,8 +55,12 @@ print(json.dumps({"report": demo_report(), "spawn_fired": fired}))`,
 
   it("light playground: light state set from Python, ramps on ticks, toggles on input", () => {
     const src = readFileSync(join(examplesDir, "light-playground.py"), "utf8");
+    // The example print()s on load (demo output area); keep stdout
+    // clean for the JSON readback.
     const report = runPython(
-      `exec(${JSON.stringify(src)})
+      `import contextlib, io
+with contextlib.redirect_stdout(io.StringIO()):
+    exec(${JSON.stringify(src)})
 initial = demo_report()
 for _ in range(10): lumen._tick(1/60)
 mid = demo_report()
@@ -96,6 +100,51 @@ except ValueError:
     print(json.dumps({"ok": False}))`,
       ),
     ).toEqual({ ok: false });
+  });
+
+  it("m5 dynamic lighting: box spawns, light orbits on ticks, clear+rerun does not stack (#202)", () => {
+    const src = readFileSync(
+      join(examplesDir, "m5-dynamic-lighting.py"),
+      "utf8",
+    );
+    // The example print()s on load (demo output area); keep stdout
+    // clean for the JSON readback.
+    const report = runPython(
+      `import contextlib, io
+with contextlib.redirect_stdout(io.StringIO()):
+    exec(${JSON.stringify(src)})
+initial = demo_report()
+for _ in range(30): lumen._tick(1/60)
+moved = demo_report()
+# Re-run leg: clear handlers + spawned objects, load again — the
+# scene must hold exactly one box, not the previous run's too.
+lumen._clear_handlers()
+lumen.scene.clear()
+with contextlib.redirect_stdout(io.StringIO()):
+    exec(${JSON.stringify(src)})
+rerun = demo_report()
+for _ in range(5): lumen._tick(1/60)
+after = demo_report()
+import json
+print(json.dumps({"initial": initial, "moved": moved,
+                  "rerun": rerun, "after": after}))`,
+    ) as Record<string, Record<string, unknown>>;
+    const initial = report.initial as Record<string, unknown>;
+    const moved = report.moved as Record<string, unknown>;
+    const rerun = report.rerun as Record<string, unknown>;
+    const after = report.after as Record<string, unknown>;
+    expect((initial.scene as unknown[]).length).toBe(1);
+    expect((initial.scene as Array<Record<string, unknown>>)[0]?.kind).toBe(
+      "box",
+    );
+    expect(moved.ticks).toBe(30);
+    // The orbit handler actually moved the light across ticks.
+    expect((moved.light as Record<string, unknown>).position).not.toEqual(
+      (initial.light as Record<string, unknown>).position,
+    );
+    expect((rerun.scene as unknown[]).length).toBe(1);
+    // Only the second run's animate handler fires after the clear.
+    expect(after.ticks).toBe(5);
   });
 
   it("hot reload leg: clear-handlers then v2 leaves exactly one handler each", () => {

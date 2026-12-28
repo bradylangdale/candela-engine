@@ -1,0 +1,19 @@
+{
+  "name": "@lumen/mobile",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "stage": "node ../../scripts/stage-capacitor-dist.mjs",
+    "sync": "pnpm run stage && cap sync",
+    "build": "pnpm run sync && cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
+    "typescript": "^5.9.0"
+  }
+}

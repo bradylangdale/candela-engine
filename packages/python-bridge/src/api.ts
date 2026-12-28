@@ -62,6 +62,8 @@ export interface LumenModule {
   /** Scene spawn / move / rotate (M4-1). */
   scene: {
     spawn(kind: string, position?: Vec3): { id: string; position: Vec3 };
+    /** Drop every spawned object (script re-run/reset, #202). */
+    clear(): void;
   };
   /** Physics bodies + events (M4-2). */
   physics: LumenPhysics;
