@@ -601,3 +601,30 @@ export function bakeProbe(samples = 256, evals = 128) {
     for (let c = 0; c < 3; c++) coeffs[i * 3 + c] = x[i][c];
   return coeffs;
 }
+
+/** Column-major translation matrix. */
+export function translation(x: any, y: any, z: any) {
+  const m = new Float32Array(16);
+  m[0] = 1;
+  m[5] = 1;
+  m[10] = 1;
+  m[15] = 1;
+  m[12] = x;
+  m[13] = y;
+  m[14] = z;
+  return m;
+}
+
+/** Column-major rotation about Y (radians). */
+export function rotationY(angle: any) {
+  const c = Math.cos(angle),
+    s = Math.sin(angle);
+  const m = new Float32Array(16);
+  m[0] = c;
+  m[2] = -s;
+  m[5] = 1;
+  m[8] = s;
+  m[10] = c;
+  m[15] = 1;
+  return m;
+}

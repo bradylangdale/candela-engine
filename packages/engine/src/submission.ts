@@ -43,6 +43,8 @@ export interface SubmissionMesh {
   emissive?: readonly [number, number, number];
   /** Draw as line segments instead of triangles. */
   lines?: boolean;
+  /** Geometry contents change every frame (debug lines); re-upload. */
+  dynamic?: boolean;
 }
 
 /** Point light for the `lit` shading mode. */
@@ -312,10 +314,17 @@ class WebGL2Renderer implements EngineRenderer {
       this.uniforms.set(name, gl.getUniformLocation(prog, name));
   }
 
-  private bufferFor(geo: SubmissionGeometry) {
+  private bufferFor(geo: SubmissionGeometry, dynamic = false) {
     let entry = this.buffers.get(geo);
-    if (entry) return entry;
     const gl = this.gl;
+    if (entry && dynamic) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, entry.vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, geo.data, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, entry.ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.DYNAMIC_DRAW);
+      return entry;
+    }
+    if (entry) return entry;
     const vbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.bufferData(gl.ARRAY_BUFFER, geo.data, gl.STATIC_DRAW);
@@ -353,7 +362,7 @@ class WebGL2Renderer implements EngineRenderer {
       for (let i = 0; i < 9; i++)
         sh.set(u.subarray(52 + i * 4, 55 + i * 4), i * 3);
       gl.uniform3fv(loc("uSh"), sh);
-      const { vbo, ibo } = this.bufferFor(mesh.geometry);
+      const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       for (let a = 0; a < 3; a++) {
         gl.enableVertexAttribArray(a);
@@ -499,8 +508,25 @@ class WebGPURenderer implements EngineRenderer {
     return r;
   }
 
-  private bufferFor(geo: SubmissionGeometry) {
+  private bufferFor(geo: SubmissionGeometry, dynamic = false) {
     let entry = this.buffers.get(geo);
+    if (entry && dynamic) {
+      if (
+        entry.vbo.size >= geo.data.byteLength &&
+        entry.ibo.size >= geo.indices.length * 4
+      ) {
+        this.device.queue.writeBuffer(entry.vbo, 0, geo.data);
+        this.device.queue.writeBuffer(
+          entry.ibo,
+          0,
+          geo.indices instanceof Uint32Array
+            ? geo.indices
+            : new Uint32Array(geo.indices),
+        );
+        return entry;
+      }
+      entry = undefined;
+    }
     if (entry) return entry;
     const usage = { VERTEX: 0x20, INDEX: 0x10, COPY_DST: 0x08 };
     const vbo = this.device.createBuffer({
@@ -553,7 +579,7 @@ class WebGPURenderer implements EngineRenderer {
         layout: this.layout,
         entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
       });
-      const { vbo, ibo } = this.bufferFor(mesh.geometry);
+      const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
       pass.setPipeline(
         this.pipelines.get(mesh.lines ? "line-list" : "triangle-list"),
       );

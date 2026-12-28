@@ -4,7 +4,7 @@
      decision #175 option A); the `lumen` module is injected before user
      code. A Python script spawns a box, moves it to [1.5, 0, 0] and
      rotates it 45° on Y; scene state comes back as Float32Array
-     transferables and is drawn on a 2D canvas. Load hook runs once per
+     transferables and is rendered by the engine submission layer (#204). Load hook runs once per
      loadId (sent twice, counted once); a script error surfaces as a
      bridge error, not a hung worker.
      Contract: window.__lumenPython + window.__lumen report ok, worker
@@ -19,6 +19,7 @@
 <canvas id="scene" width="480" height="270"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
+import { createEngineRenderer, cubeGeometry, groundGeometry, fixedCameraMatrices, multiply, translation, rotationY } from './engine.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const CDN = 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full';
@@ -146,17 +147,27 @@ const tickCount = await send({ kind: 'run', source: "str(globals().get('_ticks',
 const state = demo.state ?? [];
 const boxState = state.find((o) => o.id === demo.result) ?? state[0] ?? null;
 
-// Draw the readback: box at (x mapped to canvas x, floor), rotated by Y.
-const canvas = document.querySelector('#scene');
-const ctx = canvas.getContext('2d');
-ctx.fillStyle = '#111'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-if (boxState) {
-  const cx = 120 + boxState.position[0] * 60, cy = 200;
-  ctx.save(); ctx.translate(cx, cy); ctx.rotate((boxState.rotation[1] * Math.PI) / 180);
-  ctx.fillStyle = '#58a6ff'; ctx.fillRect(-25, -25, 50, 50);
-  ctx.strokeStyle = '#e6edf3'; ctx.strokeRect(-25, -25, 50, 50); ctx.restore();
-  ctx.fillStyle = '#e6edf3'; ctx.font = '12px system-ui';
-  ctx.fillText(`${boxState.id} pos=[${boxState.position.join(', ')}] rotY=${boxState.rotation[1]}°`, cx - 60, cy + 45);
+// Render the readback through the engine (#204): the Python-spawned
+// box at its reported position/rotation, lit, on a ground plane.
+let drawCalls = 0, lane = 'none';
+try {
+  const renderer = await createEngineRenderer(document.querySelector('#scene'), {});
+  lane = renderer.backend;
+  const { eye, vp } = fixedCameraMatrices(null);
+  const meshes = [{ geometry: groundGeometry() }];
+  if (boxState) {
+    const model = multiply(
+      translation(boxState.position[0] * 0.5, 0, 0),
+      rotationY((boxState.rotation[1] * Math.PI) / 180));
+    meshes.push({ geometry: cubeGeometry(0.5), model, color: [0.35, 0.65, 1] });
+  }
+  const stats = renderer.render({ meshes, viewProj: vp, cameraPosition: eye,
+    light: { position: [2, 3, 2], color: [1, 0.9, 0.8], intensity: 2.2 } });
+  drawCalls = stats.drawCalls;
+  window.__lumenSample = () => renderer.sample();
+} catch (e) {
+  lane = 'none';
+  log('render failed: ' + (e?.message ?? e));
 }
 
 let physicsResult = null;
@@ -184,7 +195,7 @@ const report = {
   error: ping.error ?? null,
 };
 window.__lumenPython = report;
-window.__lumen = { ok: report.ok, frame: 1, drawCalls: 1, fps: 0, error: report.error, python: report };
+window.__lumen = { ok: report.ok, frame: 1, drawCalls, fps: 0, lane, error: report.error, python: report };
 log('python:', report.ok ? `ok in ${report.loadMs} ms (worker) / ${endToEndMs} ms end-to-end, version=${report.version}` : 'failed: ' + report.error);
 log('spawn:', JSON.stringify(report.finalPosition), 'rot:', JSON.stringify(report.finalRotation), 'loadHookCount:', report.loadHookCount);
 log('error case:', report.errorCase);
