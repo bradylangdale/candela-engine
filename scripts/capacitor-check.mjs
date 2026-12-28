@@ -60,7 +60,7 @@ for (const f of ['index.html', 'demo.html', 'm4-demo.html', 'suzanne.gltf', 'Suz
   'physics-sandbox.py', 'light-playground.py'])
   if (!existsSync(join(www, f))) fail(`staged www missing ${f}`);
 const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
-  e.isDirectory() ? (['node_modules', 'www', 'build'].includes(e.name) ? [] : walk(join(d, e.name)))
+  e.isDirectory() ? (['node_modules', 'www', 'build', 'assets'].includes(e.name) ? [] : walk(join(d, e.name)))
     : [join(d, e.name)]);
 for (const f of walk(join(root, 'apps', 'mobile'))) {
   if (/(^|\/)demo\.html$/.test(f) || /(^|\/)shared\.js$/.test(f) || /(^|\/)m4-demo\.html$/.test(f))
