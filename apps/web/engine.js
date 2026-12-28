@@ -403,9 +403,15 @@ class WebGPURenderer {
         if (!nav?.gpu)
             throw new Error("no navigator.gpu");
         let adapter = knownAdapter ?? null;
-        for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
-            adapter = await nav.gpu.requestAdapter();
-            if (!adapter && attempt < 3)
+        // Cold SwiftShader GPU process can return null for a few
+        // seconds (visual-gate presented lane initError in CI).
+        for (let attempt = 1; attempt <= 8 && !adapter; attempt++) {
+            adapter =
+                (await nav.gpu.requestAdapter().catch(() => null)) ??
+                    (await nav.gpu
+                        .requestAdapter({ powerPreference: "low-power" })
+                        .catch(() => null));
+            if (!adapter && attempt < 8)
                 await new Promise((r) => setTimeout(r, 500));
         }
         if (!adapter)
@@ -706,9 +712,9 @@ export async function createEngineRenderer(canvas, options = {}) {
     // (the m4 webgpu-vulkan lane fell back to WebGL2 in CI); retry
     // like WebGPURenderer.create does before deciding fallback.
     let adapter = null;
-    for (let attempt = 1; attempt <= 3 && nav?.gpu && !adapter; attempt++) {
+    for (let attempt = 1; attempt <= 8 && nav?.gpu && !adapter; attempt++) {
         adapter = await nav.gpu.requestAdapter().catch(() => null);
-        if (!adapter && attempt < 3)
+        if (!adapter && attempt < 8)
             await new Promise((r) => setTimeout(r, 500));
     }
     if (!adapter)
