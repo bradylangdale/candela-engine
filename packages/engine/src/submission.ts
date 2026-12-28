@@ -70,7 +70,8 @@ export interface SubmissionLight {
 }
 
 /** Shading mode for a scene. */
-export type SubmissionShading = "lit" | "unlit" | "sh2" | "ibl" | "combined" | "pbr";
+export type SubmissionShading =
+  "lit" | "unlit" | "sh2" | "ibl" | "combined" | "pbr";
 
 /** Everything needed to submit one frame. */
 export interface SubmissionScene {
@@ -116,7 +117,10 @@ export interface SubmissionScene {
 /** PBR scene lighting: point-light cluster, env, fill directional. */
 export interface SubmissionPBR {
   /** Up to 8 point lights. */
-  pointLights: { position: readonly [number, number, number]; color: readonly [number, number, number] }[];
+  pointLights: {
+    position: readonly [number, number, number];
+    color: readonly [number, number, number];
+  }[];
   /** Point-light cutoff radius. */
   lightRadius: number;
   /** Uniform HDR env radiance. */
@@ -169,6 +173,15 @@ export interface SubmissionSSAO {
 export interface EngineRendererOptions {
   /** Force a lane; omitted = WebGPU-preferred with WebGL2 fallback. */
   api?: SubmissionBackend;
+  /**
+   * WebGPU only: after the first sample() completes, draw to the
+   * canvas swapchain instead of the offscreen frameTex (default
+   * true). Presentation is deferred until readback is done because
+   * any getCurrentTexture() call permanently breaks later mapAsync
+   * on Dawn/SwiftShader. Gates that only read sample() may set
+   * false, but demos must demo the engine on screen.
+   */
+  present?: boolean;
 }
 
 /** Pixel readback result, RGBA rows top-to-bottom. */
@@ -185,18 +198,29 @@ export interface SubmissionSample {
 export interface EngineRenderer {
   /** Lane actually in use. */
   readonly backend: SubmissionBackend;
+  /** Canvas colour format in use (WebGPU preferred format; WebGL2: rgba8). */
+  format: string;
+  /** Frames successfully presented to the canvas. */
+  readonly presentCount: number;
   /**
    * Submit one frame; returns total draw calls + triangles
-   * (shadow/AO passes included) plus main-pass-only counts.
+   * (shadow/AO passes included), main-pass-only counts, and
+   * whether it was presented to the canvas.
    */
   render(scene: SubmissionScene): {
     drawCalls: number;
     triangles: number;
     mainDrawCalls: number;
     mainTriangles: number;
+    presented: boolean;
   };
   /** Backend info strings (version/vendor/renderer when known). */
-  info(): { backend: SubmissionBackend; version?: string; vendor?: string; renderer?: string };
+  info(): {
+    backend: SubmissionBackend;
+    version?: string;
+    vendor?: string;
+    renderer?: string;
+  };
   /** Read back the last rendered scene's pixels. */
   sample(): Promise<SubmissionSample>;
   /** Last backend error string, or null. */
@@ -663,6 +687,8 @@ export function packPBRUniforms(pbr: SubmissionPBR | undefined): Float32Array {
 
 class WebGL2Renderer implements EngineRenderer {
   readonly backend: SubmissionBackend = "webgl2";
+  readonly format = "rgba8unorm";
+  presentCount = 0;
   private gl: any;
   private canvas: any;
   private program: any;
@@ -815,8 +841,7 @@ void main() { fragColor = vec4(1.0); }`,
 
   private ensureShadowMaps(resolution: number) {
     const gl = this.gl;
-    if (this.shadowRes === resolution && this.shadowMaps.length === 6)
-      return;
+    if (this.shadowRes === resolution && this.shadowMaps.length === 6) return;
     for (const { tex, fbo } of this.shadowMaps) {
       gl.deleteTexture(tex);
       gl.deleteFramebuffer(fbo);
@@ -827,8 +852,15 @@ void main() { fragColor = vec4(1.0); }`,
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(
-        gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, resolution, resolution, 0,
-        gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null,
+        gl.TEXTURE_2D,
+        0,
+        gl.DEPTH_COMPONENT16,
+        resolution,
+        resolution,
+        0,
+        gl.DEPTH_COMPONENT,
+        gl.UNSIGNED_SHORT,
+        null,
       );
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -837,7 +869,11 @@ void main() { fragColor = vec4(1.0); }`,
       const fbo = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(
-        gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0,
+        gl.FRAMEBUFFER,
+        gl.DEPTH_ATTACHMENT,
+        gl.TEXTURE_2D,
+        tex,
+        0,
       );
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       this.shadowMaps.push({ tex, fbo });
@@ -953,6 +989,10 @@ void main() { fragColor = vec4(1.0); }`,
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.envTexture(scene.envChain));
       gl.uniform1i(loc("uEnvTex"), 0);
+      // Shadow sampler uniforms default to unit 0; leaving them there
+      // when the scene has no CSM puts sampler2D and samplerCube on the
+      // same unit -> GL_INVALID_OPERATION on every draw. Always assign.
+      for (let i = 0; i < 6; i++) gl.uniform1i(loc(`uShadowMaps[${i}]`), 1 + i);
       if (scene.csm) {
         const c = packCSMUniforms(scene.csm);
         gl.uniformMatrix4fv(loc("uShadowView"), false, c.subarray(0, 16));
@@ -994,11 +1034,13 @@ void main() { fragColor = vec4(1.0); }`,
     }
     const err = gl.getError();
     this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
+    this.presentCount++;
     return {
       drawCalls: scene.meshes.length + (scene.csm ? 6 : 0),
       triangles: triangles + shadowTriangles,
       mainDrawCalls: scene.meshes.length,
       mainTriangles: triangles,
+      presented: true,
     };
   }
 
@@ -1034,10 +1076,20 @@ void main() { fragColor = vec4(1.0); }`,
 
 class WebGPURenderer implements EngineRenderer {
   readonly backend: SubmissionBackend = "webgpu";
+  presentCount = 0;
   private canvas: any;
   private device: any;
   private context: any;
-  private format: string;
+  format: string;
+  private presentEnabled = true;
+  // Dawn/SwiftShader: any getCurrentTexture() call permanently breaks
+  // every later mapAsync ("valid external Instance reference no longer
+  // exists" — probed: second call, re-configure, and 200ms wait all
+  // still fail). So presentation and readback are mutually exclusive
+  // per context lifetime: render() blits to the swapchain only after
+  // the first sample() has completed. Gates sample first, then
+  // presents flow; a demo that never samples stays frameTex-only.
+  private hasSampled = false;
   private pipelines = new Map<string, any>();
   private layout: any;
   private depthTex: any;
@@ -1056,6 +1108,12 @@ class WebGPURenderer implements EngineRenderer {
   private dummyEnv: any;
   private lastScene: SubmissionScene | null = null;
   private lastError: string | null = null;
+  // Pauses render() while sample() copies/maps: Dawn on the
+  // SwiftShader-Vulkan lane breaks every later mapAsync once
+  // getCurrentTexture() is called, so a racing RAF render submit
+  // aborts the map with "A valid external Instance reference no
+  // longer exists".
+  private sampling = false;
 
   private constructor(canvas: any) {
     this.canvas = canvas;
@@ -1065,6 +1123,7 @@ class WebGPURenderer implements EngineRenderer {
   static async create(
     canvas: any,
     knownAdapter?: any,
+    present = true,
   ): Promise<WebGPURenderer> {
     const nav = (globalThis as any).navigator;
     if (!nav?.gpu) throw new Error("no navigator.gpu");
@@ -1075,6 +1134,7 @@ class WebGPURenderer implements EngineRenderer {
     }
     if (!adapter) throw new Error("no adapter");
     const r = new WebGPURenderer(canvas);
+    r.presentEnabled = present;
     r.device = await adapter.requestDevice();
     r.device.addEventListener("uncapturederror", (e: any) => {
       r.lastError = e.error?.message ?? "uncapturederror";
@@ -1207,9 +1267,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
   return u.shadowVP * u.model * vec4f(position, 1.0); }`,
     });
     r.depthLayout = r.device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: 0x1, buffer: { type: "uniform" } },
-      ],
+      entries: [{ binding: 0, visibility: 0x1, buffer: { type: "uniform" } }],
     });
     r.depthPipeline = r.device.createRenderPipeline({
       layout: r.device.createPipelineLayout({
@@ -1221,9 +1279,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
         buffers: [
           {
             arrayStride: 36,
-            attributes: [
-              { format: "float32x3", offset: 0, shaderLocation: 0 },
-            ],
+            attributes: [{ format: "float32x3", offset: 0, shaderLocation: 0 }],
           },
         ],
       },
@@ -1528,34 +1584,73 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
 
   render(scene: SubmissionScene) {
     this.lastScene = scene;
-    // Render to the offscreen frame texture, then blit via a second
-    // pass is unnecessary: draw straight to the canvas texture, and
-    // keep frameTex for sample() re-render (canvas textures recycle
-    // in headless Chrome — the M4 lesson).
+    if (this.sampling)
+      return {
+        drawCalls: 0,
+        triangles: 0,
+        mainDrawCalls: 0,
+        mainTriangles: 0,
+        presented: false,
+      };
+    // Draw to the offscreen frameTex first — never draw directly to
+    // getCurrentTexture() — then, once a sample() has completed, draw
+    // directly to the swapchain instead. sample() re-draws frameTex
+    // and copies it without touching the swapchain, so the
+    // Dawn/SwiftShader mapAsync poison (any getCurrentTexture()
+    // breaks all later mapAsync) only bites after readback is done.
+    // Presentation draws directly to getCurrentTexture(): a
+    // copyTextureToTexture blit composites as solid white in this
+    // Dawn build (no present() on GPUCanvasContext, Chrome 159),
+    // so only a direct render target flushes the surface.
+    let presentTarget = null;
+    if (this.presentEnabled && this.hasSampled) {
+      try {
+        presentTarget = this.context.getCurrentTexture();
+      } catch (e) {
+        this.lastError = String(e instanceof Error ? e.message : e);
+      }
+    }
     const { encoder, triangles } = this.draw(
       scene,
-      this.context.getCurrentTexture(),
+      presentTarget ?? this.frameTex,
     );
     this.device.queue.submit([encoder.finish()]);
+    if (presentTarget) this.presentCount++;
     return {
-      drawCalls: scene.meshes.length + (scene.csm ? 6 : 0) + (scene.ssao ? 1 : 0),
+      drawCalls:
+        scene.meshes.length + (scene.csm ? 6 : 0) + (scene.ssao ? 1 : 0),
       triangles,
       mainDrawCalls: scene.meshes.length,
-      mainTriangles: triangles - (scene.ssao ? 1 : 0) -
+      mainTriangles:
+        triangles -
+        (scene.ssao ? 1 : 0) -
         (scene.csm
           ? scene.meshes.reduce(
               (a, m) => a + (m.lines ? 0 : m.geometry.indices.length / 3),
               0,
             ) * 6
           : 0),
+      presented: presentTarget !== null,
     };
   }
 
   async sample(): Promise<SubmissionSample> {
     if (!this.lastScene) throw new Error("sample before render");
+    this.sampling = true;
+    try {
+      const result = await this.sampleInner();
+      this.hasSampled = true;
+      return result;
+    } finally {
+      this.sampling = false;
+    }
+  }
+
+  private async sampleInner(): Promise<SubmissionSample> {
+    const scene = this.lastScene!;
     const w = this.canvas.width,
       h = this.canvas.height;
-    const { encoder } = this.draw(this.lastScene, this.frameTex);
+    const { encoder } = this.draw(scene, this.frameTex);
     const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
     const buffer = this.device.createBuffer({
       size: bytesPerRow * h,
@@ -1604,7 +1699,8 @@ export async function createEngineRenderer(
   options: EngineRendererOptions = {},
 ): Promise<EngineRenderer> {
   if (options.api === "webgl2") return new WebGL2Renderer(canvas);
-  if (options.api === "webgpu") return WebGPURenderer.create(canvas);
+  if (options.api === "webgpu")
+    return WebGPURenderer.create(canvas, undefined, options.present ?? true);
   // Probe for an adapter before claiming the canvas: once a canvas
   // has a WebGPU context it can never vend a WebGL2 one, so fallback
   // must be decided before getContext('webgpu').
@@ -1613,7 +1709,7 @@ export async function createEngineRenderer(
     ? await nav.gpu.requestAdapter().catch(() => null)
     : null;
   if (!adapter) return new WebGL2Renderer(canvas);
-  return WebGPURenderer.create(canvas, adapter);
+  return WebGPURenderer.create(canvas, adapter, options.present ?? true);
 }
 
 /**
@@ -1626,36 +1722,60 @@ export async function probeWebGPU(): Promise<any> {
   const navigator: any = (globalThis as any).navigator;
   const GPUBufferUsage: any = (globalThis as any).GPUBufferUsage;
   const GPUMapMode: any = (globalThis as any).GPUMapMode;
-  if (!('gpu' in navigator)) return { present: false, reason: 'navigator.gpu missing' };
-  const powerPreference = 'high-performance';
+  if (!("gpu" in navigator))
+    return { present: false, reason: "navigator.gpu missing" };
+  const powerPreference = "high-performance";
   let adapter = null;
   for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
-    try { adapter = await navigator.gpu.requestAdapter({ powerPreference }); }
-    catch (e: any) { adapter = null; }
-    if (!adapter && attempt < 3) await new Promise(r => setTimeout(r, 250));
+    try {
+      adapter = await navigator.gpu.requestAdapter({ powerPreference });
+    } catch (e: any) {
+      adapter = null;
+    }
+    if (!adapter && attempt < 3) await new Promise((r) => setTimeout(r, 250));
   }
-  if (!adapter) return { present: false, powerPreference,
-    reason: `requestAdapter() returned null after 3 attempts — cold-start GPU process, missing Vulkan loader/ICD, or missing --enable-unsafe-webgpu / --use-webgpu-adapter flags (not "no WebGPU")` };
+  if (!adapter)
+    return {
+      present: false,
+      powerPreference,
+      reason: `requestAdapter() returned null after 3 attempts — cold-start GPU process, missing Vulkan loader/ICD, or missing --enable-unsafe-webgpu / --use-webgpu-adapter flags (not "no WebGPU")`,
+    };
   const info = adapter.info ?? {};
-  const summary = { present: true, powerPreference,
-    vendor: info.vendor ?? null, device: info.device ?? null,
+  const summary = {
+    present: true,
+    powerPreference,
+    vendor: info.vendor ?? null,
+    device: info.device ?? null,
     architecture: info.architecture ?? null,
-    isFallbackAdapter: adapter.isFallbackAdapter ?? null };
-  let device;
-  try { device = await adapter.requestDevice(); }
-  catch (e: any) { return { ...summary, device: false, error: 'requestDevice: ' + e.message }; }
+    isFallbackAdapter: adapter.isFallbackAdapter ?? null,
+  };
+  let device: any;
+  try {
+    device = await adapter.requestDevice();
+  } catch (e: any) {
+    return { ...summary, device: false, error: `requestDevice: ${e.message}` };
+  }
   const errors = [];
   let lostReason = null;
-  device.lost.then((info: any) => { lostReason = info.reason ?? 'device lost'; });
-  device.addEventListener('uncaptured-error', (e: any) => errors.push('uncaptured-error: ' + e.error.message));
-  device.pushErrorScope('validation');
-  let buffer;
+  device.lost.then((info: any) => {
+    lostReason = info.reason ?? "device lost";
+  });
+  device.addEventListener("uncaptured-error", (e: any) =>
+    errors.push(`uncaptured-error: ${e.error.message}`),
+  );
+  device.pushErrorScope("validation");
+  let buffer: any;
   try {
-    buffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    buffer = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
     device.queue.writeBuffer(buffer, 0, new Uint8Array([1, 2, 3, 4]));
-  } catch (e: any) { errors.push('setup: ' + e.message); }
+  } catch (e: any) {
+    errors.push(`setup: ${e.message}`);
+  }
   const scopeError = await device.popErrorScope();
-  if (scopeError) errors.push('validation: ' + scopeError.message);
+  if (scopeError) errors.push(`validation: ${scopeError.message}`);
   let readback = null;
   if (buffer && !errors.length) {
     try {
@@ -1663,7 +1783,9 @@ export async function probeWebGPU(): Promise<any> {
       await buffer.mapAsync(GPUMapMode.READ);
       readback = [...new Uint8Array(buffer.getMappedRange())];
       buffer.unmap();
-    } catch (e: any) { errors.push('readback: ' + e.message); }
+    } catch (e: any) {
+      errors.push(`readback: ${e.message}`);
+    }
   }
   if (buffer) buffer.destroy();
   return { ...summary, device: true, errors, readback, deviceLost: lostReason };
@@ -1704,16 +1826,27 @@ function matLookAt(eye: number[], target: number[], up: number[]): any {
     r[0]! * f[1]! - r[1]! * f[0]!,
   ];
   const m = new Float32Array(16);
-  m[0] = r[0]!; m[4] = r[1]!; m[8] = r[2]!;
-  m[1] = u[0]!; m[5] = u[1]!; m[9] = u[2]!;
-  m[2] = -f[0]!; m[6] = -f[1]!; m[10] = -f[2]!;
+  m[0] = r[0]!;
+  m[4] = r[1]!;
+  m[8] = r[2]!;
+  m[1] = u[0]!;
+  m[5] = u[1]!;
+  m[9] = u[2]!;
+  m[2] = -f[0]!;
+  m[6] = -f[1]!;
+  m[10] = -f[2]!;
   m[12] = -(r[0]! * eye[0]! + r[1]! * eye[1]! + r[2]! * eye[2]!);
   m[13] = -(u[0]! * eye[0]! + u[1]! * eye[1]! + u[2]! * eye[2]!);
   m[14] = f[0]! * eye[0]! + f[1]! * eye[1]! + f[2]! * eye[2]!;
   m[15] = 1;
   return m;
 }
-function matPerspective(fovY: number, aspect: number, near: number, far: number): any {
+function matPerspective(
+  fovY: number,
+  aspect: number,
+  near: number,
+  far: number,
+): any {
   const f = 1 / Math.tan(fovY / 2);
   const m = new Float32Array(16);
   m[0] = f / aspect;
@@ -1725,14 +1858,63 @@ function matPerspective(fovY: number, aspect: number, near: number, far: number)
 }
 function boxPositions(h: number): { data: Float32Array; indices: Uint16Array } {
   const faces: [number[], number[][]][] = [
-    [[0, 0, 1], [[-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]]],
-    [[0, 0, -1], [[h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h]]],
-    [[1, 0, 0], [[h, -h, h], [h, -h, -h], [h, h, -h], [h, h, h]]],
-    [[-1, 0, 0], [[-h, -h, -h], [-h, -h, h], [-h, h, h], [-h, h, -h]]],
-    [[0, 1, 0], [[-h, h, h], [h, h, h], [h, h, -h], [-h, h, -h]]],
-    [[0, -1, 0], [[h, -h, -h], [h, -h, h], [-h, -h, -h], [-h, -h, h]]],
+    [
+      [0, 0, 1],
+      [
+        [-h, -h, h],
+        [h, -h, h],
+        [h, h, h],
+        [-h, h, h],
+      ],
+    ],
+    [
+      [0, 0, -1],
+      [
+        [h, -h, -h],
+        [-h, -h, -h],
+        [-h, h, -h],
+        [h, h, -h],
+      ],
+    ],
+    [
+      [1, 0, 0],
+      [
+        [h, -h, h],
+        [h, -h, -h],
+        [h, h, -h],
+        [h, h, h],
+      ],
+    ],
+    [
+      [-1, 0, 0],
+      [
+        [-h, -h, -h],
+        [-h, -h, h],
+        [-h, h, h],
+        [-h, h, -h],
+      ],
+    ],
+    [
+      [0, 1, 0],
+      [
+        [-h, h, h],
+        [h, h, h],
+        [h, h, -h],
+        [-h, h, -h],
+      ],
+    ],
+    [
+      [0, -1, 0],
+      [
+        [h, -h, -h],
+        [h, -h, h],
+        [-h, -h, -h],
+        [-h, -h, h],
+      ],
+    ],
   ];
-  const pos: number[] = [], idx: number[] = [];
+  const pos: number[] = [],
+    idx: number[] = [];
   for (const [, corners] of faces) {
     const base = pos.length / 3;
     for (const c of corners) pos.push(...c);
@@ -1746,60 +1928,164 @@ export async function webgpuShadowProof(): Promise<any> {
   const GPUMapMode: any = (globalThis as any).GPUMapMode;
   const GPUShaderStage: any = (globalThis as any).GPUShaderStage;
   const GPUTextureUsage: any = (globalThis as any).GPUTextureUsage;
-  if (!('gpu' in navigator)) return { present: false, reason: 'navigator.gpu missing' };
+  if (!("gpu" in navigator))
+    return { present: false, reason: "navigator.gpu missing" };
   let adapter = null;
   for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
-    try { adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); }
-    catch (e: any) { adapter = null; }
-    if (!adapter && attempt < 3) await new Promise(r => setTimeout(r, 250));
+    try {
+      adapter = await navigator.gpu.requestAdapter({
+        powerPreference: "high-performance",
+      });
+    } catch (e: any) {
+      adapter = null;
+    }
+    if (!adapter && attempt < 3) await new Promise((r) => setTimeout(r, 250));
   }
-  if (!adapter) return { present: false, reason: 'requestAdapter() returned null after 3 attempts' };
-  const info = adapter.info ?? {};
-  let device;
-  try { device = await adapter.requestDevice(); }
-  catch (e: any) { return { present: true, device: false, error: 'requestDevice: ' + e.message }; }
-  const errors = [];
-  device.addEventListener('uncaptured-error', (e: any) => errors.push('uncaptured-error: ' + e.error.message));
-  device.pushErrorScope('validation');
-  try {
-    const W = 256, H = 144, SHADOW_RES = 256;
-    const orthoLocal = (l: number, r: number, b: number, t: number, n: number, f: number) => {
-      const m = new Float32Array(16);
-      m[0] = 2 / (r - l); m[5] = 2 / (t - b); m[10] = -2 / (f - n);
-      m[12] = -(r + l) / (r - l); m[13] = -(t + b) / (t - b);
-      m[14] = -(f + n) / (f - n); m[15] = 1; return m;
+  if (!adapter)
+    return {
+      present: false,
+      reason: "requestAdapter() returned null after 3 attempts",
     };
-    const identity = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
-    const translation = (x: number, y: number, z: number) => { const m = identity.slice(); m[12] = x; m[13] = y; m[14] = z; return m; };
-    const flipY = (m: any) => { const o = m.slice(); for (const i of [1, 5, 9, 13]) o[i] = -o[i]; return o; };
-    const shadowVP = matMul(orthoLocal(-5, 5, -5, 5, 0.1, 20), matLookAt([4, 6, 4], [0, 0, 0], [0, 1, 0]));
-    const viewProj = flipY(matMul(matPerspective(Math.PI / 3, W / H, 0.1, 100),
-      matLookAt([0, 4.5, 7], [0, 0, 0], [0, 1, 0])));
+  const info = adapter.info ?? {};
+  let device: any;
+  try {
+    device = await adapter.requestDevice();
+  } catch (e: any) {
+    return {
+      present: true,
+      device: false,
+      error: `requestDevice: ${e.message}`,
+    };
+  }
+  const errors = [];
+  device.addEventListener("uncaptured-error", (e: any) =>
+    errors.push(`uncaptured-error: ${e.error.message}`),
+  );
+  device.pushErrorScope("validation");
+  try {
+    const W = 256,
+      H = 144,
+      SHADOW_RES = 256;
+    const orthoLocal = (
+      l: number,
+      r: number,
+      b: number,
+      t: number,
+      n: number,
+      f: number,
+    ) => {
+      const m = new Float32Array(16);
+      m[0] = 2 / (r - l);
+      m[5] = 2 / (t - b);
+      m[10] = -2 / (f - n);
+      m[12] = -(r + l) / (r - l);
+      m[13] = -(t + b) / (t - b);
+      m[14] = -(f + n) / (f - n);
+      m[15] = 1;
+      return m;
+    };
+    const identity = new Float32Array([
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+    ]);
+    const translation = (x: number, y: number, z: number) => {
+      const m = identity.slice();
+      m[12] = x;
+      m[13] = y;
+      m[14] = z;
+      return m;
+    };
+    const flipY = (m: any) => {
+      const o = m.slice();
+      for (const i of [1, 5, 9, 13]) o[i] = -o[i];
+      return o;
+    };
+    const shadowVP = matMul(
+      orthoLocal(-5, 5, -5, 5, 0.1, 20),
+      matLookAt([4, 6, 4], [0, 0, 0], [0, 1, 0]),
+    );
+    const viewProj = flipY(
+      matMul(
+        matPerspective(Math.PI / 3, W / H, 0.1, 100),
+        matLookAt([0, 4.5, 7], [0, 0, 0], [0, 1, 0]),
+      ),
+    );
     // Positions-only cube (cubeGeometry from shared.js is interleaved
     // pos+normal+faceColor, stride 9 — .data alias).
     const box = boxPositions(0.7);
     const cubePos = box.data;
     const groundPos = new Float32Array([
-      -4, 0, -4,  4, 0, -4,  4, 0, 4,  -4, 0, 4,
+      -4, 0, -4, 4, 0, -4, 4, 0, 4, -4, 0, 4,
     ]);
     const groundIdx = new Uint16Array([0, 2, 1, 0, 3, 2]);
-    const mkBuf = (data: any, usage: any) => device.createBuffer({ size: data.byteLength, usage, mappedAtCreation: true });
-    const put = (buf: any, data: any) => new Float32Array(buf.getMappedRange()).set(data);
-    const cubeVB = mkBuf(cubePos, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST); put(cubeVB, cubePos); cubeVB.unmap();
-    const groundVB = mkBuf(groundPos, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST); put(groundVB, groundPos); groundVB.unmap();
-    const cubeIB = mkBuf(new Uint16Array(box.indices), GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST);
-    new Uint8Array(cubeIB.getMappedRange()).set(new Uint8Array(new Uint16Array(box.indices).buffer)); cubeIB.unmap();
-    const groundIB = mkBuf(groundIdx, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST);
-    new Uint8Array(groundIB.getMappedRange()).set(new Uint8Array(groundIdx.buffer)); groundIB.unmap();
-    const uniformBuffer = (viewProjMat: any, shadowVPMat: any, model: any, isShadow: any) => {
+    const mkBuf = (data: any, usage: any) =>
+      device.createBuffer({
+        size: data.byteLength,
+        usage,
+        mappedAtCreation: true,
+      });
+    const put = (buf: any, data: any) =>
+      new Float32Array(buf.getMappedRange()).set(data);
+    const cubeVB = mkBuf(
+      cubePos,
+      GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    );
+    put(cubeVB, cubePos);
+    cubeVB.unmap();
+    const groundVB = mkBuf(
+      groundPos,
+      GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    );
+    put(groundVB, groundPos);
+    groundVB.unmap();
+    const cubeIB = mkBuf(
+      new Uint16Array(box.indices),
+      GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    );
+    new Uint8Array(cubeIB.getMappedRange()).set(
+      new Uint8Array(new Uint16Array(box.indices).buffer),
+    );
+    cubeIB.unmap();
+    const groundIB = mkBuf(
+      groundIdx,
+      GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    );
+    new Uint8Array(groundIB.getMappedRange()).set(
+      new Uint8Array(groundIdx.buffer),
+    );
+    groundIB.unmap();
+    const uniformBuffer = (
+      viewProjMat: any,
+      shadowVPMat: any,
+      model: any,
+      isShadow: any,
+    ) => {
       const data = new Float32Array(52); // padded to a multiple of 16 bytes
-      data.set(viewProjMat, 0); data.set(shadowVPMat, 16); data.set(model, 32); data[48] = isShadow ? 1 : 0;
-      const buf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, mappedAtCreation: true });
-      new Float32Array(buf.getMappedRange()).set(data); buf.unmap(); return buf;
+      data.set(viewProjMat, 0);
+      data.set(shadowVPMat, 16);
+      data.set(model, 32);
+      data[48] = isShadow ? 1 : 0;
+      const buf = device.createBuffer({
+        size: 208,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        mappedAtCreation: true,
+      });
+      new Float32Array(buf.getMappedRange()).set(data);
+      buf.unmap();
+      return buf;
     };
-    const shadowUniforms = uniformBuffer(shadowVP, shadowVP, translation(0, 0.7, 0), true);
+    const shadowUniforms = uniformBuffer(
+      shadowVP,
+      shadowVP,
+      translation(0, 0.7, 0),
+      true,
+    );
     const groundUniforms = uniformBuffer(viewProj, shadowVP, identity, false);
-    const cubeUniforms = uniformBuffer(viewProj, shadowVP, translation(0, 0.7, 0), false);
+    const cubeUniforms = uniformBuffer(
+      viewProj,
+      shadowVP,
+      translation(0, 0.7, 0),
+      false,
+    );
     const vs = `
       struct Uniforms { viewProj: mat4x4f, shadowVP: mat4x4f, model: mat4x4f, isShadow: f32 };
       @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -1845,83 +2131,213 @@ export async function webgpuShadowProof(): Promise<any> {
     const cubeFs = `@fragment fn cubeFS() -> @location(0) vec4<f32> { return vec4<f32>(0.9, 0.2, 0.2, 1.0); }`;
     const vertexState = {
       module: device.createShaderModule({ code: vs }),
-      entryPoint: 'vs',
-      buffers: [{ arrayStride: 12, attributes: [{ format: 'float32x3', offset: 0, shaderLocation: 0 }] }],
+      entryPoint: "vs",
+      buffers: [
+        {
+          arrayStride: 12,
+          attributes: [{ format: "float32x3", offset: 0, shaderLocation: 0 }],
+        },
+      ],
     };
-    const depthLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
-    const groundLayout = device.createBindGroupLayout({ entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-    ] });
-    const depthPipeline = device.createRenderPipeline({ label: 'depth', layout: device.createPipelineLayout({ bindGroupLayouts: [depthLayout] }),
-      vertex: vertexState, fragment: { module: device.createShaderModule({ code: depthFs }), entryPoint: 'depthFS', targets: [{ format: 'rgba8unorm' }] },
-      primitive: { topology: 'triangle-list' } });
-    const groundPipeline = device.createRenderPipeline({ label: 'ground', layout: device.createPipelineLayout({ bindGroupLayouts: [groundLayout] }),
-      vertex: vertexState, fragment: { module: device.createShaderModule({ code: groundFs }), entryPoint: 'groundFS', targets: [{ format: 'rgba8unorm' }] },
-      primitive: { topology: 'triangle-list' } });
-    const cubePipeline = device.createRenderPipeline({ label: 'cube', layout: device.createPipelineLayout({ bindGroupLayouts: [depthLayout] }),
-      vertex: vertexState, fragment: { module: device.createShaderModule({ code: cubeFs }), entryPoint: 'cubeFS', targets: [{ format: 'rgba8unorm' }] },
-      primitive: { topology: 'triangle-list' } });
-    const shadowTex = device.createTexture({ size: { width: SHADOW_RES, height: SHADOW_RES }, format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
-    const target = device.createTexture({ size: { width: W, height: H }, format: 'rgba8unorm',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-    const sampler = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
-    const shadowGroup = device.createBindGroup({ layout: depthLayout, entries: [{ binding: 0, resource: { buffer: shadowUniforms } }] });
-    const groundGroup = device.createBindGroup({ layout: groundLayout, entries: [
-      { binding: 0, resource: { buffer: groundUniforms } },
-      { binding: 1, resource: shadowTex.createView() },
-      { binding: 2, resource: sampler },
-    ] });
-    const cubeGroup = device.createBindGroup({ layout: depthLayout, entries: [{ binding: 0, resource: { buffer: cubeUniforms } }] });
+    const depthLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: {},
+        },
+      ],
+    });
+    const groundLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: {},
+        },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      ],
+    });
+    const depthPipeline = device.createRenderPipeline({
+      label: "depth",
+      layout: device.createPipelineLayout({ bindGroupLayouts: [depthLayout] }),
+      vertex: vertexState,
+      fragment: {
+        module: device.createShaderModule({ code: depthFs }),
+        entryPoint: "depthFS",
+        targets: [{ format: "rgba8unorm" }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+    const groundPipeline = device.createRenderPipeline({
+      label: "ground",
+      layout: device.createPipelineLayout({ bindGroupLayouts: [groundLayout] }),
+      vertex: vertexState,
+      fragment: {
+        module: device.createShaderModule({ code: groundFs }),
+        entryPoint: "groundFS",
+        targets: [{ format: "rgba8unorm" }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+    const cubePipeline = device.createRenderPipeline({
+      label: "cube",
+      layout: device.createPipelineLayout({ bindGroupLayouts: [depthLayout] }),
+      vertex: vertexState,
+      fragment: {
+        module: device.createShaderModule({ code: cubeFs }),
+        entryPoint: "cubeFS",
+        targets: [{ format: "rgba8unorm" }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+    const shadowTex = device.createTexture({
+      size: { width: SHADOW_RES, height: SHADOW_RES },
+      format: "rgba8unorm",
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const target = device.createTexture({
+      size: { width: W, height: H },
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const sampler = device.createSampler({
+      magFilter: "nearest",
+      minFilter: "nearest",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+    });
+    const shadowGroup = device.createBindGroup({
+      layout: depthLayout,
+      entries: [{ binding: 0, resource: { buffer: shadowUniforms } }],
+    });
+    const groundGroup = device.createBindGroup({
+      layout: groundLayout,
+      entries: [
+        { binding: 0, resource: { buffer: groundUniforms } },
+        { binding: 1, resource: shadowTex.createView() },
+        { binding: 2, resource: sampler },
+      ],
+    });
+    const cubeGroup = device.createBindGroup({
+      layout: depthLayout,
+      entries: [{ binding: 0, resource: { buffer: cubeUniforms } }],
+    });
     const enc = device.createCommandEncoder();
-    const shadowPass = enc.beginRenderPass({ label: 'shadow',
-      colorAttachments: [{ view: shadowTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 1] }],
+    const shadowPass = enc.beginRenderPass({
+      label: "shadow",
+      colorAttachments: [
+        {
+          view: shadowTex.createView(),
+          loadOp: "clear",
+          storeOp: "store",
+          clearValue: [1, 0, 0, 1],
+        },
+      ],
     });
     shadowPass.setPipeline(depthPipeline);
     shadowPass.setBindGroup(0, shadowGroup);
     shadowPass.setVertexBuffer(0, cubeVB);
-    shadowPass.setIndexBuffer(cubeIB, 'uint16');
+    shadowPass.setIndexBuffer(cubeIB, "uint16");
     shadowPass.drawIndexed(36, 1, 0);
     shadowPass.end();
-    const mainPass = enc.beginRenderPass({ label: 'main',
-      colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+    const mainPass = enc.beginRenderPass({
+      label: "main",
+      colorAttachments: [
+        {
+          view: target.createView(),
+          loadOp: "clear",
+          storeOp: "store",
+          clearValue: [0, 0, 0, 1],
+        },
+      ],
     });
     mainPass.setPipeline(groundPipeline);
     mainPass.setBindGroup(0, groundGroup);
     mainPass.setVertexBuffer(0, groundVB);
-    mainPass.setIndexBuffer(groundIB, 'uint16');
+    mainPass.setIndexBuffer(groundIB, "uint16");
     mainPass.drawIndexed(6, 1, 0);
     mainPass.setPipeline(cubePipeline);
     mainPass.setBindGroup(0, cubeGroup);
     mainPass.setVertexBuffer(0, cubeVB);
-    mainPass.setIndexBuffer(cubeIB, 'uint16');
+    mainPass.setIndexBuffer(cubeIB, "uint16");
     mainPass.drawIndexed(36, 1, 0);
     mainPass.end();
-    const readback = device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    enc.copyTextureToBuffer({ texture: target, mipLevel: 0 }, { buffer: readback, offset: 0, bytesPerRow: W * 4, rowsPerBlock: 1, rowsPerImage: H, dataLayout: { offset: 0, bytesPerRow: W * 4, rowsPerBlock: 1, rowsPerImage: H } }, { width: W, height: H });
+    const readback = device.createBuffer({
+      size: W * H * 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    enc.copyTextureToBuffer(
+      { texture: target, mipLevel: 0 },
+      {
+        buffer: readback,
+        offset: 0,
+        bytesPerRow: W * 4,
+        rowsPerBlock: 1,
+        rowsPerImage: H,
+        dataLayout: {
+          offset: 0,
+          bytesPerRow: W * 4,
+          rowsPerBlock: 1,
+          rowsPerImage: H,
+        },
+      },
+      { width: W, height: H },
+    );
     device.queue.submit([enc.finish()]);
     await device.queue.onSubmittedWorkDone();
     await readback.mapAsync(GPUMapMode.READ);
     const px = new Uint8Array(readback.getMappedRange());
     const near = (a: number, b: number, t: number) => Math.abs(a - b) <= t;
-    let shadowed = 0, lit = 0, cubePx = 0;
+    let shadowed = 0,
+      lit = 0,
+      cubePx = 0;
     for (let i = 0; i < px.length; i += 4) {
-      if (near(px[i]!, 13, 3) && near(px[i + 1]!, 51, 3) && near(px[i + 2]!, 13, 3)) shadowed++;
-      else if (near(px[i]!, 51, 3) && near(px[i + 1]!, 204, 3) && near(px[i + 2]!, 51, 3)) lit++;
-      else if (near(px[i]!, 229, 3) && near(px[i + 1]!, 51, 3) && near(px[i + 2]!, 51, 3)) cubePx++;
+      if (
+        near(px[i]!, 13, 3) &&
+        near(px[i + 1]!, 51, 3) &&
+        near(px[i + 2]!, 13, 3)
+      )
+        shadowed++;
+      else if (
+        near(px[i]!, 51, 3) &&
+        near(px[i + 1]!, 204, 3) &&
+        near(px[i + 2]!, 51, 3)
+      )
+        lit++;
+      else if (
+        near(px[i]!, 229, 3) &&
+        near(px[i + 1]!, 51, 3) &&
+        near(px[i + 2]!, 51, 3)
+      )
+        cubePx++;
     }
-    readback.unmap(); readback.destroy();
+    readback.unmap();
+    readback.destroy();
     const scopeError = await device.popErrorScope();
-    if (scopeError) errors.push('validation: ' + scopeError.message);
-    return { present: true, device: true, vendor: info.vendor ?? null, architecture: info.architecture ?? null,
-      isFallbackAdapter: adapter.isFallbackAdapter ?? null, width: W, height: H,
-      shadowedPixels: shadowed, litPixels: lit, cubePixels: cubePx,
-      shadowedFraction: +(shadowed / (W * H)).toFixed(4), litFraction: +(lit / (W * H)).toFixed(4),
-      errors };
+    if (scopeError) errors.push(`validation: ${scopeError.message}`);
+    return {
+      present: true,
+      device: true,
+      vendor: info.vendor ?? null,
+      architecture: info.architecture ?? null,
+      isFallbackAdapter: adapter.isFallbackAdapter ?? null,
+      width: W,
+      height: H,
+      shadowedPixels: shadowed,
+      litPixels: lit,
+      cubePixels: cubePx,
+      shadowedFraction: +(shadowed / (W * H)).toFixed(4),
+      litFraction: +(lit / (W * H)).toFixed(4),
+      errors,
+    };
   } catch (e: any) {
-    try { const se = await device.popErrorScope(); if (se) errors.push('validation: ' + se.message); } catch (_) {}
+    try {
+      const se = await device.popErrorScope();
+      if (se) errors.push(`validation: ${se.message}`);
+    } catch (_) {}
     return { present: true, device: true, error: String(e), errors };
   }
 }
