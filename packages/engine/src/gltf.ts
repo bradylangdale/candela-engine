@@ -162,14 +162,14 @@ function asVec3(
   fallback: [number, number, number],
 ): [number, number, number] {
   if (!values || values.length < 3) return [...fallback];
-  return [values[0]!, values[1]!, values[2]!];
+  return [values[0] ?? fallback[0], values[1] ?? fallback[1], values[2] ?? fallback[2]];
 }
 
 function asQuat(
   values: number[] | undefined,
 ): [number, number, number, number] {
   if (!values || values.length < 4) return [0, 0, 0, 1];
-  return [values[0]!, values[1]!, values[2]!, values[3]!];
+  return [values[0] ?? 0, values[1] ?? 0, values[2] ?? 0, values[3] ?? 1];
 }
 
 /** Parse and validate the JSON header; returns the raw document. */

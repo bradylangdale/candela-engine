@@ -242,12 +242,19 @@ async function warmWebGPU(browser, baseUrl) {
     await page.evaluate(async () => {
       const result = { adapter: false, device: false, attempts: 0, error: null };
       if (!navigator.gpu) { window.__warm = result; return; }
-      for (let attempt = 1; attempt <= 3 && !result.adapter; attempt++) {
-        result.attempts = attempt;
+      // Cold SwiftShader/Dawn enumeration returned null on all 3
+      // attempts (500ms apart) in CI, leaving the glossy leg cold.
+      // Retry until a 60s deadline with capped backoff, and retry
+      // requestDevice failures too instead of bailing on first throw.
+      const deadline = Date.now() + 60000;
+      let delay = 500;
+      while (!result.adapter && Date.now() < deadline) {
+        result.attempts++;
         try {
           const adapter = await navigator.gpu.requestAdapter();
           if (!adapter) {
-            if (attempt < 3) await new Promise((r) => setTimeout(r, 500));
+            if (Date.now() < deadline) await new Promise((r) => setTimeout(r, Math.min(delay, 2000)));
+            delay *= 2;
             continue;
           }
           result.adapter = true;
@@ -256,7 +263,12 @@ async function warmWebGPU(browser, baseUrl) {
           // Keep the device alive: no destroy() here — caller closes
           // the page after the glossy leg.
           result.deviceDesc = device ? { adapterDesc: adapter?.info?.device ?? null } : null;
-        } catch (e) { result.error = String(e?.message ?? e); }
+          if (!device) { result.adapter = false; result.error = 'requestDevice returned null'; continue; }
+        } catch (e) {
+          result.error = String(e?.message ?? e);
+          if (Date.now() < deadline) await new Promise((r) => setTimeout(r, Math.min(delay, 2000)));
+          delay *= 2;
+        }
       }
       window.__warm = result;
     });
