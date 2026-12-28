@@ -4,7 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.lumen.engine",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../dist",
+    "beforeDevCommand": "node ../../scripts/stage-tauri-dist.mjs",
+    "beforeBuildCommand": "node ../../scripts/stage-tauri-dist.mjs"
   },
   "app": {
     "windows": [
