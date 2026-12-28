@@ -375,6 +375,12 @@ class WebGPURenderer {
     dummyEnv;
     lastScene = null;
     lastError = null;
+    // Pauses render() while sample() copies/maps: Dawn on the
+    // SwiftShader-Vulkan lane breaks every later mapAsync once
+    // getCurrentTexture() is called, so a racing RAF render submit
+    // aborts the map with "A valid external Instance reference no
+    // longer exists".
+    sampling = false;
     constructor(canvas) {
         this.canvas = canvas;
         this.format = "bgra8unorm";
@@ -411,6 +417,16 @@ class WebGPURenderer {
                     binding: 0,
                     visibility: 0x1 | 0x2, // VERTEX | FRAGMENT
                     buffer: { type: "uniform" },
+                },
+                {
+                    binding: 1,
+                    visibility: 0x2, // FRAGMENT
+                    texture: { sampleType: "float", viewDimension: "cube" },
+                },
+                {
+                    binding: 2,
+                    visibility: 0x2, // FRAGMENT
+                    sampler: { type: "filtering" },
                 },
             ],
         });
@@ -583,19 +599,34 @@ class WebGPURenderer {
     }
     render(scene) {
         this.lastScene = scene;
-        // Render to the offscreen frame texture, then blit via a second
-        // pass is unnecessary: draw straight to the canvas texture, and
-        // keep frameTex for sample() re-render (canvas textures recycle
-        // in headless Chrome — the M4 lesson).
-        const { encoder, triangles } = this.draw(scene, this.context.getCurrentTexture());
+        if (this.sampling)
+            return { drawCalls: 0, triangles: 0 };
+        // Draw to frameTex, never getCurrentTexture(): Dawn on the
+        // SwiftShader-Vulkan lane breaks every later mapAsync once
+        // getCurrentTexture() is called ("A valid external Instance
+        // reference no longer exists"), so the swapchain is never
+        // touched and the gate reads frameTex via sample() — the M4
+        // lesson, extended: canvas textures recycle in headless
+        // Chrome, and the swapchain poisons the readback buffer.
+        const { encoder, triangles } = this.draw(scene, this.frameTex);
         this.device.queue.submit([encoder.finish()]);
         return { drawCalls: scene.meshes.length, triangles };
     }
     async sample() {
         if (!this.lastScene)
             throw new Error("sample before render");
+        this.sampling = true;
+        try {
+            return await this.sampleInner();
+        }
+        finally {
+            this.sampling = false;
+        }
+    }
+    async sampleInner() {
+        const scene = this.lastScene;
         const w = this.canvas.width, h = this.canvas.height;
-        const { encoder } = this.draw(this.lastScene, this.frameTex);
+        const { encoder } = this.draw(scene, this.frameTex);
         const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
         const buffer = this.device.createBuffer({
             size: bytesPerRow * h,
