@@ -141,7 +141,7 @@ async function runPresented(browser, rough) {
     await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: webgpuTimeoutMs });
     await page.waitForFunction(() => (window.__lumen?.frame ?? 0) >= 30 || Boolean(window.__lumen?.initError), { timeout: webgpuTimeoutMs });
     const L = await page.evaluate(() => window.__lumen);
-    if (L?.initError) entry.failures.push(`initError: ${L.initError}`);
+    if (L?.initError) entry.failures.push(`initError: ${L.initError} glError=${L.glError ?? null} init=${L.init ?? 'adapter'} api=${L.api ?? 'webgpu'}`);
     else {
       await page.evaluate(() => window.__lumenSample());
       try {
@@ -338,8 +338,17 @@ try {
 // Surface-enabled presented pass (separate browser — surface state
 // is per-launch, not per-page).
 const webgpuSurface = await puppeteer.launch(launchOptions('webgpu'));
+let surfaceWarmPage;
 try {
-  presentedGlossy = await runPresented(webgpuSurface, 0.05);
+  // Cold first requestAdapter/requestDevice on the surface profile
+  // throws in the demo (initError, init=adapter) on CI before the
+  // first presented leg — same cold-start the Vulkan lane warms up
+  // for. Keep the warm device alive through the first (glossy) leg,
+  // like the Vulkan lane; the rough leg is the second, warm load.
+  surfaceWarmPage = await warmWebGPU(webgpuSurface, base);
+  try {
+    presentedGlossy = await runPresented(webgpuSurface, 0.05);
+  } finally { await surfaceWarmPage.close(); }
   presentedRough = await runPresented(webgpuSurface, 0.9);
 } finally { await webgpuSurface.close(); server.close(); }
 const delta = glossy.meanLum != null && rough.meanLum != null
