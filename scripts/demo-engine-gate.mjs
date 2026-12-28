@@ -21,6 +21,7 @@ export const MIGRATED = [
   'apps/web/physics-demo.html',
   'apps/web/python-bridge.html',
   'apps/web/m2-ibl-demo.html',
+  'apps/web/m4-demo.html',
 ];
 
 // Remaining #204 migration debt (each moves to MIGRATED as it lands).
@@ -28,7 +29,6 @@ export const UNMIGRATED = [
   'apps/web/demo.html',
   'apps/web/m2-demo.html',
   'apps/web/m2-ssao-demo.html',
-  'apps/web/m4-demo.html',
 ];
 
 const RAW_LANE = [

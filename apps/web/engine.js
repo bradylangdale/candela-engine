@@ -1214,3 +1214,12 @@ export function rotationY(angle) {
     m[15] = 1;
     return m;
 }
+/** Column-major scale matrix. */
+export function scale(x, y, z) {
+    const m = new Float32Array(16);
+    m[0] = x;
+    m[5] = y;
+    m[10] = z;
+    m[15] = 1;
+    return m;
+}
