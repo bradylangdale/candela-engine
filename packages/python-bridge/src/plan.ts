@@ -220,16 +220,30 @@ export function decodeStatePacket(packet: StatePacket): SceneObjectState[] {
 export interface PhysicsBodyState {
   /** Stable id ("body-1", ...), matching packages/physics. */
   id: string;
-  /** Shape kind the body was added with. */
-  kind: SpawnKind;
+  /** Shape kind the body was added with (box/sphere/capsule/cylinder/...). */
+  kind: string;
   /** Kind-specific size: box [x,y,z], sphere [radius], capsule [halfHeight, radius]. */
   size: number[];
   /** World-space position. */
   position: Vec3;
+  /** Orientation quaternion [x, y, z, w] (#217). */
+  rotation: readonly [number, number, number, number];
+  /** Orientation as XYZ euler degrees (#217). */
+  eulerDeg: Vec3;
   /** Linear velocity. */
   velocity: Vec3;
+  /** Angular velocity, rad/s (#217). */
+  angvel: Vec3;
+  /** Rigid body type (#217). */
+  bodyType: string;
+  /** Mass (kg-ish Rapier units). */
+  mass: number;
   /** Whether the body is fixed (non-dynamic). */
   fixed: boolean;
+  /** Whether the body is asleep. */
+  sleeping: boolean;
+  /** Whether the collider is a sensor. */
+  sensor: boolean;
 }
 
 /** Collision event shape, identical to packages/physics CollisionEvent. */
@@ -259,274 +273,17 @@ export interface PythonContactForceEvent {
 }
 
 /** Union of the physics events `lumen.physics.on_event` subscribes. */
-export type PythonPhysicsEvent = PythonCollisionEvent | PythonContactForceEvent;
-
-/** Options for PhysicsRegistry.addBody, mirroring PhysicsWorld. */
-export interface AddPhysicsBodyOptions {
-  /** World-space spawn position. Default [0, 0, 0]. */
-  position?: Vec3;
-  /** Initial linear velocity. Default [0, 0, 0]. */
-  linvel?: Vec3;
-  /** Fixed (non-dynamic) body. Default false. */
-  fixed?: boolean;
+/** Sensor intersection event shape (#217). */
+export interface PythonSensorEvent {
+  type: "sensor";
+  added: boolean;
+  bodyA: string;
+  bodyB: string;
 }
 
-const DEFAULT_FIXED_STEP = 1 / 60;
-const DEFAULT_MAX_STEPS = 5;
+export type PythonPhysicsEvent =
+  PythonCollisionEvent | PythonContactForceEvent | PythonSensorEvent;
 
-/** Contact-radius approximation: sphere -> radius, box -> half max extent, capsule -> max(halfHeight, radius). */
-export function bodyRadius(kind: SpawnKind, size: readonly number[]): number {
-  switch (kind) {
-    case "sphere":
-      return size[0] ?? 0;
-    case "capsule":
-      return Math.max(size[0] ?? 0, size[1] ?? 0);
-    case "box":
-      return (size.length ? Math.max(...size) : 0) / 2;
-  }
-}
-
-function requireFiniteVec3(v: Vec3, name: string): [number, number, number] {
-  if (
-    !Array.isArray(v) ||
-    v.length !== 3 ||
-    v.some((n) => !Number.isFinite(n))
-  ) {
-    throw new RangeError(`${name} must be a finite [x, y, z] tuple`);
-  }
-  return [v[0] as number, v[1] as number, v[2] as number];
-}
-
-/**
- * Fixed-step (1/60) physics registry mirroring the Python
- * `lumen.physics` layer: gravity integration, sphere-approximate
- * contacts, and collision / contact-force event dispatch. Mirrors
- * packages/physics PhysicsWorld semantics without Rapier so the
- * main thread can predict what the worker will report.
- */
-export class PhysicsRegistry {
-  private readonly bodies = new Map<string, PhysicsBodyState>();
-  private readonly contacts = new Set<string>();
-  private readonly collisionHandlers = new Set<
-    (e: PythonCollisionEvent) => void
-  >();
-  private readonly forceHandlers = new Set<
-    (e: PythonContactForceEvent) => void
-  >();
-  private nextId = 1;
-  private accumulator = 0;
-  /** Fixed steps executed since construction. */
-  stepCount = 0;
-
-  /** Create a body; returns its state. Throws RangeError on bad size/position. */
-  addBody(
-    kind: SpawnKind,
-    size: number[],
-    options: AddPhysicsBodyOptions = {},
-  ): PhysicsBodyState {
-    const expected = { box: 3, sphere: 1, capsule: 2 }[kind];
-    if (
-      size.length !== expected ||
-      !size.every((n) => Number.isFinite(n) && n > 0)
-    ) {
-      throw new RangeError(
-        `${kind} size must be ${expected} positive finite number(s)`,
-      );
-    }
-    const position = requireFiniteVec3(
-      options.position ?? [0, 0, 0],
-      "position",
-    );
-    const velocity = requireFiniteVec3(options.linvel ?? [0, 0, 0], "linvel");
-    const state: PhysicsBodyState = {
-      id: `body-${this.nextId++}`,
-      kind,
-      size: [...size],
-      position,
-      velocity,
-      fixed: options.fixed ?? false,
-    };
-    this.bodies.set(state.id, state);
-    return state;
-  }
-
-  /** Current position of a body. */
-  getPosition(id: string): Vec3 {
-    return this.require(id).position;
-  }
-
-  /** Current velocity of a body. */
-  getVelocity(id: string): Vec3 {
-    return this.require(id).velocity;
-  }
-
-  /** Set a body's linear velocity. */
-  setVelocity(id: string, velocity: Vec3): void {
-    this.require(id).velocity = requireFiniteVec3(velocity, "velocity");
-  }
-
-  /** Register a collision handler; returns an unsubscribe function. */
-  onCollision(handler: (e: PythonCollisionEvent) => void): () => void {
-    this.collisionHandlers.add(handler);
-    return () => this.collisionHandlers.delete(handler);
-  }
-
-  /** Register a contact-force handler; returns an unsubscribe function. */
-  onContactForce(handler: (e: PythonContactForceEvent) => void): () => void {
-    this.forceHandlers.add(handler);
-    return () => this.forceHandlers.delete(handler);
-  }
-
-  /** All bodies in insertion order. */
-  list(): PhysicsBodyState[] {
-    return [...this.bodies.values()];
-  }
-
-  /**
-   * Advance by dt seconds in whole 1/60 fixed steps (max 5, excess
-   * dropped). Returns the number of steps executed.
-   */
-  step(dt: number): number {
-    if (!Number.isFinite(dt) || dt < 0)
-      throw new RangeError("dt must be a non-negative finite number");
-    this.accumulator += dt;
-    let steps = 0;
-    while (
-      this.accumulator >= DEFAULT_FIXED_STEP &&
-      steps < DEFAULT_MAX_STEPS
-    ) {
-      this.fixedStep();
-      this.accumulator -= DEFAULT_FIXED_STEP;
-      steps += 1;
-      this.stepCount += 1;
-    }
-    if (steps === DEFAULT_MAX_STEPS && this.accumulator >= DEFAULT_FIXED_STEP) {
-      this.accumulator = 0;
-    }
-    return steps;
-  }
-
-  /** Alias for step(). */
-  advance(dt: number): number {
-    return this.step(dt);
-  }
-
-  private fixedStep(): void {
-    const h = DEFAULT_FIXED_STEP;
-    for (const body of this.bodies.values()) {
-      if (body.fixed) continue;
-      body.velocity = [
-        body.velocity[0],
-        body.velocity[1] - 9.81 * h,
-        body.velocity[2],
-      ];
-      body.position = [
-        body.position[0] + body.velocity[0] * h,
-        body.position[1] + body.velocity[1] * h,
-        body.position[2] + body.velocity[2] * h,
-      ] as Vec3;
-    }
-    const bodies = [...this.bodies.values()];
-    for (let i = 0; i < bodies.length; i++) {
-      for (let j = i + 1; j < bodies.length; j++) {
-        this.resolvePair(
-          bodies[i] as PhysicsBodyState,
-          bodies[j] as PhysicsBodyState,
-        );
-      }
-    }
-  }
-
-  private resolvePair(a: PhysicsBodyState, b: PhysicsBodyState): void {
-    const dx = a.position[0] - b.position[0];
-    const dy = a.position[1] - b.position[1];
-    const dz = a.position[2] - b.position[2];
-    const dist = Math.hypot(dx, dy, dz);
-    const reach = bodyRadius(a.kind, a.size) + bodyRadius(b.kind, b.size);
-    const key = `${a.id}|${b.id}`;
-    if (dist < reach) {
-      const n: Vec3 = dist > 0 ? [dx / dist, dy / dist, dz / dist] : [0, 1, 0];
-      const relBefore: [number, number, number] = [
-        a.velocity[0] - b.velocity[0],
-        a.velocity[1] - b.velocity[1],
-        a.velocity[2] - b.velocity[2],
-      ];
-      const push = reach - dist;
-      if (!a.fixed && !b.fixed) {
-        a.position = [
-          a.position[0] + (n[0] * push) / 2,
-          a.position[1] + (n[1] * push) / 2,
-          a.position[2] + (n[2] * push) / 2,
-        ] as Vec3;
-        b.position = [
-          b.position[0] - (n[0] * push) / 2,
-          b.position[1] - (n[1] * push) / 2,
-          b.position[2] - (n[2] * push) / 2,
-        ] as Vec3;
-      } else if (!a.fixed) {
-        a.position = [
-          a.position[0] + n[0] * push,
-          a.position[1] + n[1] * push,
-          a.position[2] + n[2] * push,
-        ] as Vec3;
-      } else if (!b.fixed) {
-        b.position = [
-          b.position[0] - n[0] * push,
-          b.position[1] - n[1] * push,
-          b.position[2] - n[2] * push,
-        ] as Vec3;
-      }
-      for (const dyn of [a, b]) {
-        if (dyn.fixed) continue;
-        const vn =
-          dyn.velocity[0] * n[0] +
-          dyn.velocity[1] * n[1] +
-          dyn.velocity[2] * n[2];
-        if (vn > 0) {
-          dyn.velocity = [
-            dyn.velocity[0] - n[0] * vn,
-            dyn.velocity[1] - n[1] * vn,
-            dyn.velocity[2] - n[2] * vn,
-          ] as Vec3;
-        }
-      }
-      if (!this.contacts.has(key)) {
-        this.contacts.add(key);
-        const approaching = Math.max(
-          0,
-          -(relBefore[0] * n[0] + relBefore[1] * n[1] + relBefore[2] * n[2]),
-        );
-        const total = Math.round(approaching * 10 * 1000) / 1000;
-        for (const h of this.collisionHandlers)
-          h({ type: "collision", added: true, bodyA: a.id, bodyB: b.id });
-        for (const h of this.forceHandlers)
-          h({
-            type: "contact-force",
-            bodyA: a.id,
-            bodyB: b.id,
-            totalForceMagnitude: total,
-            maxForceMagnitude: total,
-          });
-      }
-    } else if (this.contacts.has(key)) {
-      this.contacts.delete(key);
-      for (const h of this.collisionHandlers)
-        h({ type: "collision", added: false, bodyA: a.id, bodyB: b.id });
-    }
-  }
-
-  private require(id: string): PhysicsBodyState {
-    const body = this.bodies.get(id);
-    if (!body) throw new RangeError(`unknown body id: ${id}`);
-    return body;
-  }
-}
-
-/**
- * Input event registry mirroring the Python `lumen.input` layer:
- * on(name, handler) registers, emit(name, payload) fires handlers
- * and returns how many ran.
- */
 export class InputRegistry {
   private readonly handlers = new Map<
     string,

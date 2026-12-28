@@ -14,10 +14,10 @@ export const PYTHON_MODULE = "lumen";
 
 /**
  * Python prelude injected before user code: a `lumen` module with
- * `scene.spawn("box", ...)` returning an object with a `position`
- * get/set property and a `rotate(axis, angle)` method. State lives in
- * a Python-side registry; the worker extracts it after each request
- * and ships it as Float32Array transferables.
+ * scene spawn/move/rotate, light, input, animate, and full Rapier
+ * physics (#217) delegating synchronously to the JS backend the
+ * worker injects as `_lumen_physics_backend` (real PhysicsWorld +
+ * Rapier WASM co-located in the worker — no fake Python sim).
  */
 export const LUMEN_PYTHON_PRELUDE = `
 import types as _types
@@ -66,237 +66,391 @@ class _LumenScene:
                  "position": list(o._pos), "rotation": list(o._rot)}
                 for o in self._objects.values()]
 
+import json as _json
+
+def _physics_backend():
+    """The real Rapier-backed JS backend injected by the worker
+    (#217). No fake Python sim: without the backend, physics calls
+    fail loudly instead of silently simulating wrong."""
+    backend = globals().get("_lumen_physics_backend")
+    if backend is None:
+        raise RuntimeError(
+            "lumen.physics backend not injected: the worker must load "
+            "physics.js (Rapier) and set _lumen_physics_backend")
+    return backend
+
+def _pcall(method, *args):
+    """Synchronous JSON dispatch into the JS PhysicsWorld backend."""
+    raw = _physics_backend().call(method, _json.dumps(list(args)))
+    return _json.loads(raw) if raw is not None else None
+
+def _vec3(value, name="value"):
+    vals = [float(v) for v in value]
+    if len(vals) != 3:
+        raise ValueError("%s must have exactly 3 components" % name)
+    return vals
+
+def _quat(value):
+    vals = [float(v) for v in value]
+    if len(vals) != 4:
+        raise ValueError("rotation quaternion must be [x, y, z, w]")
+    return vals
+
+# snake_case Python option -> camelCase PhysicsWorld option.
+_BODY_OPTION_KEYS = {
+    "position": "position", "rotation": "rotation",
+    "euler_deg": "eulerDeg", "linvel": "linvel", "angvel": "angvel",
+    "fixed": "fixed", "body_type": "bodyType",
+    "gravity_scale": "gravityScale",
+    "linear_damping": "linearDamping",
+    "angular_damping": "angularDamping", "ccd": "ccd",
+    "can_sleep": "canSleep", "sleeping": "sleeping",
+    "lock_translations": "lockTranslations",
+    "lock_rotations": "lockRotations",
+    "enabled_translations": "enabledTranslations",
+    "enabled_rotations": "enabledRotations",
+    "dominance_group": "dominanceGroup", "density": "density",
+    "mass": "mass", "additional_mass": "additionalMass",
+    "friction": "friction", "restitution": "restitution",
+    "friction_combine": "frictionCombine",
+    "restitution_combine": "restitutionCombine", "sensor": "sensor",
+    "collision_groups": "collisionGroups",
+    "solver_groups": "solverGroups", "contact_skin": "contactSkin",
+    "enabled": "enabled", "points": "points", "vertices": "vertices",
+    "indices": "indices", "heights": "heights", "rows": "rows",
+    "cols": "cols", "scale": "scale", "a": "a", "b": "b", "c": "c",
+    "normal": "normal",
+}
+
+def _body_options(kwargs):
+    options = {}
+    for key, value in kwargs.items():
+        camel = _BODY_OPTION_KEYS.get(key)
+        if camel is None:
+            raise TypeError("unknown add_body option: %r" % (key,))
+        if isinstance(value, (list, tuple)):
+            value = list(value)
+        elif isinstance(value, dict):
+            value = dict(value)
+        options[camel] = value
+    return options
+
 class _LumenBody:
-    """Rigid body handle returned by lumen.physics.add_body."""
-    def __init__(self, hid, kind, size, position, linvel, fixed):
+    """Rigid body handle backed by the real Rapier world (#217).
+
+    position/rotation (quaternion [x,y,z,w])/euler_deg/linvel/angvel
+    read and write the live body; forces, impulses, sleep, material
+    and locks delegate synchronously to the JS backend."""
+    def __init__(self, hid, kind, size):
         self.id = hid
         self.kind = kind
         self.size = list(size)
-        self.fixed = fixed
-        self._pos = [float(v) for v in position]
-        self._vel = [float(v) for v in linvel]
+    def _state(self):
+        return _pcall("getBodyState", self.id)
+    @property
+    def fixed(self):
+        return self._state()["fixed"]
+    @property
+    def body_type(self):
+        return self._state()["bodyType"]
+    @body_type.setter
+    def body_type(self, value):
+        _pcall("setBodyType", self.id, str(value))
     @property
     def position(self):
-        return tuple(self._pos)
+        return tuple(_pcall("getPose", self.id))
     @position.setter
     def position(self, value):
-        vals = [float(v) for v in value]
-        if len(vals) != 3:
-            raise ValueError("position must have exactly 3 components")
-        self._pos = vals
+        _pcall("setPosition", self.id, _vec3(value, "position"))
+    @property
+    def rotation(self):
+        """Orientation quaternion [x, y, z, w]."""
+        return tuple(_pcall("getRotation", self.id))
+    @rotation.setter
+    def rotation(self, value):
+        _pcall("setRotation", self.id, _quat(value))
+    @property
+    def euler_deg(self):
+        """Orientation as XYZ euler angles in degrees."""
+        return tuple(_pcall("getEulerDeg", self.id))
+    @euler_deg.setter
+    def euler_deg(self, value):
+        _pcall("setEulerDeg", self.id, _vec3(value, "euler_deg"))
+    def rotate(self, axis, angle_deg):
+        """Rotate the body about a world axis ('x'/'y'/'z') by degrees."""
+        idx = {"x": 0, "y": 1, "z": 2}.get(axis)
+        if idx is None:
+            raise ValueError("axis must be 'x', 'y', or 'z'")
+        euler = list(self.euler_deg)
+        euler[idx] += float(angle_deg)
+        self.euler_deg = euler
     @property
     def velocity(self):
-        return tuple(self._vel)
+        return tuple(_pcall("getVelocity", self.id))
     @velocity.setter
     def velocity(self, value):
-        vals = [float(v) for v in value]
-        if len(vals) != 3:
-            raise ValueError("velocity must have exactly 3 components")
-        self._vel = vals
-    # Alias matching PhysicsWorld.addBody's linvel option name.
+        _pcall("setLinvel", self.id, _vec3(value, "velocity"))
     linvel = velocity
+    @property
+    def angvel(self):
+        """Angular velocity (rad/s, world axes)."""
+        return tuple(_pcall("getAngvel", self.id))
+    @angvel.setter
+    def angvel(self, value):
+        _pcall("setAngvel", self.id, _vec3(value, "angvel"))
+    @property
+    def mass(self):
+        return _pcall("getMass", self.id)
+    @property
+    def density(self):
+        return _pcall("getDensity", self.id)
+    @density.setter
+    def density(self, value):
+        _pcall("setDensity", self.id, float(value))
+    @property
+    def gravity_scale(self):
+        return self._state()["gravityScale"]
+    @gravity_scale.setter
+    def gravity_scale(self, value):
+        _pcall("setGravityScale", self.id, float(value))
+    @property
+    def sleeping(self):
+        return _pcall("isSleeping", self.id)
+    @property
+    def center_of_mass(self):
+        return tuple(_pcall("getCenterOfMass", self.id))
+    @property
+    def inertia(self):
+        return tuple(_pcall("getInertia", self.id))
+    @property
+    def friction(self):
+        return self._state()["friction"]
+    @friction.setter
+    def friction(self, value):
+        _pcall("setFriction", self.id, float(value))
+    @property
+    def restitution(self):
+        return self._state()["restitution"]
+    @restitution.setter
+    def restitution(self, value):
+        _pcall("setRestitution", self.id, float(value))
+    @property
+    def sensor(self):
+        return self._state()["sensor"]
+    @sensor.setter
+    def sensor(self, value):
+        _pcall("setSensor", self.id, bool(value))
+    def set_pose(self, position, rotation=None, euler_deg=None):
+        if euler_deg is not None:
+            _pcall("setEulerDeg", self.id, _vec3(euler_deg, "euler_deg"))
+            _pcall("setPosition", self.id, _vec3(position, "position"))
+        elif rotation is not None:
+            _pcall("setPose", self.id, _vec3(position, "position"),
+                   _quat(rotation))
+        else:
+            _pcall("setPosition", self.id, _vec3(position, "position"))
+    def set_next_kinematic_pose(self, position, rotation=None,
+                                euler_deg=None):
+        if euler_deg is not None:
+            rotation = _pcall("quatFromEulerDeg",
+                              _vec3(euler_deg, "euler_deg"))
+        _pcall("setNextKinematicPose", self.id,
+               _vec3(position, "position"),
+               _quat(rotation) if rotation is not None
+               else list(self.rotation))
+    def add_force(self, force):
+        _pcall("addForce", self.id, _vec3(force, "force"))
+    def add_torque(self, torque):
+        _pcall("addTorque", self.id, _vec3(torque, "torque"))
+    def add_force_at_point(self, force, point):
+        _pcall("addForceAtPoint", self.id, _vec3(force, "force"),
+               _vec3(point, "point"))
+    def apply_impulse(self, impulse):
+        _pcall("applyImpulse", self.id, _vec3(impulse, "impulse"))
+    def apply_angular_impulse(self, impulse):
+        _pcall("applyAngularImpulse", self.id,
+               _vec3(impulse, "impulse"))
+    def apply_impulse_at_point(self, impulse, point):
+        _pcall("applyImpulseAtPoint", self.id,
+               _vec3(impulse, "impulse"), _vec3(point, "point"))
+    def reset_forces(self):
+        _pcall("resetForces", self.id)
+    def sleep(self):
+        _pcall("sleep", self.id)
+    def wake_up(self):
+        _pcall("wakeUp", self.id)
+    def set_ccd(self, enabled):
+        _pcall("setCcd", self.id, bool(enabled))
+    def set_damping(self, linear=None, angular=None):
+        _pcall("setDamping", self.id,
+               None if linear is None else float(linear),
+               None if angular is None else float(angular))
+    def lock_translations(self, locked=True):
+        _pcall("lockTranslations", self.id, bool(locked))
+    def lock_rotations(self, locked=True):
+        _pcall("lockRotations", self.id, bool(locked))
+    def set_enabled_translations(self, x, y, z):
+        _pcall("setEnabledTranslations", self.id,
+               [bool(x), bool(y), bool(z)])
+    def set_enabled_rotations(self, x, y, z):
+        _pcall("setEnabledRotations", self.id,
+               [bool(x), bool(y), bool(z)])
+    def set_dominance_group(self, group):
+        _pcall("setDominanceGroup", self.id, int(group))
+    def set_mass(self, mass):
+        _pcall("setMass", self.id, float(mass))
+    def set_additional_mass(self, mass):
+        _pcall("setAdditionalMass", self.id, float(mass))
+    def set_collision_groups(self, memberships, filter):
+        _pcall("setCollisionGroups", self.id,
+               {"memberships": int(memberships), "filter": int(filter)})
+    def set_contact_skin(self, thickness):
+        _pcall("setContactSkin", self.id, float(thickness))
+    def set_enabled(self, enabled):
+        _pcall("setEnabled", self.id, bool(enabled))
+    def remove(self):
+        _pcall("removeBody", self.id)
 
-def _body_radius(body):
-    """Contact radius approximation: sphere -> radius, box -> half
-    max extent, capsule -> max(halfHeight, radius). Mirrors the
-    PhysicsRegistry approximation on the TS side (plan.ts). Used
-    only for pairs with no box; box pairs resolve as AABBs below,
-    so a wide fixed floor is a floor, not a giant sphere."""
-    s = body.size
-    if body.kind == "sphere":
-        return float(s[0])
-    if body.kind == "capsule":
-        return float(max(s[0], s[1]))
-    return float(max(s)) / 2.0
+class _LumenJoint:
+    """Joint handle returned by lumen.physics.add_joint."""
+    def __init__(self, hid, kind):
+        self.id = hid
+        self.kind = kind
+    def state(self):
+        return _pcall("getJointState", self.id)
+    def configure_motor(self, target_pos=None, target_vel=None,
+                        stiffness=None, damping=None, max_force=None,
+                        model=None):
+        options = {}
+        if target_pos is not None:
+            options["targetPos"] = float(target_pos)
+        if target_vel is not None:
+            options["targetVel"] = float(target_vel)
+        if stiffness is not None:
+            options["stiffness"] = float(stiffness)
+        if damping is not None:
+            options["damping"] = float(damping)
+        if max_force is not None:
+            options["maxForce"] = float(max_force)
+        if model is not None:
+            options["model"] = str(model)
+        _pcall("configureJointMotor", self.id, options)
+    def remove(self):
+        _pcall("removeJoint", self.id)
 
-def _half_extents(body):
-    """AABB half extents per axis for box-pair contact resolution."""
-    s = body.size
-    if body.kind == "box":
-        return [float(s[0]) / 2.0, float(s[1]) / 2.0, float(s[2]) / 2.0]
-    if body.kind == "capsule":
-        r = float(s[1])
-        return [r, float(s[0]) + r, r]
-    r = float(s[0])
-    return [r, r, r]
+_JOINT_OPTION_KEYS = {
+    "axis": "axis", "anchor1": "anchor1", "anchor2": "anchor2",
+    "limits": "limits", "contacts_enabled": "contactsEnabled",
+    "length": "length", "rest_length": "restLength",
+    "stiffness": "stiffness", "damping": "damping",
+    "axes_mask": "axesMask", "frame1": "frame1", "frame2": "frame2",
+}
 
 class _LumenPhysics:
-    """Fixed-step (1/60) body simulation backing lumen.physics.
-    Dynamic bodies fall under gravity and integrate velocity; contact
-    pairs dispatch CollisionEvent / ContactForceEvent shapes identical
-    to packages/physics (type/added/bodyA/bodyB, total/max force)."""
-    GRAVITY = (0.0, -9.81, 0.0)
-    FIXED_STEP = 1.0 / 60.0
-    MAX_STEPS = 5
+    """Full Rapier physics via the worker backend (#217): bodies
+    with rotation/orientation, joints, queries, events. Fixed-step
+    1/60 accumulator in the JS PhysicsWorld."""
     def __init__(self):
-        self._bodies = {}
-        self._next = 0
-        self._contacts = set()
-        self._collision_handlers = []
-        self._force_handlers = []
-        self._accumulator = 0.0
+        self._handlers = {"collision": [], "contact-force": [],
+                          "sensor": []}
         self.step_count = 0
-    def add_body(self, kind, size, position=None, linvel=None, fixed=False):
-        if kind not in ("box", "sphere", "capsule"):
-            raise ValueError("unknown kind: %r" % (kind,))
-        size = [float(v) for v in size]
-        if not size or any(v <= 0 for v in size):
-            raise ValueError("size must contain only positive numbers")
-        expected = {"box": 3, "sphere": 1, "capsule": 2}[kind]
-        if len(size) != expected:
-            raise ValueError("%s size must have %d component(s)" % (kind, expected))
-        self._next += 1
-        body = _LumenBody("body-%d" % self._next, kind, size,
-                          position or (0.0, 0.0, 0.0),
-                          linvel or (0.0, 0.0, 0.0), bool(fixed))
-        self._bodies[body.id] = body
-        return body
+    @property
+    def gravity(self):
+        return tuple(_pcall("getGravity"))
+    @gravity.setter
+    def gravity(self, value):
+        _pcall("setGravity", _vec3(value, "gravity"))
+    def add_body(self, kind, size=None, **kwargs):
+        size = [float(v) for v in (size or [])]
+        hid = _pcall("addBody", str(kind), size, _body_options(kwargs))
+        return _LumenBody(hid, str(kind), size)
+    def remove_body(self, body):
+        _pcall("removeBody", body.id if hasattr(body, "id") else body)
+    def get_body(self, body_id):
+        state = _pcall("getBodyState", body_id)
+        return _LumenBody(state["id"], state["kind"],
+                          state.get("size") or [])
+    def add_joint(self, kind, body_a, body_b, multibody=False, **kwargs):
+        options = {}
+        for key, value in kwargs.items():
+            camel = _JOINT_OPTION_KEYS.get(key)
+            if camel is None:
+                raise TypeError("unknown joint option: %r" % (key,))
+            options[camel] = list(value) if isinstance(
+                value, (list, tuple)) else value
+        method = "addMultibodyJoint" if multibody else "addImpulseJoint"
+        hid = _pcall(method,
+                     body_a.id if hasattr(body_a, "id") else body_a,
+                     body_b.id if hasattr(body_b, "id") else body_b,
+                     str(kind), options)
+        return _LumenJoint(hid, str(kind))
+    def add_impulse_joint(self, kind, body_a, body_b, **kwargs):
+        return self.add_joint(kind, body_a, body_b, **kwargs)
+    def add_multibody_joint(self, kind, body_a, body_b, **kwargs):
+        return self.add_joint(kind, body_a, body_b, multibody=True,
+                              **kwargs)
+    def remove_joint(self, joint):
+        _pcall("removeJoint",
+               joint.id if hasattr(joint, "id") else joint)
+    def joints(self):
+        return _pcall("listJoints")
     def get_position(self, body_id):
-        return self._bodies[body_id].position
+        return tuple(_pcall("getPose", body_id))
+    def get_rotation(self, body_id):
+        return tuple(_pcall("getRotation", body_id))
     def get_velocity(self, body_id):
-        return self._bodies[body_id].velocity
+        return tuple(_pcall("getVelocity", body_id))
     def set_velocity(self, body_id, velocity):
-        self._bodies[body_id].velocity = velocity
+        _pcall("setLinvel", body_id, _vec3(velocity, "velocity"))
+    def raycast(self, origin, direction, max_toi=None):
+        """Nearest ray hit dict {bodyId, toi, point, normal} or None."""
+        return _pcall("raycastHit", _vec3(origin, "origin"),
+                      _vec3(direction, "direction"), max_toi)
+    def raycast_all(self, origin, direction, max_toi=None):
+        return _pcall("raycastAll", _vec3(origin, "origin"),
+                      _vec3(direction, "direction"), max_toi)
+    def cast_shape(self, kind, size, position, velocity,
+                   rotation=None, max_toi=None):
+        return _pcall("castShape", str(kind),
+                      [float(v) for v in size],
+                      _vec3(position, "position"),
+                      _quat(rotation) if rotation else [0, 0, 0, 1],
+                      _vec3(velocity, "velocity"), max_toi)
+    def project_point(self, point):
+        return _pcall("projectPoint", _vec3(point, "point"))
+    def intersections_with_shape(self, kind, size, position,
+                                 rotation=None):
+        return _pcall("intersectionsWithShape", str(kind),
+                      [float(v) for v in size],
+                      _vec3(position, "position"),
+                      _quat(rotation) if rotation else [0, 0, 0, 1])
     def on_event(self, event, handler):
-        if event == "collision":
-            self._collision_handlers.append(handler)
-        elif event == "contact-force":
-            self._force_handlers.append(handler)
-        else:
+        if event not in self._handlers:
             raise ValueError("unknown physics event: %r" % (event,))
+        self._handlers[event].append(handler)
+        return handler
     def clear_handlers(self):
-        """Drop all physics event handlers (dev hot reload, #178)."""
-        self._collision_handlers.clear()
-        self._force_handlers.clear()
+        for handlers in self._handlers.values():
+            handlers.clear()
     def clear(self):
-        """Drop every body and contact (script re-run/reset): the
-        next run starts from an empty world, no stacked bodies.
-        Ids keep counting up, like scene.clear()."""
-        self._bodies.clear()
-        self._contacts.clear()
-        self._accumulator = 0.0
+        """Drop every body/joint (script re-run/reset)."""
+        _pcall("clear")
         self.step_count = 0
     def state(self):
-        return [{"id": b.id, "kind": b.kind, "size": list(b.size),
-                 "position": list(b._pos), "velocity": list(b._vel),
-                 "fixed": b.fixed} for b in self._bodies.values()]
+        return _pcall("listBodyStates")
+    def stats(self):
+        return _pcall("getStats")
     def step(self, dt):
-        """Advance by dt seconds in whole 1/60 fixed steps (max 5)."""
         if dt < 0:
             raise ValueError("dt must be non-negative")
-        self._accumulator += float(dt)
-        steps = 0
-        while self._accumulator >= self.FIXED_STEP and steps < self.MAX_STEPS:
-            self._fixed_step()
-            self._accumulator -= self.FIXED_STEP
-            steps += 1
-            self.step_count += 1
-        if steps == self.MAX_STEPS and self._accumulator >= self.FIXED_STEP:
-            self._accumulator = 0.0
-        return steps
+        result = _pcall("step", float(dt))
+        self.step_count += result["steps"]
+        for event in result["events"]:
+            for handler in list(self._handlers.get(event["type"], [])):
+                handler(event)
+        return result["steps"]
     advance = step
-    def _fixed_step(self):
-        h = self.FIXED_STEP
-        for b in self._bodies.values():
-            if b.fixed:
-                continue
-            b._vel[1] += self.GRAVITY[1] * h
-            for i in range(3):
-                b._pos[i] += b._vel[i] * h
-        bodies = list(self._bodies.values())
-        for i in range(len(bodies)):
-            for j in range(i + 1, len(bodies)):
-                self._resolve_pair(bodies[i], bodies[j])
-    def _resolve_pair(self, a, b):
-        # Contact normal points from b to a; penetration is how far
-        # the pair overlaps along it. Box pairs resolve as AABBs
-        # (min-overlap axis) so boxes rest flat on a wide floor;
-        # other pairs keep the sphere approximation.
-        d = [a._pos[i] - b._pos[i] for i in range(3)]
-        if a.kind == "box" and b.kind == "box":
-            ha, hb = _half_extents(a), _half_extents(b)
-            overlap = [ha[i] + hb[i] - abs(d[i]) for i in range(3)]
-            if min(overlap) <= 0:
-                penetration, normal = 0.0, None
-            else:
-                axis = overlap.index(min(overlap))
-                penetration = overlap[axis]
-                normal = [0.0, 0.0, 0.0]
-                normal[axis] = 1.0 if d[axis] >= 0 else -1.0
-        elif a.kind == "box" or b.kind == "box":
-            # Sphere/capsule vs box: closest point on the box to the
-            # round body's centre. (Treating the round body as an
-            # AABB ejected resting spheres sideways once the x/z
-            # overlap became the min axis near a floor edge.)
-            box, rnd = (a, b) if a.kind == "box" else (b, a)
-            hb = _half_extents(box)
-            closest = [max(box._pos[i] - hb[i],
-                           min(box._pos[i] + hb[i], rnd._pos[i]))
-                       for i in range(3)]
-            delta = [rnd._pos[i] - closest[i] for i in range(3)]
-            dist = (delta[0] * delta[0] + delta[1] * delta[1]
-                    + delta[2] * delta[2]) ** 0.5
-            radius = _body_radius(rnd)
-            penetration = radius - dist
-            if penetration <= 0:
-                normal = None
-            elif dist > 0:
-                # Normal points from b to a (pair convention).
-                sign = 1.0 if box is b else -1.0
-                normal = [sign * delta[i] / dist for i in range(3)]
-            else:
-                # Centre inside the box: push out along min axis.
-                overlap = [hb[i] + radius - abs(rnd._pos[i] - box._pos[i])
-                           for i in range(3)]
-                axis = overlap.index(min(overlap))
-                penetration = overlap[axis]
-                sign = 1.0 if box is b else -1.0
-                normal = [0.0, 0.0, 0.0]
-                normal[axis] = sign * (1.0 if rnd._pos[axis] >= box._pos[axis] else -1.0)
-        else:
-            dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) ** 0.5
-            penetration = _body_radius(a) + _body_radius(b) - dist
-            if penetration <= 0:
-                normal = None
-            elif dist > 0:
-                normal = [d[i] / dist for i in range(3)]
-            else:
-                normal = [0.0, 1.0, 0.0]
-        pair = (a.id, b.id)
-        if normal is not None:
-            rel_before = [a._vel[i] - b._vel[i] for i in range(3)]
-            # Push the dynamic body out along the normal; kill the
-            # approaching velocity component (inelastic contact).
-            if not a.fixed and not b.fixed:
-                for i in range(3):
-                    a._pos[i] += normal[i] * penetration / 2.0
-                    b._pos[i] -= normal[i] * penetration / 2.0
-            elif not a.fixed:
-                for i in range(3):
-                    a._pos[i] += normal[i] * penetration
-            elif not b.fixed:
-                for i in range(3):
-                    b._pos[i] -= normal[i] * penetration
-            for dyn, sign in ((a, 1.0), (b, -1.0)):
-                if dyn.fixed:
-                    continue
-                vn = sum(dyn._vel[i] * normal[i] for i in range(3))
-                if sign * vn < 0:
-                    for i in range(3):
-                        dyn._vel[i] -= normal[i] * vn
-            if pair not in self._contacts:
-                self._contacts.add(pair)
-                approaching = max(0.0, -sum(rel_before[i] * normal[i] for i in range(3)))
-                total = round(approaching * 10.0, 3)
-                for h in self._collision_handlers:
-                    h({"type": "collision", "added": True, "bodyA": a.id, "bodyB": b.id})
-                for h in self._force_handlers:
-                    h({"type": "contact-force", "bodyA": a.id, "bodyB": b.id,
-                       "totalForceMagnitude": total, "maxForceMagnitude": total})
-        elif pair in self._contacts:
-            self._contacts.discard(pair)
-            for h in self._collision_handlers:
-                h({"type": "collision", "added": False, "bodyA": a.id, "bodyB": b.id})
+
 
 class _LumenInput:
     """Event registry backing lumen.input: on(name, handler), emit."""
@@ -356,7 +510,11 @@ def _run_tick(dt):
     t0 = _time.perf_counter()
     for h in list(_tick_handlers):
         h(float(dt))
-    _physics.step(float(dt))
+    # Step real physics when the backend is injected (always, in the
+    # worker). Without it there is no physics world to step; explicit
+    # lumen.physics calls still raise rather than fake a sim.
+    if globals().get("_lumen_physics_backend") is not None:
+        _physics.step(float(dt))
     return {"tickCount": _tick_state["count"] + 1,
             "overheadMs": round((_time.perf_counter() - t0) * 1000.0, 3)}
 
@@ -384,10 +542,58 @@ lumen = _types.SimpleNamespace(
 )
 `;
 
-/** Build the worker source: import pyodide, inject `lumen`, serve requests. */
-export function buildWorkerSource(indexURL: string = PYODIDE_CDN): string {
+/**
+ * JS physics backend factory source (#217), embedded verbatim into
+ * worker twins by the demo generators. Wraps the real PhysicsWorld
+ * (Rapier) behind one synchronous JSON dispatch entry the Python
+ * prelude calls; events queue during stepping and drain per step.
+ */
+export const PHYSICS_BACKEND_JS = `
+function createPhysicsBackend(PhysicsWorld) {
+  const world = new PhysicsWorld();
+  const sizes = new Map();
+  let events = [];
+  world.onCollision((e) => events.push(e));
+  world.onContactForce((e) => events.push(e));
+  if (world.onSensor) world.onSensor((e) => events.push(e));
+  return {
+    world,
+    call(method, argsJson) {
+      const args = JSON.parse(argsJson);
+      if (method === 'step') {
+        events = [];
+        const steps = world.advance(args[0]);
+        return JSON.stringify({ steps, events });
+      }
+      const fn = world[method];
+      if (typeof fn !== 'function')
+        throw new Error('unknown physics method: ' + method);
+      let result = fn.apply(world, args);
+      if (method === 'addBody') sizes.set(result, args[1]);
+      if (method === 'removeBody') sizes.delete(args[0]);
+      if (method === 'clear') sizes.clear();
+      // Compat: state snapshots carry size + velocity (= linvel),
+      // which pre-#217 scripts/demos read.
+      const enrich = (b) => b && typeof b === 'object'
+        ? { ...b, size: sizes.get(b.id) || [], velocity: b.linvel }
+        : b;
+      if (method === 'listBodyStates') result = result.map(enrich);
+      if (method === 'getBodyState') result = enrich(result);
+      return JSON.stringify(result === undefined ? null : result);
+    },
+  };
+}
+`;
+
+/** Build the worker source: import pyodide + Rapier physics, inject `lumen`, serve requests. */
+export function buildWorkerSource(
+  indexURL: string = PYODIDE_CDN,
+  physicsURL = "./physics.js",
+): string {
   return `
 const CDN = ${JSON.stringify(indexURL)};
+const PHYSICS_URL = ${JSON.stringify(physicsURL)};
+${PHYSICS_BACKEND_JS}
 const t0 = performance.now();
 let py = null, loadMs = null, version = null;
 const loadedIds = new Set();
@@ -411,6 +617,9 @@ function reportState() {
 async function init() {
   const { loadPyodide } = await import(CDN + '/pyodide.mjs');
   py = await loadPyodide({ indexURL: CDN });
+  const physics = await import(PHYSICS_URL);
+  py.globals.set('_lumen_physics_backend',
+    createPhysicsBackend(physics.PhysicsWorld));
   loadMs = Math.round(performance.now() - t0);
   version = py.versionString || py.version || '0.27.4';
   py.runPython(${JSON.stringify(LUMEN_PYTHON_PRELUDE)});
