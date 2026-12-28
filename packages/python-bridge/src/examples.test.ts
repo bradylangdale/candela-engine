@@ -102,7 +102,7 @@ except ValueError:
     ).toEqual({ ok: false });
   });
 
-  it("m5 dynamic lighting: box spawns, light orbits on ticks, clear+rerun does not stack (#202)", () => {
+  it("m5 dynamic lighting: physics box drops+settles, light orbits, clear+rerun does not stack (#202)", () => {
     const src = readFileSync(
       join(examplesDir, "m5-dynamic-lighting.py"),
       "utf8",
@@ -116,10 +116,13 @@ with contextlib.redirect_stdout(io.StringIO()):
 initial = demo_report()
 for _ in range(30): lumen._tick(1/60)
 moved = demo_report()
+for _ in range(150): lumen._tick(1/60)
+settled = demo_report()
 # Re-run leg: clear handlers + spawned objects, load again — the
 # scene must hold exactly one box, not the previous run's too.
 lumen._clear_handlers()
 lumen.scene.clear()
+lumen.physics.clear()
 with contextlib.redirect_stdout(io.StringIO()):
     exec(${JSON.stringify(src)})
 rerun = demo_report()
@@ -127,22 +130,39 @@ for _ in range(5): lumen._tick(1/60)
 after = demo_report()
 import json
 print(json.dumps({"initial": initial, "moved": moved,
-                  "rerun": rerun, "after": after}))`,
+                  "settled": settled, "rerun": rerun, "after": after}))`,
     ) as Record<string, Record<string, unknown>>;
     const initial = report.initial as Record<string, unknown>;
     const moved = report.moved as Record<string, unknown>;
+    const settled = report.settled as Record<string, unknown>;
     const rerun = report.rerun as Record<string, unknown>;
     const after = report.after as Record<string, unknown>;
-    expect((initial.scene as unknown[]).length).toBe(1);
-    expect((initial.scene as Array<Record<string, unknown>>)[0]?.kind).toBe(
-      "box",
+    // Floor body + dropped box body; nothing scene-spawned.
+    const dyn = (r: Record<string, unknown>) =>
+      (r.bodies as Array<Record<string, unknown>>).filter((b) => !b.fixed);
+    expect((initial.bodies as unknown[]).length).toBe(2);
+    expect(dyn(initial)).toHaveLength(1);
+    expect(dyn(initial)[0]?.kind).toBe("box");
+    expect(((dyn(initial)[0]?.position ?? []) as number[])[1]).toBe(2.5);
+    // Falling after 30 ticks, settled on the ground (centre y=0)
+    // after 180, velocity killed.
+    expect(((dyn(moved)[0]?.position ?? []) as number[])[1]).toBeLessThan(2.5);
+    expect(((dyn(settled)[0]?.position ?? []) as number[])[1]).toBeCloseTo(
+      0,
+      5,
     );
+    expect(
+      Math.abs(((dyn(settled)[0]?.velocity ?? []) as number[])[1] ?? 99),
+    ).toBeLessThan(0.1);
     expect(moved.ticks).toBe(30);
     // The orbit handler actually moved the light across ticks.
     expect((moved.light as Record<string, unknown>).position).not.toEqual(
       (initial.light as Record<string, unknown>).position,
     );
-    expect((rerun.scene as unknown[]).length).toBe(1);
+    // Re-run cleared bodies too: floor + one box again, not stacked.
+    expect((rerun.bodies as unknown[]).length).toBe(2);
+    expect(dyn(rerun)).toHaveLength(1);
+    expect(((dyn(rerun)[0]?.position ?? []) as number[])[1]).toBe(2.5);
     // Only the second run's animate handler fires after the clear.
     expect(after.ticks).toBe(5);
   });

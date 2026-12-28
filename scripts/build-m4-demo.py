@@ -125,10 +125,11 @@ try {{
 const ping = await send({{ kind: 'ping' }});
 if (!ping.ok) {{ failEarly(new Error('ping failed: ' + ping.error)); throw new Error('ping failed: ' + ping.error); }}
 
-// Physics leg: load, tick 30 frames, read the report back.
+// Physics leg: load, tick 90 frames (spheres need ~46+ ticks to
+// fall to the floor under real AABB contact), read the report back.
 const physLoad = await send({{ kind: 'load', source: physicsSrc, loadId: 'm4-physics-v1' }});
 let tickOverheadMs = null, tickCount = 0, lastTickPhysics = null;
-for (let i = 0; i < 30; i++) {{
+for (let i = 0; i < 90; i++) {{
   const t = await send({{ kind: 'tick' }});
   if (!t.ok) {{ errors.push('tick: ' + t.error); break; }}
   tickCount = t.tickCount; tickOverheadMs = t.overheadMs;
