@@ -58,7 +58,7 @@ export interface SubmissionLight {
 }
 
 /** Shading mode for a scene. */
-export type SubmissionShading = "lit" | "unlit" | "sh2";
+export type SubmissionShading = "lit" | "unlit" | "sh2" | "ibl";
 
 /** Everything needed to submit one frame. */
 export interface SubmissionScene {
@@ -78,6 +78,10 @@ export interface SubmissionScene {
   ambient?: number;
   /** SH2 probe coefficients, 27 floats, for `sh2` mode. */
   shCoefficients?: Float32Array;
+  /** Prefiltered env cubemap mip chain [level][face] RGBA, for `ibl`. */
+  envChain?: Uint8Array[][];
+  /** Surface roughness 0..1 for `ibl` LOD selection. */
+  roughness?: number;
 }
 
 /** Options for `createEngineRenderer`. */
@@ -113,7 +117,13 @@ const IDENTITY = new Float32Array([
 ]);
 
 function modeOf(scene: SubmissionScene): number {
-  return scene.shading === "unlit" ? 1 : scene.shading === "sh2" ? 2 : 0;
+  return scene.shading === "unlit"
+    ? 1
+    : scene.shading === "sh2"
+      ? 2
+      : scene.shading === "ibl"
+        ? 3
+        : 0;
 }
 
 const WGSL = /* wgsl */ `
@@ -127,6 +137,8 @@ struct Uniforms {
   sh: array<vec4f, 9>,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var envTex: texture_cube<f32>;
+@group(0) @binding(2) var envSamp: sampler;
 struct VertexOut {
   @location(0) worldPos: vec3f, @location(1) normal: vec3f,
   @location(2) color: vec3f, @builtin(position) position: vec4f,
@@ -165,6 +177,14 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
     rgb = base * (u.ambient + u.lightColor * diff * atten)
         + u.lightColor * spec * atten;
+  } else if (u.mode > 2.5) {
+    let n = normalize(in.normal);
+    let viewDir = normalize(in.worldPos - u.cameraPos);
+    let refl = reflect(viewDir, n);
+    let spec = textureSampleLevel(envTex, envSamp, refl,
+      clamp(u.pad0, 0.0, 1.0) * u.pad1).rgb;
+    let diff = textureSampleLevel(envTex, envSamp, n, u.pad1).rgb;
+    rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
   } else if (u.mode > 1.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
@@ -193,6 +213,7 @@ uniform vec3 uLightPos; uniform float uAmbient;
 uniform vec3 uLightColor; uniform float uIntensity;
 uniform vec3 uColor; uniform vec3 uEmissive;
 uniform vec3 uSh[9];
+uniform samplerCube uEnvTex; uniform float uRoughness; uniform float uMaxLevel;
 out vec4 fragColor;
 vec3 shIrradiance(vec3 nIn) {
   vec3 n = normalize(nIn);
@@ -220,6 +241,13 @@ void main() {
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
     rgb = base * (uAmbient + uLightColor * diff * atten)
         + uLightColor * spec * atten;
+  } else if (uMode > 2.5) {
+    vec3 n = normalize(vNormal);
+    vec3 viewDir = normalize(vWorld - uCameraPos);
+    vec3 refl = reflect(viewDir, n);
+    vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
+    vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
+    rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
   } else if (uMode > 1.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
@@ -258,6 +286,8 @@ export function packSubmissionUniforms(
   u[44] = color[0];
   u[45] = color[1];
   u[46] = color[2];
+  u[47] = scene.roughness ?? 0.9;
+  u[51] = scene.envChain ? scene.envChain.length - 1 : 0;
   const emissive = mesh.emissive ?? [0, 0, 0];
   u[48] = emissive[0];
   u[49] = emissive[1];
@@ -276,7 +306,48 @@ class WebGL2Renderer implements EngineRenderer {
   private program: any;
   private uniforms = new Map<string, any>();
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
+  private envTextures = new WeakMap<object, any>();
   private lastError: string | null = null;
+
+  private envTexture(chain: Uint8Array[][] | undefined) {
+    const gl = this.gl;
+    if (!chain) return null;
+    let tex = this.envTextures.get(chain);
+    if (tex) return tex;
+    tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
+    chain.forEach((level, lvl) => {
+      const size = Math.sqrt(level[0]!.length / 4);
+      level.forEach((face, f) => {
+        gl.texImage2D(
+          gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
+          lvl,
+          gl.RGBA,
+          size,
+          size,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          face,
+        );
+      });
+    });
+    gl.texParameteri(
+      gl.TEXTURE_CUBE_MAP,
+      gl.TEXTURE_MIN_FILTER,
+      gl.LINEAR_MIPMAP_LINEAR,
+    );
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(
+      gl.TEXTURE_CUBE_MAP,
+      gl.TEXTURE_MAX_LEVEL,
+      chain.length - 1,
+    );
+    this.envTextures.set(chain, tex);
+    return tex;
+  }
 
   constructor(canvas: any) {
     this.canvas = canvas;
@@ -310,6 +381,9 @@ class WebGL2Renderer implements EngineRenderer {
       "uColor",
       "uEmissive",
       "uSh",
+      "uEnvTex",
+      "uRoughness",
+      "uMaxLevel",
     ])
       this.uniforms.set(name, gl.getUniformLocation(prog, name));
   }
@@ -362,6 +436,11 @@ class WebGL2Renderer implements EngineRenderer {
       for (let i = 0; i < 9; i++)
         sh.set(u.subarray(52 + i * 4, 55 + i * 4), i * 3);
       gl.uniform3fv(loc("uSh"), sh);
+      gl.uniform1f(loc("uRoughness"), u[47]);
+      gl.uniform1f(loc("uMaxLevel"), u[51]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.envTexture(scene.envChain));
+      gl.uniform1i(loc("uEnvTex"), 0);
       const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       for (let a = 0; a < 3; a++) {
@@ -416,6 +495,9 @@ class WebGPURenderer implements EngineRenderer {
   private depthTex: any;
   private frameTex: any;
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
+  private envTextures = new WeakMap<object, any>();
+  private envSampler: any;
+  private dummyEnv: any;
   private lastScene: SubmissionScene | null = null;
   private lastError: string | null = null;
 
@@ -548,6 +630,52 @@ class WebGPURenderer implements EngineRenderer {
     return entry;
   }
 
+  private envTexture(chain: Uint8Array[][] | undefined) {
+    if (!this.envSampler) {
+      this.envSampler = this.device.createSampler({
+        magFilter: "linear",
+        minFilter: "linear",
+        mipmapFilter: "linear",
+      });
+      const tex = this.device.createTexture({
+        size: [1, 1, 6],
+        format: "rgba8unorm",
+        usage: 0x04 | 0x02, // TEXTURE_BINDING | COPY_DST
+      });
+      for (let f = 0; f < 6; f++)
+        this.device.queue.writeTexture(
+          { texture: tex, origin: [0, 0, f] },
+          new Uint8Array([0, 0, 0, 255]),
+          { bytesPerRow: 4, rowsPerImage: 1 },
+          [1, 1, 1],
+        );
+      this.dummyEnv = tex;
+    }
+    if (!chain) return this.dummyEnv;
+    let tex = this.envTextures.get(chain);
+    if (tex) return tex;
+    const base = Math.sqrt(chain[0]![0]!.length / 4);
+    tex = this.device.createTexture({
+      size: [base, base, 6],
+      mipLevelCount: chain.length,
+      format: "rgba8unorm",
+      usage: 0x04 | 0x02,
+    });
+    chain.forEach((level, lvl) => {
+      const size = Math.sqrt(level[0]!.length / 4);
+      level.forEach((face, f) => {
+        this.device.queue.writeTexture(
+          { texture: tex, mipLevel: lvl, origin: [0, 0, f] },
+          face,
+          { bytesPerRow: size * 4, rowsPerImage: size },
+          [size, size, 1],
+        );
+      });
+    });
+    this.envTextures.set(chain, tex);
+    return tex;
+  }
+
   private draw(scene: SubmissionScene, target: any): any {
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     const encoder = this.device.createCommandEncoder();
@@ -577,7 +705,16 @@ class WebGPURenderer implements EngineRenderer {
       this.device.queue.writeBuffer(uniformBuffer, 0, uniforms);
       const bindGroup = this.device.createBindGroup({
         layout: this.layout,
-        entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuffer } },
+          {
+            binding: 1,
+            resource: this.envTexture(scene.envChain).createView({
+              dimension: "cube",
+            }),
+          },
+          { binding: 2, resource: this.envSampler },
+        ],
       });
       const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
       pass.setPipeline(
