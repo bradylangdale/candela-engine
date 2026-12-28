@@ -213,7 +213,7 @@ class _LumenPhysics:
         # (min-overlap axis) so boxes rest flat on a wide floor;
         # other pairs keep the sphere approximation.
         d = [a._pos[i] - b._pos[i] for i in range(3)]
-        if a.kind == "box" or b.kind == "box":
+        if a.kind == "box" and b.kind == "box":
             ha, hb = _half_extents(a), _half_extents(b)
             overlap = [ha[i] + hb[i] - abs(d[i]) for i in range(3)]
             if min(overlap) <= 0:
@@ -223,6 +223,36 @@ class _LumenPhysics:
                 penetration = overlap[axis]
                 normal = [0.0, 0.0, 0.0]
                 normal[axis] = 1.0 if d[axis] >= 0 else -1.0
+        elif a.kind == "box" or b.kind == "box":
+            # Sphere/capsule vs box: closest point on the box to the
+            # round body's centre. (Treating the round body as an
+            # AABB ejected resting spheres sideways once the x/z
+            # overlap became the min axis near a floor edge.)
+            box, rnd = (a, b) if a.kind == "box" else (b, a)
+            hb = _half_extents(box)
+            closest = [max(box._pos[i] - hb[i],
+                           min(box._pos[i] + hb[i], rnd._pos[i]))
+                       for i in range(3)]
+            delta = [rnd._pos[i] - closest[i] for i in range(3)]
+            dist = (delta[0] * delta[0] + delta[1] * delta[1]
+                    + delta[2] * delta[2]) ** 0.5
+            radius = _body_radius(rnd)
+            penetration = radius - dist
+            if penetration <= 0:
+                normal = None
+            elif dist > 0:
+                # Normal points from b to a (pair convention).
+                sign = 1.0 if box is b else -1.0
+                normal = [sign * delta[i] / dist for i in range(3)]
+            else:
+                # Centre inside the box: push out along min axis.
+                overlap = [hb[i] + radius - abs(rnd._pos[i] - box._pos[i])
+                           for i in range(3)]
+                axis = overlap.index(min(overlap))
+                penetration = overlap[axis]
+                sign = 1.0 if box is b else -1.0
+                normal = [0.0, 0.0, 0.0]
+                normal[axis] = sign * (1.0 if rnd._pos[axis] >= box._pos[axis] else -1.0)
         else:
             dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) ** 0.5
             penetration = _body_radius(a) + _body_radius(b) - dist

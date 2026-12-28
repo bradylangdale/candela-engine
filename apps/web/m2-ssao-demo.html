@@ -31,7 +31,7 @@ window.__lumenProject = (x, y, z) => {
 };
 try {
   window.__lumenInit = 'adapter';
-  const renderer = await createEngineRenderer(canvas, { api });
+  const renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   window.__lumenInit = 'ready';
   const proj = perspective(Math.PI/3, 1, 0.1, 100);
   const upView = [view[4], view[5], view[6]];

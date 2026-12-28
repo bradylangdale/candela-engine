@@ -85,7 +85,7 @@ async function capture(browser, api, lane) {
   const entry = { name: `physics-${api}-${lane}`, api, lane, viewport: LANES[lane].viewport, ok: false, failures: [], lumen: null };
   try {
     const q = [`freeze=1`, `steps=90`];
-    if (api === 'webgpu') q.push('api=webgpu');
+    if (api === 'webgpu') q.push('api=webgpu', 'sample=1');
     if (lane === 'phone') q.push('canvas=390x844');
     await page.goto(`${base}/apps/web/physics-demo.html?${q.join('&')}`, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction(() => typeof window.__lumenSetCamera === 'function', { timeout });
