@@ -399,7 +399,7 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
       shadow = lit * 0.25; }
     let keyDir = normalize(csm.keyPos - in.worldPos);
     let key = max(dot(n, keyDir), 0.0) * shadow;
-    rgb = base * (0.15 + diff * 0.4 + spec * 1.2 + probe / 3.14159265
+    rgb = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
         + csm.keyColor * key);
   } else if (u.mode > 2.5) {
     let n = normalize(in.normal);
@@ -599,7 +599,7 @@ void main() {
     }
     vec3 keyDir = normalize(uKeyPos - vWorld);
     float key = max(dot(n, keyDir), 0.0) * shadow;
-    rgb = base * (0.15 + diff * 0.4 + spec * 1.2 + probe / 3.14159265
+    rgb = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
         + uKeyColor * key);
   } else if (uMode > 2.5) {
     vec3 n = normalize(vNormal);
