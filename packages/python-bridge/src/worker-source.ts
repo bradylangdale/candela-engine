@@ -99,13 +99,26 @@ class _LumenBody:
 def _body_radius(body):
     """Contact radius approximation: sphere -> radius, box -> half
     max extent, capsule -> max(halfHeight, radius). Mirrors the
-    PhysicsRegistry approximation on the TS side (plan.ts)."""
+    PhysicsRegistry approximation on the TS side (plan.ts). Used
+    only for pairs with no box; box pairs resolve as AABBs below,
+    so a wide fixed floor is a floor, not a giant sphere."""
     s = body.size
     if body.kind == "sphere":
         return float(s[0])
     if body.kind == "capsule":
         return float(max(s[0], s[1]))
     return float(max(s)) / 2.0
+
+def _half_extents(body):
+    """AABB half extents per axis for box-pair contact resolution."""
+    s = body.size
+    if body.kind == "box":
+        return [float(s[0]) / 2.0, float(s[1]) / 2.0, float(s[2]) / 2.0]
+    if body.kind == "capsule":
+        r = float(s[1])
+        return [r, float(s[0]) + r, r]
+    r = float(s[0])
+    return [r, r, r]
 
 class _LumenPhysics:
     """Fixed-step (1/60) body simulation backing lumen.physics.
@@ -155,6 +168,14 @@ class _LumenPhysics:
         """Drop all physics event handlers (dev hot reload, #178)."""
         self._collision_handlers.clear()
         self._force_handlers.clear()
+    def clear(self):
+        """Drop every body and contact (script re-run/reset): the
+        next run starts from an empty world, no stacked bodies.
+        Ids keep counting up, like scene.clear()."""
+        self._bodies.clear()
+        self._contacts.clear()
+        self._accumulator = 0.0
+        self.step_count = 0
     def state(self):
         return [{"id": b.id, "kind": b.kind, "size": list(b.size),
                  "position": list(b._pos), "velocity": list(b._vel),
@@ -187,37 +208,55 @@ class _LumenPhysics:
             for j in range(i + 1, len(bodies)):
                 self._resolve_pair(bodies[i], bodies[j])
     def _resolve_pair(self, a, b):
-        dx = a._pos[0] - b._pos[0]
-        dy = a._pos[1] - b._pos[1]
-        dz = a._pos[2] - b._pos[2]
-        dist = (dx * dx + dy * dy + dz * dz) ** 0.5
-        reach = _body_radius(a) + _body_radius(b)
-        pair = (a.id, b.id)
-        if dist < reach:
-            if dist > 0:
-                nx, ny, nz = dx / dist, dy / dist, dz / dist
+        # Contact normal points from b to a; penetration is how far
+        # the pair overlaps along it. Box pairs resolve as AABBs
+        # (min-overlap axis) so boxes rest flat on a wide floor;
+        # other pairs keep the sphere approximation.
+        d = [a._pos[i] - b._pos[i] for i in range(3)]
+        if a.kind == "box" or b.kind == "box":
+            ha, hb = _half_extents(a), _half_extents(b)
+            overlap = [ha[i] + hb[i] - abs(d[i]) for i in range(3)]
+            if min(overlap) <= 0:
+                penetration, normal = 0.0, None
             else:
-                nx, ny, nz = 0.0, 1.0, 0.0
-            rel_before = (a._vel[0] - b._vel[0], a._vel[1] - b._vel[1], a._vel[2] - b._vel[2])
+                axis = overlap.index(min(overlap))
+                penetration = overlap[axis]
+                normal = [0.0, 0.0, 0.0]
+                normal[axis] = 1.0 if d[axis] >= 0 else -1.0
+        else:
+            dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) ** 0.5
+            penetration = _body_radius(a) + _body_radius(b) - dist
+            if penetration <= 0:
+                normal = None
+            elif dist > 0:
+                normal = [d[i] / dist for i in range(3)]
+            else:
+                normal = [0.0, 1.0, 0.0]
+        pair = (a.id, b.id)
+        if normal is not None:
+            rel_before = [a._vel[i] - b._vel[i] for i in range(3)]
             # Push the dynamic body out along the normal; kill the
             # approaching velocity component (inelastic contact).
             if not a.fixed and not b.fixed:
-                push = (reach - dist) / 2.0
-                a._pos[0] += nx * push; a._pos[1] += ny * push; a._pos[2] += nz * push
-                b._pos[0] -= nx * push; b._pos[1] -= ny * push; b._pos[2] -= nz * push
+                for i in range(3):
+                    a._pos[i] += normal[i] * penetration / 2.0
+                    b._pos[i] -= normal[i] * penetration / 2.0
             elif not a.fixed:
-                a._pos[0] += nx * (reach - dist); a._pos[1] += ny * (reach - dist); a._pos[2] += nz * (reach - dist)
+                for i in range(3):
+                    a._pos[i] += normal[i] * penetration
             elif not b.fixed:
-                b._pos[0] -= nx * (reach - dist); b._pos[1] -= ny * (reach - dist); b._pos[2] -= nz * (reach - dist)
-            for dyn in (a, b):
+                for i in range(3):
+                    b._pos[i] -= normal[i] * penetration
+            for dyn, sign in ((a, 1.0), (b, -1.0)):
                 if dyn.fixed:
                     continue
-                vn = dyn._vel[0] * nx + dyn._vel[1] * ny + dyn._vel[2] * nz
-                if vn > 0:
-                    dyn._vel[0] -= nx * vn; dyn._vel[1] -= ny * vn; dyn._vel[2] -= nz * vn
+                vn = sum(dyn._vel[i] * normal[i] for i in range(3))
+                if sign * vn < 0:
+                    for i in range(3):
+                        dyn._vel[i] -= normal[i] * vn
             if pair not in self._contacts:
                 self._contacts.add(pair)
-                approaching = max(0.0, -(rel_before[0] * nx + rel_before[1] * ny + rel_before[2] * nz))
+                approaching = max(0.0, -sum(rel_before[i] * normal[i] for i in range(3)))
                 total = round(approaching * 10.0, 3)
                 for h in self._collision_handlers:
                     h({"type": "collision", "added": True, "bodyA": a.id, "bodyB": b.id})
