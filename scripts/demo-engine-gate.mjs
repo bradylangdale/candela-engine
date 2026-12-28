@@ -44,6 +44,13 @@ for (const rel of MIGRATED) {
     console.error(`demo-engine-gate: ${rel} does not import ./engine.js`);
     failures++;
   }
+  // #217: a demo embedding the Python prelude must wire the real
+  // Rapier backend (physics.js) — no fake Python physics twin.
+  if (text.includes('_LumenPhysics') &&
+      !text.includes('createPhysicsBackend')) {
+    console.error(`demo-engine-gate: ${rel} embeds Python prelude without Rapier backend (#217)`);
+    failures++;
+  }
   for (const [pattern, label] of RAW_LANE) {
     if (pattern.test(text)) {
       console.error(`demo-engine-gate: ${rel} contains raw lane code: ${label}`);

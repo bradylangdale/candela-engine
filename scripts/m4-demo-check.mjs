@@ -19,7 +19,7 @@ const profile = process.argv.includes('--profile')
   ? process.argv[process.argv.indexOf('--profile') + 1] : 'webgl2';
 const timeoutMs = 120000; // Pyodide CDN load is the long pole
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.py': 'text/plain' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.py': 'text/plain', '.wasm': 'application/wasm' };
 const server = createServer((req, res) => {
   const reqPath = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '');
   // gate page fetches sibling .py files; serve them from examples/ here
@@ -41,6 +41,28 @@ const fail = (msg) => record.failures.push(msg);
 const browser = await puppeteer.launch(launchOptions(profile));
 try {
   const page = await browser.newPage();
+  // Offline/sandboxed runners: LUMEN_PYODIDE_DIR points at a local
+  // pyodide npm package; CDN requests are served from it (#217).
+  const pyodideDir = process.env.LUMEN_PYODIDE_DIR;
+  if (pyodideDir) {
+    await page.setRequestInterception(true);
+    page.on('request', (req) => {
+      const url = req.url();
+      const prefix = 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full/';
+      if (url.startsWith(prefix)) {
+        const file = join(pyodideDir, url.slice(prefix.length).split(/[?#]/)[0]);
+        if (existsSync(file)) {
+          const type = file.endsWith('.wasm') ? 'application/wasm'
+            : file.endsWith('.json') ? 'application/json'
+            : file.endsWith('.zip') ? 'application/zip'
+            : 'text/javascript';
+          req.respond({ status: 200, contentType: type, headers: { 'Access-Control-Allow-Origin': '*' }, body: readFileSync(file) });
+          return;
+        }
+      }
+      req.continue();
+    });
+  }
   await page.goto(`${base}/apps/web/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
   record.report = await page.evaluate(() => window.__lumenPython);

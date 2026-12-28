@@ -8,7 +8,7 @@ summaries, not a name list. The entry points are the package roots:
 
 - `@lumen/engine` — renderer, scene graph, math, materials, input, HDR env,
   clustered lighting, smoke demo.
-- `@lumen/physics` — stub: `PhysicsWorld` interface only (ADR-005 Rapier,
+- `@lumen/physics` — Rapier `PhysicsWorld`, full rigid-body surface (#217; ADR-005,
   M3 implements).
 - `@lumen/python-bridge` — stub: `PythonBridge` interface + `PYTHON_MODULE`
   (ADR-004 Pyodide worker, M4 implements).

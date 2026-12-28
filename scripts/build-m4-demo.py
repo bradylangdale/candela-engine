@@ -13,6 +13,9 @@ ws = (ROOT / "packages/python-bridge/src/worker-source.ts").read_text()
 start = ws.index("LUMEN_PYTHON_PRELUDE = `") + len("LUMEN_PYTHON_PRELUDE = `")
 end = ws.index("\n`;", start)
 prelude = ws[start:end]
+bstart = ws.index("PHYSICS_BACKEND_JS = `") + len("PHYSICS_BACKEND_JS = `")
+bend = ws.index("\n`;", bstart)
+backend_js = ws[bstart:bend]
 
 import json
 
@@ -35,17 +38,20 @@ html = f"""<!doctype html>
 <canvas id="scene" width="480" height="270"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
-import {{ createEngineRenderer, cubeGeometry, groundGeometry, multiply, perspective, lookAt, translation, scale }} from './engine.js';
+import {{ createEngineRenderer, cubeGeometry, groundGeometry, multiply, perspective, lookAt, translation, scale, modelMatrixQuat }} from './engine.js';
 const out = document.querySelector('#out');
 const log = (...a) => {{ out.textContent += '\\n' + a.join(' '); }};
 const CDN = 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full';
 const PRELUDE = {json.dumps(prelude)};
+const PHYSICS_URL = new URL('./physics.js', location.href).href;
 
 const workerSrc = `
 const CDN = {json.dumps('https://cdn.jsdelivr.net/pyodide/v0.27.4/full')};
 // Double-escaped: the outer template literal un-escapes once, leaving a
 // JSON string literal the worker can parse.
 const PRELUDE = {json.dumps(prelude).replace(chr(92), chr(92) + chr(92))};
+const PHYSICS_URL = ${{JSON.stringify(PHYSICS_URL)}};
+{backend_js}
 const t0 = performance.now();
 let py = null, loadMs = null, version = null;
 const loadedIds = new Set();
@@ -60,6 +66,8 @@ async function init() {{
   py = await loadPyodide({{ indexURL: CDN }});
   loadMs = Math.round(performance.now() - t0);
   version = py.versionString || py.version || '0.27.4';
+  const physics = await import(PHYSICS_URL);
+  py.globals.set('_lumen_physics_backend', createPhysicsBackend(physics.PhysicsWorld));
   py.runPython(PRELUDE);
   ready = true;
   for (const e of queue) void handle(e);
@@ -202,8 +210,9 @@ try {{
     const size = Array.isArray(b.size) ? b.size : [0.5, 0.5, 0.5];
     const pos = b.position ?? [0, 0, 0];
     meshes.push({{ geometry: cubeGeometry(0.5),
-      model: multiply(translation(pos[0], pos[1], pos[2] ?? 0),
-        scale(size[0] ?? 0.5, size[1] ?? size[0] ?? 0.5, size[2] ?? size[0] ?? 0.5)),
+      model: modelMatrixQuat([pos[0], pos[1], pos[2] ?? 0],
+        b.rotation ?? [0, 0, 0, 1],
+        [size[0] ?? 0.5, size[1] ?? size[0] ?? 0.5, size[2] ?? size[0] ?? 0.5]),
       color: b.fixed ? [0.35, 0.4, 0.45] : [0.9, 0.75, 0.55] }});
   }}
   const scene = {{ meshes, viewProj: vp, cameraPosition: eye,
