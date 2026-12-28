@@ -333,7 +333,7 @@ class WebGL2Renderer implements EngineRenderer {
     tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
     chain.forEach((level, lvl) => {
-      const size = Math.sqrt(level[0]?.length / 4);
+      const size = Math.sqrt(level[0]!.length / 4);
       level.forEach((face, f) => {
         gl.texImage2D(
           gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
@@ -718,7 +718,7 @@ class WebGPURenderer implements EngineRenderer {
     if (!chain) return this.dummyEnv;
     let tex = this.envTextures.get(chain);
     if (tex) return tex;
-    const base = Math.sqrt(chain[0]?.[0]?.length / 4);
+    const base = Math.sqrt(chain[0]![0]!.length / 4);
     tex = this.device.createTexture({
       size: [base, base, 6],
       mipLevelCount: chain.length,
@@ -726,7 +726,7 @@ class WebGPURenderer implements EngineRenderer {
       usage: 0x04 | 0x02,
     });
     chain.forEach((level, lvl) => {
-      const size = Math.sqrt(level[0]?.length / 4);
+      const size = Math.sqrt(level[0]!.length / 4);
       level.forEach((face, f) => {
         this.device.queue.writeTexture(
           { texture: tex, mipLevel: lvl, origin: [0, 0, f] },

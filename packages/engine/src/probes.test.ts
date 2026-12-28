@@ -84,9 +84,9 @@ describe("M2-2 probes (#143) — SH2 reference", () => {
       JSON.parse(JSON.stringify(set.toJSON())),
     );
     expect(restored.size).toBe(1);
-    expect(restored.probes[0]?.position).toEqual([1, 2, 3]);
-    const a = sampleSH2(set.probes[0]?.coefficients, [0, 1, 0]);
-    const b = sampleSH2(restored.probes[0]?.coefficients, [0, 1, 0]);
+    expect(restored.probes[0]!.position).toEqual([1, 2, 3]);
+    const a = sampleSH2(set.probes[0]!.coefficients, [0, 1, 0]);
+    const b = sampleSH2(restored.probes[0]!.coefficients, [0, 1, 0]);
     for (let c = 0; c < 3; c++) expect(b[c]!).toBeCloseTo(a[c]!, 3);
   });
 
