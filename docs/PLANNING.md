@@ -6,7 +6,8 @@
 > what is done, what is next, and what is missing without opening
 > GitHub. Companion to [ROADMAP.md](ROADMAP.md) (milestone narrative)
 > and [SCOPE.md](SCOPE.md) (exit criteria). Last updated:
-> 2026-12-27 11:49 CST by lumen-pm (M3 closed: all 4 issues #166–#169 closed, PRs #171–#174 all `APPROVED` and merged, milestone M3 Physics closed 4/0, stale #169/#174 cards moved to Done. M4 filed: #175 decision, #176 Ready head, #177–#179 Backlog, milestone M4 Python.)
+> 2026-12-27 19:05 CST by lumen-pm (M4 closed: #175 decided-on-defaults A, #176–#179 closed, PR #188 merged eb7ec02 on head 2c2950d with Muse APPROVED + CI 10/10 both lanes, milestone M4 Python closed 0/12. M5 filed: #193 decision, #194 PWA Ready head, #195 Tauri / #196 Capacitor Backlog, milestone M5 Platforms.)
+2026-12-27 11:49 CST by lumen-pm (M3 closed: all 4 issues #166–#169 closed, PRs #171–#174 all `APPROVED` and merged, milestone M3 Physics closed 4/0, stale #169/#174 cards moved to Done. M4 filed: #175 decision, #176 Ready head, #177–#179 Backlog, milestone M4 Python.)
 2026-12-25 17:15 CST by lumen-pm (decision: Brady picked B on the
 #82 real-device leg — #81 head 55822af and #83 head d9dd2bd both
 hold on binary approval until an iPhone Chrome screenshot/screencap
@@ -43,8 +44,8 @@ without re-debate. `PM decision:` recorded on #82, #81, #83).
 | M1 Core | PBR box scene, orbit camera, forward+ renderer, HDR/tonemap | **Build in progress — 7 of 8 build issues closed** | Scope note #25 → docs/M1-CORE-SCOPE.md. Merged/closed 2026-12-24: #39 scene graph (#49), #40 glTF (#54), #41 PBR (#50), #42 HDR env (#63), #43 forward+ (#53), #44 clustered lights (#60), #45 orbit/input (#58), #61 cluster fill pass (closed on #60/#64). Open: #46 M1 gate — PR #67 browser demo page merged 23:42Z (8 clustered lights + HDR env + __lumen*__ contract, headless fps 60/drawCalls 2 indicative only); still needs manual desktop Chrome + iPhone verification + perf note recorded. #57 nightly Android emulator closed 2026-12-25: PR #66 merged 23:43Z, first live run green via PR #69 (merged 01:18:50Z, ba83d7a, head c13f9ff) — branch run 51698264128 (probe frames=32, demo frames=55), main confirmation 51700704055 (probe frames=23). #70 superseded/closed on the same fixes. #51 real devices backlogged (decision recorded). Infra: #18 Docker CI/merge gate, #30 coding standards. |
 | M2 Lighting | Tier 0/1 GI: IBL, probes, SSAO, CSM shadows; light-bake tool | **Closed 2026-12-27** — all 10 issues (#141–#149, #154, #157) closed, demo #154/PR #156 merged, sign-off #157 closed; #158/#159 refactor/docs closed. M2-0 plan filed (#141: ADR-008 defaults, locked as probe cap ≤2048/scene SH2, CSM 6 cascades (log/uniform mean split) + PCF reusing the M1 shadow pass, IBL reuses the #42 mip chain, SSAO Tier 1 only, offline light-bake). Build issues #142–#146 done (#146 bake merged via PR #155, gated there, not this PR #156); #142 IBL in progress: WGSL + GLSL both sample the cached #42 prefiltered mip chain by roughness LOD, renderer plan records the IBL descriptor from the `EnvCache` chain (no per-frame prefilter). M1 closed 2026-12-26 (#46 sign-off, PR #140). Perf budget: desktop ≥60 fps @1080p, mobile ≥30 fps @720p, <100 draw calls. | Shadows/probes/SSAO/bake are explicitly M2 in the M1 scope note. Plan after M1-8 demo exists. |
 | M3 Physics | Rapier world, rigid bodies, joints, collision events, debug draw | **Closed 2026-12-27** — #166–#169 closed, PRs #171–#174 merged, all `reviewDecision=APPROVED`, milestone closed 4/0. Gate PR #174: both lanes headless (WebGL2 frame 52, WebGPU frame 161, segments 189, drawCalls 1, glError null) + golden diff ok, 21/21 physics tests. | ADR-005 (Rapier). |
-| M4 Python | Pyodide bridge: spawn/move/rotate/animate, hot reload, typed API | **Build in progress — decision #175 filed, #176 Ready head** | ADR-004 (Pyodide worker). M0 #4 proved `print` + load time only; `packages/python-bridge` still a stub. Build issues #176–#179. |
-| M5 Platforms | Tauri desktop + Capacitor Android run M1–M4 demo; PWA installable | Not started | ADR-006. |
+| M4 Python | Pyodide bridge: spawn/move/rotate/animate, hot reload, typed API | **Closed 2026-12-27** — #175 decided-on-defaults A (no Brady override), #176–#179 closed, PR #188 merged eb7ec02 on head 2c2950d (Muse APPROVED, CI 10/10: webgl2 14653 px drawCalls=52 fps=64, webgpu-vulkan 798 px drawCalls=52 fps=66, failures:[], errors:[]); milestone closed 0/12. Hot-reload device paste is a post-merge Brady confirmation, not the gate. | ADR-004 (Pyodide worker). |
+| M5 Platforms | Tauri desktop + Capacitor Android run M1–M4 demo; PWA installable | **Filed 2026-12-27** — #193 decision, #194 PWA Ready head, #195 Tauri / #196 Capacitor Backlog | ADR-006. |
 | M6 v1.0 | Published demo scene, docs, perf budget met on test devices | Not started | Perf budget (SCOPE): desktop ≥60 fps @1080p, mobile ≥30 fps @720p, <100 draw calls, Python load <2 s warm. Test devices still TBD — see #47. |
 
 ## M1 build plan (filed 2026-12-24)
@@ -138,7 +139,31 @@ shape. Perf budget: script load <2 s warm, per-tick API <1 ms.
 Sequence: #176 → #177 → #178 → #179. Promote Backlog → Ready as
 dependencies close. M4 closes only when #179's demo proof runs on
 both lanes with load <2 s warm reported — plan filed alone does not
-close the milestone.
+close the milestone. **Executed 2026-12-27: #175 decided-on-defaults
+A, #176–#179 closed, PR #188 merged eb7ec02, milestone M4 closed
+0/12.**
+
+## M5 build plan (filed 2026-12-27 on M4 close)
+
+Research: ADR-006 Accepted (one web build: PWA + Tauri + Capacitor;
+Tauri over Electron for footprint, Capacitor without a second native
+renderer); SCOPE M5 exit (Tauri desktop + Capacitor Android run the
+M1–M4 demo; PWA installable). Defaults carried from #193: PWA first
+(cheapest proof of one installable web build, Pyodide stays
+lazy-loaded), Tauri Windows first, Capacitor Android next, iOS
+stretch/post-v1. Every shell runs the existing demo pages unchanged.
+
+| Issue | What | Priority | Depends on | Board |
+|---|---|---|---|---|
+| #193 M5-0 shell order | Decision: PWA → Tauri → Capacitor, offline scope, iOS timing | p1 | — (Brady) | Backlog |
+| #194 M5-1 PWA | Manifest + service worker offline shell; demo runs installed | p1 | #193 defaults | **Ready** (dependency head) |
+| #195 M5-2 Tauri | Windows first; M1–M4 demo in the shell, Python bridge in webview | p1 | #194 | Backlog |
+| #196 M5-3 Capacitor | Android; touch + safe-area pass, demo in webview | p2 | #194 | Backlog |
+
+Sequence: #194 → #195/#196. Promote Backlog → Ready as dependencies
+close. M5 closes only on shell evidence (installed PWA + Tauri run +
+Capacitor run of the demo) — plan filed alone does not close the
+milestone.
 
 ## Testing overhaul (filed 2026-12-25, Brady)
 

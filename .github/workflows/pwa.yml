@@ -1,0 +1,54 @@
+name: PWA installable gate
+# #194 (M5-1): build the docs site, then headless-prove the PWA shell —
+# manifest fields + maskable icons, service-worker registration, offline
+# reload of the start_url demo with counters identical to the online run.
+# Same puppeteer-core / Chrome driver as static-demo-gate.
+on:
+  pull_request:
+    paths:
+      - 'apps/web/pwa/**'
+      - 'apps/web/demo.html'
+      - 'apps/web/shared.js'
+      - 'scripts/build-docs.py'
+      - 'scripts/pwa-check.mjs'
+      - 'scripts/gen-pwa-icons.py'
+      - '.github/workflows/pwa.yml'
+  workflow_dispatch:
+
+jobs:
+  pwa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install puppeteer-core
+        run: npm install --no-save --no-package-lock puppeteer-core
+      - run: pnpm install --frozen-lockfile
+      - name: Icons are committed and current
+        run: pip install pillow && python3 scripts/gen-pwa-icons.py --check
+      - name: Build docs site
+        run: python3 scripts/build-docs.py --out _site
+      - name: PWA gate (headless Chrome, offline reload)
+        run: |
+          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+          node scripts/pwa-check.mjs --site _site --out pwa-check.json
+          cat pwa-check.json
+      - name: Upload pwa-check artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pwa
+          path: |
+            pwa-check.json
+            pwa-smoke-online.png
+            pwa-smoke-offline.png
+          if-no-files-found: warn
+          retention-days: 14
