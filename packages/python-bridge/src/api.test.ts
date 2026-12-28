@@ -59,10 +59,10 @@ describe("Python typed API (prelude, python3 headless)", () => {
     expect(report.before).toEqual([0, 3, 0]);
     expect(report.before_vel).toEqual([0, 0, 0]);
     // 60 fixed steps: the ball fell under gravity and came to rest
-    // on the fixed floor (sphere-approx contact at dist 2.5 from
-    // the floor centre y=-1, i.e. y ~= 1.5), velocity killed on contact.
+    // on the fixed floor (AABB contact: floor top y=-0.9 + radius
+    // 0.5, i.e. y ~= -0.4), velocity killed on contact.
     expect(report.after[0]).toBeCloseTo(0, 5);
-    expect(report.after[1]).toBeCloseTo(1.5, 1);
+    expect(report.after[1]).toBeCloseTo(-0.4, 1);
     expect(Math.abs(report.after_vel[1])).toBeLessThan(0.2);
     expect(
       report.events.some(

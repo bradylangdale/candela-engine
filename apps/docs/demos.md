@@ -11,7 +11,7 @@ they prove the platform underneath the engine and stay raw by design.
 
 | Demo | What it proves | Issue |
 |---|---|---|
-| [M5 dynamic lighting + Python](../demos/m5/index.html) | Editable Python script with Run/Re-run: add boxes, orbit the light from Python | #202 |
+| [M5 dynamic lighting + Python](../demos/m5/index.html) | Editable Python script with Run/Re-run: drop physics boxes, orbit the light from Python | #202 |
 | [M4 Python bridge demo](../demos/m4/index.html) | Pyodide worker + `lumen` module: Python spawns, moves, and rotates a box | #176 |
 | [M3 physics demo](../demos/m3/index.html) | Rapier debug draw + physics-driven camera on both lanes — the M3 gate | #169 |
 | [M2 combined demo](../demos/m2/index.html) | IBL + probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page | #154 |

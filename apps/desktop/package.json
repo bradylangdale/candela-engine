@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tauri dev",
-    "build": "tauri build"
+    "dev": "node ../../scripts/stage-tauri-dist.mjs && tauri dev",
+    "build": "node ../../scripts/stage-tauri-dist.mjs && tauri build"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0"

@@ -2,7 +2,8 @@
 // M5 demo proof (#202): drives apps/web/m5-demo.html on the
 // WebGL2/SwiftShader launch profile (scripts/harness.mjs) and
 // asserts the __lumenM5 contract plus the real UI flow Brady
-// asked for: default script adds a box, the Python-driven light
+// asked for: default script drops a physics box that falls and
+// settles on the ground, the Python-driven light
 // animates, editing the script + Re-run changes the scene without
 // stacking the previous run's boxes, a bad script surfaces an
 // error on the page, and Reset restores the default.
@@ -70,6 +71,11 @@ try {
   if (!r.version) fail('version missing');
   if (r.boxCount !== 1) fail(`default boxCount=${r.boxCount} != 1`);
   if (r.boxes?.[0]?.kind !== 'box') fail(`default box kind=${r.boxes?.[0]?.kind}`);
+  if (r.bodyCount !== 2) fail(`default bodyCount=${r.bodyCount} != 2 (floor+box)`);
+  if (!(r.physics?.startY >= 2)) fail(`physics startY=${r.physics?.startY} (box should drop from height)`);
+  if (r.physics?.fell !== true) fail('physics box did not fall');
+  if (r.physics?.settled !== true) fail(`physics box did not settle: ${JSON.stringify(r.physics)}`);
+  if (!(Math.abs(r.physics?.restY) < 0.05)) fail(`physics restY=${r.physics?.restY} != ~0 (ground)`);
   if (r.lightMoved !== true) fail('light did not move across ticks');
   if (!r.errorCase) fail('deliberate error leg did not surface');
   if (!(r.drawCalls >= 3)) fail(`drawCalls=${r.drawCalls} < 3 (ground+box+marker)`);
@@ -110,6 +116,9 @@ try {
   }));
   if (JSON.stringify(record.ui.afterEdit.positions) !== '[[-1.4,0,0],[1.4,0.5,0]]')
     fail(`edited positions=${JSON.stringify(record.ui.afterEdit.positions)}`);
+  const afterEditBodies = await page.evaluate(() => window.__lumenM5.bodyCount);
+  if (afterEditBodies !== 0)
+    fail(`edit run left physics bodies behind: bodyCount=${afterEditBodies} != 0`);
   if (!record.ui.afterEdit.output.includes('two boxes now'))
     fail(`print output not shown: ${record.ui.afterEdit.output}`);
 
@@ -138,11 +147,13 @@ try {
   if (!String(record.ui.errorShown.lastError).includes('ui boom'))
     fail(`lastError=${record.ui.errorShown.lastError}`);
 
-  // UI leg 4: Reset restores the default script and its one box.
+  // UI leg 4: Reset restores the default script; its physics box
+  // drops and settles again (bodies cleared, not stacked).
   const runCount4 = await page.evaluate(() => window.__lumenM5.runCount);
   await page.click('#reset-script');
   await page.waitForFunction(
     (n) => window.__lumenM5.runCount > n && window.__lumenM5.boxCount === 1
+      && window.__lumenM5.bodyCount === 2 && window.__lumenM5.physics.settled
       && window.__lumenM5.lastError === null,
     { timeout: 30000 }, runCount4);
   record.ui.afterResetBoxCount = await page.evaluate(() => window.__lumenM5.boxCount);
