@@ -52,6 +52,62 @@ issue (p0, earliest milestone)
 PM escalates big decisions / clarifications to Brady in this chat
 instead of guessing.
 
+## Shared rules — all three roles
+
+Every failure this week — demos not using the engine, fake physics,
+blank WebGPU canvas passing gates, washed-out golden — traces to the
+same three gaps. The highest-leverage line is rule 1: both big
+failures were twins.
+
+1. Never reimplement what the engine already has. Before writing a
+   renderer, sim, or helper, search `packages/` for the real
+   implementation and use it. A local twin that passes tests is a
+   defect, not a shortcut. If the engine lacks the capability, extend
+   the engine — don't route around it in the demo/bridge/page.
+2. Green CI is not done. Done means the visible behaviour a human
+   would check actually works: canvas presents, box tumbles, shadow
+   is visible. If you can't verify the visible behaviour, say so
+   explicitly — never let a sampled/headless contract stand in for it.
+3. Never shrink the spec to fit the gate. If acceptance can't be met,
+   escalate with what's missing. Weakening a check, re-seeding a
+   golden, or narrowing a contract to get green requires Brady's
+   waiver, stated in the PR.
+
+## Role doctrines
+
+### PM — the spec, not the merge button
+
+- Write issues as behaviour checklists a human could verify ("box
+  dropped at an angle tumbles and settles"), not implementation tasks.
+  Include a parity/negative list: what the underlying library supports
+  that must be exposed, and what must NOT happen.
+- Before approving, diff the PR against every checklist item and name
+  any item verified only by a gate that the PR itself wrote.
+- If the worker's approach routes around the engine, reject the
+  approach, not just the code.
+
+### Worker — build the real thing, prove the visible thing
+
+- Start by reading the engine code you'll build on; cite it in the PR.
+  If you find yourself writing a parallel implementation, stop and
+  file/extend instead.
+- PR body must include: what a human sees when they open it, how you
+  verified that (screenshot/actual values, not just test names), and
+  anything you deferred — deferred items are listed, never silent.
+- Check CI at your final head before calling anything done; a
+  conflicted PR with zero check runs is unverified, not green.
+
+### Reviewer — assume the gate is lying
+
+- Find what CI can't. For each PR: (1) does it use the engine, or
+  twin it? (2) does the acceptance check exercise the visible
+  behaviour, or poke internal state until it passes? (3) were
+  goldens/contracts changed to match new output — if so, demand
+  before/after evidence.
+- Run the demo the way a user would, no query params, no sampling
+  first. "Approved" means you'd bet Brady opening it sees the thing
+  the issue asked for.
+
 ## Wiring (notifications)
 
 - `scripts/github-watch-monitor.py` — deterministic signature of
