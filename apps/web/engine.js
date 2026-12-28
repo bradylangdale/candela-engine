@@ -33,7 +33,9 @@ function modeOf(scene) {
             ? 2
             : scene.shading === "ibl"
                 ? 3
-                : 0;
+                : scene.shading === "combined"
+                    ? 4
+                    : 0;
 }
 const WGSL = /* wgsl */ `
 struct Uniforms {
@@ -48,6 +50,14 @@ struct Uniforms {
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var envTex: texture_cube<f32>;
 @group(0) @binding(2) var envSamp: sampler;
+struct CSMUniforms {
+  shadowView: mat4x4f, cascadeVP: array<mat4x4f, 6>,
+  splits: array<f32, 7>, cascadeBias: array<f32, 6>,
+  keyPos: vec3f, keyColor: vec3f,
+}
+@group(0) @binding(3) var<uniform> csm: CSMUniforms;
+@group(0) @binding(4) var shadowTex: texture_depth_2d_array;
+@group(0) @binding(5) var shadowSamp: sampler;
 struct VertexOut {
   @location(0) worldPos: vec3f, @location(1) normal: vec3f,
   @location(2) color: vec3f, @builtin(position) position: vec4f,
@@ -86,6 +96,35 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
     rgb = base * (u.ambient + u.lightColor * diff * atten)
         + u.lightColor * spec * atten;
+  } else if (u.mode > 3.5) {
+    let n = normalize(in.normal);
+    let viewDir = normalize(in.worldPos - u.cameraPos);
+    let refl = reflect(viewDir, n);
+    let spec = textureSampleLevel(envTex, envSamp, refl,
+      clamp(u.pad0, 0.0, 1.0) * u.pad1).rgb;
+    let diff = textureSampleLevel(envTex, envSamp, n, u.pad1).rgb;
+    let probe = shIrradiance(in.normal);
+    let lPos = csm.shadowView * vec4f(in.worldPos, 1.0);
+    var ci = 5;
+    for (var i: i32 = 0; i < 6; i = i + 1) {
+      if (-lPos.z < csm.splits[i + 1]) { ci = i; break; } }
+    var shadow = 1.0;
+    let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
+    if (all(abs(sClip.xy) < vec2(1.0))) {
+      let suv = sClip.xy * 0.5 + 0.5;
+      let d = sClip.z * 0.5 + 0.5;
+      let texel = 1.0 / 1024.0;
+      let bias = csm.cascadeBias[ci];
+      var lit = 0.0;
+      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, -texel), ci, 0));
+      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, -texel), ci, 0));
+      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, texel), ci, 0));
+      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, texel), ci, 0));
+      shadow = lit * 0.25; }
+    let keyDir = normalize(csm.keyPos - in.worldPos);
+    let key = max(dot(n, keyDir), 0.0) * shadow;
+    rgb = base * (0.15 + diff * 0.4 + spec * 1.2 + probe / 3.14159265
+        + csm.keyColor * key);
   } else if (u.mode > 2.5) {
     let n = normalize(in.normal);
     let viewDir = normalize(in.worldPos - u.cameraPos);
@@ -152,6 +191,9 @@ uniform vec3 uLightColor; uniform float uIntensity;
 uniform vec3 uColor; uniform vec3 uEmissive;
 uniform vec3 uSh[9];
 uniform samplerCube uEnvTex; uniform float uRoughness; uniform float uMaxLevel;
+uniform sampler2D uShadowMaps[6]; uniform mat4 uShadowVPs[6];
+uniform mat4 uShadowView; uniform float uSplits[7]; uniform float uCascadeBias[6];
+uniform vec3 uKeyPos; uniform vec3 uKeyColor;
 out vec4 fragColor;
 vec3 shIrradiance(vec3 nIn) {
   vec3 n = normalize(nIn);
@@ -163,6 +205,14 @@ vec3 shIrradiance(vec3 nIn) {
   vec3 irr = vec3(0.0);
   for (int i = 0; i < 9; i++) irr += uSh[i] * basis[i];
   return irr;
+}
+float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
+  float lit = 0.0;
+  lit += step(d - bias, texture(depthMap, uv + vec2(-texel, -texel)).r);
+  lit += step(d - bias, texture(depthMap, uv + vec2(texel, -texel)).r);
+  lit += step(d - bias, texture(depthMap, uv + vec2(-texel, texel)).r);
+  lit += step(d - bias, texture(depthMap, uv + vec2(texel, texel)).r);
+  return lit * 0.25;
 }
 void main() {
   vec3 base = vColor * uColor;
@@ -179,6 +229,39 @@ void main() {
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
     rgb = base * (uAmbient + uLightColor * diff * atten)
         + uLightColor * spec * atten;
+  } else if (uMode > 3.5) {
+    vec3 n = normalize(vNormal);
+    vec3 viewDir = normalize(vWorld - uCameraPos);
+    vec3 refl = reflect(viewDir, n);
+    vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
+    vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
+    vec3 probe = shIrradiance(vNormal);
+    vec4 lPos = uShadowView * vec4(vWorld, 1.0);
+    int ci = 5;
+    for (int i = 0; i < 6; i++) { if (-lPos.z < uSplits[i + 1]) { ci = i; break; } }
+    float shadow = 1.0;
+    vec4 sClip = vec4(0.0);
+    if (ci == 0) sClip = uShadowVPs[0] * vec4(vWorld, 1.0);
+    if (ci == 1) sClip = uShadowVPs[1] * vec4(vWorld, 1.0);
+    if (ci == 2) sClip = uShadowVPs[2] * vec4(vWorld, 1.0);
+    if (ci == 3) sClip = uShadowVPs[3] * vec4(vWorld, 1.0);
+    if (ci == 4) sClip = uShadowVPs[4] * vec4(vWorld, 1.0);
+    if (ci == 5) sClip = uShadowVPs[5] * vec4(vWorld, 1.0);
+    if (all(lessThan(abs(sClip.xy), vec2(1.0)))) {
+      vec2 suv = sClip.xy * 0.5 + 0.5;
+      float d = sClip.z * 0.5 + 0.5;
+      float texel = 1.0 / 1024.0;
+      if (ci == 0) shadow = pcf4(uShadowMaps[0], suv, d, texel, uCascadeBias[0]);
+      if (ci == 1) shadow = pcf4(uShadowMaps[1], suv, d, texel, uCascadeBias[1]);
+      if (ci == 2) shadow = pcf4(uShadowMaps[2], suv, d, texel, uCascadeBias[2]);
+      if (ci == 3) shadow = pcf4(uShadowMaps[3], suv, d, texel, uCascadeBias[3]);
+      if (ci == 4) shadow = pcf4(uShadowMaps[4], suv, d, texel, uCascadeBias[4]);
+      if (ci == 5) shadow = pcf4(uShadowMaps[5], suv, d, texel, uCascadeBias[5]);
+    }
+    vec3 keyDir = normalize(uKeyPos - vWorld);
+    float key = max(dot(n, keyDir), 0.0) * shadow;
+    rgb = base * (0.15 + diff * 0.4 + spec * 1.2 + probe / 3.14159265
+        + uKeyColor * key);
   } else if (uMode > 2.5) {
     vec3 n = normalize(vNormal);
     vec3 viewDir = normalize(vWorld - uCameraPos);
@@ -231,6 +314,20 @@ export function packSubmissionUniforms(scene, mesh) {
             u.set(sh.subarray(i * 3, i * 3 + 3), 52 + i * 4);
     return u;
 }
+/** Pack CSM uniforms into the shared lane layout (136 floats). */
+export function packCSMUniforms(csm) {
+    const u = new Float32Array(136);
+    if (!csm)
+        return u;
+    u.set(csm.shadowView.subarray(0, 16), 0);
+    for (let i = 0; i < 6; i++)
+        u.set(csm.cascadeVPs[i].subarray(0, 16), 16 + i * 16);
+    u.set(csm.splits.slice(0, 7), 112);
+    u.set(csm.cascadeBias.slice(0, 6), 120);
+    u.set(csm.keyPosition, 128);
+    u.set(csm.keyColor, 132);
+    return u;
+}
 class WebGL2Renderer {
     backend = "webgl2";
     gl;
@@ -239,6 +336,10 @@ class WebGL2Renderer {
     uniforms = new Map();
     buffers = new WeakMap();
     envTextures = new WeakMap();
+    depthProgram;
+    depthUniforms = new Map();
+    shadowMaps = [];
+    shadowRes = 0;
     lastError = null;
     envTexture(chain) {
         const gl = this.gl;
@@ -299,8 +400,57 @@ class WebGL2Renderer {
             "uEnvTex",
             "uRoughness",
             "uMaxLevel",
+            "uShadowView",
+            "uSplits",
+            "uCascadeBias",
+            "uKeyPos",
+            "uKeyColor",
         ])
             this.uniforms.set(name, gl.getUniformLocation(prog, name));
+        for (let i = 0; i < 6; i++) {
+            this.uniforms.set(`uShadowVPs[${i}]`, gl.getUniformLocation(prog, `uShadowVPs[${i}]`));
+            this.uniforms.set(`uShadowMaps[${i}]`, gl.getUniformLocation(prog, `uShadowMaps[${i}]`));
+        }
+        // Depth-only program for CSM shadow passes.
+        const dProg = gl.createProgram();
+        gl.attachShader(dProg, compile(gl.VERTEX_SHADER, `#version 300 es
+layout(location=0) in vec3 position;
+uniform mat4 uShadowVP; uniform mat4 uModel;
+void main() { gl_Position = uShadowVP * uModel * vec4(position, 1.0); }`));
+        gl.attachShader(dProg, compile(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float; out vec4 fragColor;
+void main() { fragColor = vec4(1.0); }`));
+        gl.linkProgram(dProg);
+        if (!gl.getProgramParameter(dProg, gl.LINK_STATUS))
+            throw new Error(`depth link: ${gl.getProgramInfoLog(dProg)}`);
+        this.depthProgram = dProg;
+        for (const name of ["uShadowVP", "uModel"])
+            this.depthUniforms.set(name, gl.getUniformLocation(dProg, name));
+    }
+    ensureShadowMaps(resolution) {
+        const gl = this.gl;
+        if (this.shadowRes === resolution && this.shadowMaps.length === 6)
+            return;
+        for (const { tex, fbo } of this.shadowMaps) {
+            gl.deleteTexture(tex);
+            gl.deleteFramebuffer(fbo);
+        }
+        this.shadowMaps = [];
+        this.shadowRes = resolution;
+        for (let i = 0; i < 6; i++) {
+            const tex = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, resolution, resolution, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            const fbo = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            this.shadowMaps.push({ tex, fbo });
+        }
     }
     bufferFor(geo, dynamic = false) {
         let entry = this.buffers.get(geo);
@@ -327,6 +477,34 @@ class WebGL2Renderer {
     render(scene) {
         const gl = this.gl;
         const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
+        let shadowTriangles = 0;
+        if (scene.csm) {
+            const res = scene.csm.resolution ?? 512;
+            this.ensureShadowMaps(res);
+            gl.useProgram(this.depthProgram);
+            gl.enable(gl.DEPTH_TEST);
+            gl.viewport(0, 0, res, res);
+            for (let ci = 0; ci < 6; ci++) {
+                gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowMaps[ci].fbo);
+                gl.clear(gl.DEPTH_BUFFER_BIT);
+                gl.uniformMatrix4fv(this.depthUniforms.get("uShadowVP"), false, scene.csm.cascadeVPs[ci]);
+                for (const mesh of scene.meshes) {
+                    if (mesh.lines)
+                        continue;
+                    gl.uniformMatrix4fv(this.depthUniforms.get("uModel"), false, mesh.model ?? IDENTITY);
+                    const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
+                    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+                    gl.enableVertexAttribArray(0);
+                    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+                    gl.drawElements(gl.TRIANGLES, mesh.geometry.indices.length, mesh.geometry.indices instanceof Uint32Array
+                        ? gl.UNSIGNED_INT
+                        : gl.UNSIGNED_SHORT, 0);
+                    shadowTriangles += mesh.geometry.indices.length / 3;
+                }
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        }
         gl.viewport(0, 0, this.canvas.width, this.canvas.height);
         gl.clearColor(clear[0], clear[1], clear[2], clear[3]);
         gl.enable(gl.DEPTH_TEST);
@@ -355,6 +533,21 @@ class WebGL2Renderer {
             gl.activeTexture(gl.TEXTURE0);
             gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.envTexture(scene.envChain));
             gl.uniform1i(loc("uEnvTex"), 0);
+            if (scene.csm) {
+                const c = packCSMUniforms(scene.csm);
+                gl.uniformMatrix4fv(loc("uShadowView"), false, c.subarray(0, 16));
+                for (let i = 0; i < 6; i++) {
+                    gl.uniformMatrix4fv(loc(`uShadowVPs[${i}]`), false, c.subarray(16 + i * 16, 32 + i * 16));
+                    gl.activeTexture(gl.TEXTURE1 + i);
+                    gl.bindTexture(gl.TEXTURE_2D, this.shadowMaps[i].tex);
+                    gl.uniform1i(loc(`uShadowMaps[${i}]`), 1 + i);
+                }
+                gl.uniform1fv(loc("uSplits"), c.subarray(112, 119));
+                gl.uniform1fv(loc("uCascadeBias"), c.subarray(120, 126));
+                gl.uniform3fv(loc("uKeyPos"), c.subarray(128, 131));
+                gl.uniform3fv(loc("uKeyColor"), c.subarray(132, 135));
+                gl.activeTexture(gl.TEXTURE0);
+            }
             const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
             gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
             for (let a = 0; a < 3; a++) {
@@ -371,7 +564,10 @@ class WebGL2Renderer {
         }
         const err = gl.getError();
         this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
-        return { drawCalls: scene.meshes.length, triangles };
+        return {
+            drawCalls: scene.meshes.length + (scene.csm ? 6 : 0),
+            triangles: triangles + shadowTriangles,
+        };
     }
     async sample() {
         const gl = this.gl;
@@ -402,6 +598,11 @@ class WebGPURenderer {
     frameTex;
     sceneTex;
     aoPipeline;
+    depthPipeline;
+    depthLayout;
+    shadowTex;
+    shadowRes = 0;
+    dummyShadow;
     aoLayout;
     buffers = new WeakMap();
     envTextures = new WeakMap();
@@ -455,6 +656,21 @@ class WebGPURenderer {
                     binding: 2,
                     visibility: 0x2, // FRAGMENT
                     sampler: { type: "filtering" },
+                },
+                {
+                    binding: 3,
+                    visibility: 0x2, // FRAGMENT
+                    buffer: { type: "uniform" },
+                },
+                {
+                    binding: 4,
+                    visibility: 0x2, // FRAGMENT
+                    texture: { sampleType: "depth", viewDimension: "2d-array" },
+                },
+                {
+                    binding: 5,
+                    visibility: 0x2, // FRAGMENT
+                    sampler: { type: "non-filtering" },
                 },
             ],
         });
@@ -526,6 +742,46 @@ class WebGPURenderer {
                 targets: [{ format: r.format }],
             },
             primitive: { topology: "triangle-list" },
+        });
+        const depthModule = r.device.createShaderModule({
+            code: `
+struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@vertex fn vs(@location(0) position: vec3f) -> @builtin(position) vec4f {
+  return u.shadowVP * u.model * vec4f(position, 1.0); }`,
+        });
+        r.depthLayout = r.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: 0x1, buffer: { type: "uniform" } },
+            ],
+        });
+        r.depthPipeline = r.device.createRenderPipeline({
+            layout: r.device.createPipelineLayout({
+                bindGroupLayouts: [r.depthLayout],
+            }),
+            vertex: {
+                module: depthModule,
+                entryPoint: "vs",
+                buffers: [
+                    {
+                        arrayStride: 36,
+                        attributes: [
+                            { format: "float32x3", offset: 0, shaderLocation: 0 },
+                        ],
+                    },
+                ],
+            },
+            primitive: { topology: "triangle-list" },
+            depthStencil: {
+                format: "depth24plus",
+                depthWriteEnabled: true,
+                depthCompare: "less",
+            },
+        });
+        r.dummyShadow = r.device.createTexture({
+            size: [1, 1, 6],
+            format: "depth24plus",
+            usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
         });
         return r;
     }
@@ -602,6 +858,56 @@ class WebGPURenderer {
     draw(scene, target) {
         const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
         const encoder = this.device.createCommandEncoder();
+        let shadowTriangles = 0;
+        if (scene.csm) {
+            const res = scene.csm.resolution ?? 512;
+            if (this.shadowRes !== res || !this.shadowTex) {
+                this.shadowRes = res;
+                this.shadowTex = this.device.createTexture({
+                    size: [res, res, 6],
+                    format: "depth24plus",
+                    usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
+                });
+            }
+            for (let ci = 0; ci < 6; ci++) {
+                const pass = encoder.beginRenderPass({
+                    colorAttachments: [],
+                    depthStencilAttachment: {
+                        view: this.shadowTex.createView({
+                            dimension: "2d-array",
+                            baseArrayLayer: ci,
+                            arrayLayerCount: 1,
+                        }),
+                        depthClearValue: 1.0,
+                        depthLoadOp: "clear",
+                        depthStoreOp: "store",
+                    },
+                });
+                pass.setPipeline(this.depthPipeline);
+                for (const mesh of scene.meshes) {
+                    if (mesh.lines)
+                        continue;
+                    const data = new Float32Array(32);
+                    data.set(scene.csm.cascadeVPs[ci].subarray(0, 16), 0);
+                    data.set((mesh.model ?? IDENTITY).subarray(0, 16), 16);
+                    const buf = this.device.createBuffer({
+                        size: data.byteLength,
+                        usage: 0x40 | 0x08, // UNIFORM | COPY_DST
+                    });
+                    this.device.queue.writeBuffer(buf, 0, data);
+                    pass.setBindGroup(0, this.device.createBindGroup({
+                        layout: this.depthLayout,
+                        entries: [{ binding: 0, resource: { buffer: buf } }],
+                    }));
+                    const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
+                    pass.setVertexBuffer(0, vbo);
+                    pass.setIndexBuffer(ibo, "uint32");
+                    pass.drawIndexed(mesh.geometry.indices.length, 1, 0);
+                    shadowTriangles += mesh.geometry.indices.length / 3;
+                }
+                pass.end();
+            }
+        }
         const sceneTarget = scene.ssao ? this.sceneTex : target;
         const pass = encoder.beginRenderPass({
             colorAttachments: [
@@ -638,6 +944,27 @@ class WebGPURenderer {
                         }),
                     },
                     { binding: 2, resource: this.envSampler },
+                    {
+                        binding: 3,
+                        resource: {
+                            buffer: (() => {
+                                const data = packCSMUniforms(scene.csm);
+                                const buf = this.device.createBuffer({
+                                    size: data.byteLength,
+                                    usage: 0x40 | 0x08, // UNIFORM | COPY_DST
+                                });
+                                this.device.queue.writeBuffer(buf, 0, data);
+                                return buf;
+                            })(),
+                        },
+                    },
+                    {
+                        binding: 4,
+                        resource: (scene.csm && this.shadowTex
+                            ? this.shadowTex
+                            : this.dummyShadow).createView({ dimension: "2d-array" }),
+                    },
+                    { binding: 5, resource: this.device.createSampler({}) },
                 ],
             });
             const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
@@ -705,7 +1032,7 @@ class WebGPURenderer {
             aoPass.end();
             triangles += 1;
         }
-        return { encoder, triangles };
+        return { encoder, triangles: triangles + shadowTriangles };
     }
     render(scene) {
         this.lastScene = scene;
@@ -716,7 +1043,7 @@ class WebGPURenderer {
         const { encoder, triangles } = this.draw(scene, this.context.getCurrentTexture());
         this.device.queue.submit([encoder.finish()]);
         return {
-            drawCalls: scene.meshes.length + (scene.ssao ? 1 : 0),
+            drawCalls: scene.meshes.length + (scene.csm ? 6 : 0) + (scene.ssao ? 1 : 0),
             triangles,
         };
     }

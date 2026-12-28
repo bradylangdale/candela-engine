@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // M2 Demo headless proof (#154): drives apps/web/m2-demo.html on the
 // WebGL2/SwiftShader lane and the WebGPU/SwiftShader-Vulkan lane.
-// Asserts the __lumen contract (frame>=30, drawCalls 8, triangles
-// 98 WebGL2 / 99 WebGPU, glError null, ibl/probe/csm/bake flags,
+// Asserts the __lumen contract (frame>=30, drawCalls 8 WebGL2 /
+// 9 WebGPU counted by the engine: 2 scene + 6 cascade [+1 AO],
+// triangles 98 WebGL2 / 99 WebGPU, glError null, ibl/probe/csm/bake flags,
 // ssao only on WebGPU), the decoded bake manifest (version 1, 4
 // probes, 6 cascades, checksum ok, up > down), and that a sample
 // pixel readback actually contains non-background colour.
@@ -37,7 +38,8 @@ async function runLane(browser, api, timeout) {
     entry.bake = await page.evaluate(() => window.__lumenBake ?? null);
     const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
-    if (L.drawCalls !== 8) entry.failures.push(`drawCalls=${L.drawCalls} != 8`);
+    const expectDraws = api === 'webgpu' ? 9 : 8;
+    if (L.drawCalls !== expectDraws) entry.failures.push(`drawCalls=${L.drawCalls} != ${expectDraws}`);
     const tris = api === 'webgpu' ? 99 : 98;
     if (L.triangles !== tris) entry.failures.push(`triangles=${L.triangles} != ${tris}`);
     if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);
