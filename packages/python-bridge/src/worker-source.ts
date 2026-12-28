@@ -56,6 +56,11 @@ class _LumenScene:
             obj.position = position
         self._objects[obj.id] = obj
         return obj
+    def clear(self):
+        """Drop every spawned object (script re-run/reset, #202).
+        Ids keep counting up, so a re-spawned object never reuses
+        an id a previous run handed out."""
+        self._objects.clear()
     def state(self):
         return [{"id": o.id, "kind": o.kind,
                  "position": list(o._pos), "rotation": list(o._rot)}

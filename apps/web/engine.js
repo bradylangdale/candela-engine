@@ -412,6 +412,16 @@ class WebGPURenderer {
                     visibility: 0x1 | 0x2, // VERTEX | FRAGMENT
                     buffer: { type: "uniform" },
                 },
+                {
+                    binding: 1,
+                    visibility: 0x2, // FRAGMENT
+                    texture: { sampleType: "float", viewDimension: "cube" },
+                },
+                {
+                    binding: 2,
+                    visibility: 0x2, // FRAGMENT
+                    sampler: { type: "filtering" },
+                },
             ],
         });
         const pipelineLayout = r.device.createPipelineLayout({
