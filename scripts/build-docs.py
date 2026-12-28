@@ -268,12 +268,13 @@ def theme_demos(out):
         # plain static hosting resolves nothing, so per-demo special
         # cases silently 404'd the smoke demo (#46) the same way
         # #187 did for physics. Import presence drives the copy.
-        if re.search(r"""from\s+['"]\./shared\.js['"]""", text):
-            shared = ROOT / "apps/web/shared.js"
-            if shared.exists():
-                shutil.copyfile(shared, dpath.parent / "shared.js")
-            else:
-                problems.append(f"demo imports ./shared.js but apps/web/shared.js missing: {src}")
+        for sibling in ("shared.js", "engine.js"):
+            if re.search(rf"""from\s+['"]\./{re.escape(sibling)}['"]""", text):
+                asset = ROOT / "apps/web" / sibling
+                if asset.exists():
+                    shutil.copyfile(asset, dpath.parent / sibling)
+                else:
+                    problems.append(f"demo imports ./{sibling} but apps/web/{sibling} missing: {src}")
         if src.startswith("apps/web/m2-"):
             # M2 demos fetch 'data/m2-bake.json' relative to their own
             # dir — copy it alongside the themed copy.
