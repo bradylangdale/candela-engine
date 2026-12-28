@@ -8,7 +8,6 @@ import {
   PROBE_CAP,
   ProbeSet,
   sampleSH2,
-  sh2Basis,
   toHalfFloat,
 } from "./probes";
 import { glslPbrFor, wgslPbrFor } from "./shaders";
@@ -44,7 +43,7 @@ describe("M2-2 probes (#143) — SH2 reference", () => {
   });
 
   it("half-float roundtrip keeps probe precision", () => {
-    for (const v of [0, 1, -1, 0.5, 3.14159, 11.14, -0.031]) {
+    for (const v of [0, 1, -1, 0.5, Math.PI, 11.14, -0.031]) {
       expect(fromHalfFloat(toHalfFloat(v))).toBeCloseTo(v, 1);
     }
     expect(PROBE_BYTES).toBe(54);

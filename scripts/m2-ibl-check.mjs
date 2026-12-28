@@ -134,6 +134,22 @@ function decodePng(buf) {
 // where the surface actually flushes. Same order as runWebGPU:
 // sample() first (unlocks presentation), then wait for presents.
 async function runPresented(browser, rough) {
+  const first = await runPresentedOnce(browser, rough);
+  // A cold SwiftShader enumeration can still miss the first load even
+  // after a warmup that never landed (CI: warmup 32 attempts, then
+  // glossy initError `no adapter`). One fresh page gives the GPU
+  // process a second chance before declaring the leg dead.
+  if (first.failures.some((f) => f.includes('glError=no adapter'))) {
+    console.log(`presented rough=${rough}: retrying once after no-adapter init`);
+    const second = await runPresentedOnce(browser, rough);
+    if (second.ok) return second;
+    second.failures.push(`first attempt: ${first.failures.join('; ')}`);
+    return second;
+  }
+  return first;
+}
+
+async function runPresentedOnce(browser, rough) {
   const page = await browser.newPage();
   await page.setViewport({ width: 1000, height: 1000 });
   const entry = { rough, ok: false, failures: [], presentedMeanLum: null };
@@ -141,7 +157,7 @@ async function runPresented(browser, rough) {
     await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: webgpuTimeoutMs });
     await page.waitForFunction(() => (window.__lumen?.frame ?? 0) >= 30 || Boolean(window.__lumen?.initError), { timeout: webgpuTimeoutMs });
     const L = await page.evaluate(() => window.__lumen);
-    if (L?.initError) entry.failures.push(`initError: ${L.initError}`);
+    if (L?.initError) entry.failures.push(`initError: ${L.initError} glError=${L.glError ?? null} init=${L.init ?? 'adapter'} api=${L.api ?? 'webgpu'}`);
     else {
       await page.evaluate(() => window.__lumenSample());
       try {
@@ -242,12 +258,19 @@ async function warmWebGPU(browser, baseUrl) {
     await page.evaluate(async () => {
       const result = { adapter: false, device: false, attempts: 0, error: null };
       if (!navigator.gpu) { window.__warm = result; return; }
-      for (let attempt = 1; attempt <= 3 && !result.adapter; attempt++) {
-        result.attempts = attempt;
+      // Cold SwiftShader/Dawn enumeration returned null on all 3
+      // attempts (500ms apart) in CI, leaving the glossy leg cold.
+      // Retry until a 60s deadline with capped backoff, and retry
+      // requestDevice failures too instead of bailing on first throw.
+      const deadline = Date.now() + 60000;
+      let delay = 500;
+      while (!result.adapter && Date.now() < deadline) {
+        result.attempts++;
         try {
           const adapter = await navigator.gpu.requestAdapter();
           if (!adapter) {
-            if (attempt < 3) await new Promise((r) => setTimeout(r, 500));
+            if (Date.now() < deadline) await new Promise((r) => setTimeout(r, Math.min(delay, 2000)));
+            delay *= 2;
             continue;
           }
           result.adapter = true;
@@ -256,12 +279,18 @@ async function warmWebGPU(browser, baseUrl) {
           // Keep the device alive: no destroy() here — caller closes
           // the page after the glossy leg.
           result.deviceDesc = device ? { adapterDesc: adapter?.info?.device ?? null } : null;
-        } catch (e) { result.error = String(e?.message ?? e); }
+          if (!device) { result.adapter = false; result.error = 'requestDevice returned null'; continue; }
+        } catch (e) {
+          result.error = String(e?.message ?? e);
+          if (Date.now() < deadline) await new Promise((r) => setTimeout(r, Math.min(delay, 2000)));
+          delay *= 2;
+        }
       }
       window.__warm = result;
     });
     const warm = await page.evaluate(() => window.__warm ?? null);
-    console.log(`webgpu warmup: ${JSON.stringify(warm)}`);
+    const ua = await page.evaluate(() => navigator.userAgent).catch(() => null);
+    console.log(`webgpu warmup: ${JSON.stringify(warm)} ua=${ua}`);
     if (!warm?.adapter || !warm?.device) {
       console.log('webgpu warmup: NO adapter/device — glossy leg starts cold');
     }
@@ -338,8 +367,17 @@ try {
 // Surface-enabled presented pass (separate browser — surface state
 // is per-launch, not per-page).
 const webgpuSurface = await puppeteer.launch(launchOptions('webgpu'));
+let surfaceWarmPage;
 try {
-  presentedGlossy = await runPresented(webgpuSurface, 0.05);
+  // Cold first requestAdapter/requestDevice on the surface profile
+  // throws in the demo (initError, init=adapter) on CI before the
+  // first presented leg — same cold-start the Vulkan lane warms up
+  // for. Keep the warm device alive through the first (glossy) leg,
+  // like the Vulkan lane; the rough leg is the second, warm load.
+  surfaceWarmPage = await warmWebGPU(webgpuSurface, base);
+  try {
+    presentedGlossy = await runPresented(webgpuSurface, 0.05);
+  } finally { await surfaceWarmPage.close(); }
   presentedRough = await runPresented(webgpuSurface, 0.9);
 } finally { await webgpuSurface.close(); server.close(); }
 const delta = glossy.meanLum != null && rough.meanLum != null
