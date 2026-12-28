@@ -51,9 +51,9 @@ describe("ForwardPlusRenderer", () => {
     expect(plan.backend).toBe("webgpu");
     expect(plan.depthPrepass).toBe(false);
     expect(plan.passes.map((p) => p.kind)).toEqual(["main"]);
-    expect(plan.passes[0]!.drawCalls).toHaveLength(1);
-    expect(plan.passes[0]!.drawCalls[0]!.vertexCount).toBe(24);
-    expect(plan.passes[0]!.drawCalls[0]!.triangleCount).toBe(12);
+    expect(plan.passes[0]?.drawCalls).toHaveLength(1);
+    expect(plan.passes[0]?.drawCalls[0]?.vertexCount).toBe(24);
+    expect(plan.passes[0]?.drawCalls[0]?.triangleCount).toBe(12);
     expect(plan.hdr).toBe(true);
     expect(plan.colorTargetFormat).toBe("rgba16float");
     expect(plan.shaderSource).toContain("LUMEN_LDR: bool = false");
@@ -68,8 +68,8 @@ describe("ForwardPlusRenderer", () => {
     const plan = renderer.planFrame();
     expect(plan.depthPrepass).toBe(true);
     expect(plan.passes.map((p) => p.kind)).toEqual(["depthPrepass", "main"]);
-    expect(plan.passes[0]!.drawCalls).toHaveLength(1);
-    expect(plan.passes[1]!.drawCalls).toHaveLength(1);
+    expect(plan.passes[0]?.drawCalls).toHaveLength(1);
+    expect(plan.passes[1]?.drawCalls).toHaveLength(1);
     expect(plan.hdr).toBe(false);
     expect(plan.colorTargetFormat).toBe("rgba8unorm");
     expect(plan.shaderSource).toContain("#define LUMEN_LDR");
@@ -94,7 +94,7 @@ describe("ForwardPlusRenderer", () => {
     );
     const plan = renderer.planFrame();
     expect(plan.passes.map((p) => p.kind)).toEqual(["main"]);
-    expect(plan.passes[0]!.drawCalls).toHaveLength(0);
+    expect(plan.passes[0]?.drawCalls).toHaveLength(0);
   });
 
   it("frustum-culls renderables outside the view-projection frustum", () => {
@@ -109,7 +109,7 @@ describe("ForwardPlusRenderer", () => {
     );
     const plan = renderer.planFrame(viewProj);
     expect(plan.culled).toBe(1);
-    expect(plan.passes[0]!.drawCalls.map((d) => d.name)).toEqual(["near"]);
+    expect(plan.passes[0]?.drawCalls.map((d) => d.name)).toEqual(["near"]);
   });
 
   it("captures the node's world matrix in the draw call", () => {

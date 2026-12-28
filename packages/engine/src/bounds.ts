@@ -10,16 +10,9 @@ export interface AABB {
 export function aabbFromPoints(points: readonly Vec3[]): AABB {
   if (points.length === 0)
     throw new Error("aabbFromPoints: need at least one point");
-  const min: [number, number, number] = [
-    points[0]![0],
-    points[0]![1],
-    points[0]![2],
-  ];
-  const max: [number, number, number] = [
-    points[0]![0],
-    points[0]![1],
-    points[0]![2],
-  ];
+  const [fx = 0, fy = 0, fz = 0] = points[0] ?? [];
+  const min: [number, number, number] = [fx, fy, fz];
+  const max: [number, number, number] = [fx, fy, fz];
   for (const p of points) {
     min[0] = Math.min(min[0], p[0]);
     min[1] = Math.min(min[1], p[1]);
@@ -89,11 +82,11 @@ export interface Frustum {
 export function frustumFromMatrix(m: Mat4): Frustum {
   const combine = (rowA: number, rowB: number, sign: number): Plane => {
     const normal: [number, number, number] = [
-      m[rowA]! + sign * m[rowB]!,
-      m[4 + rowA]! + sign * m[4 + rowB]!,
-      m[8 + rowA]! + sign * m[8 + rowB]!,
+      (m[rowA] ?? 0) + sign * (m[rowB] ?? 0),
+      (m[4 + rowA] ?? 0) + sign * (m[4 + rowB] ?? 0),
+      (m[8 + rowA] ?? 0) + sign * (m[8 + rowB] ?? 0),
     ];
-    const offset = m[12 + rowA]! + sign * m[12 + rowB]!;
+    const offset = (m[12 + rowA] ?? 0) + sign * (m[12 + rowB] ?? 0);
     const length = Math.hypot(normal[0], normal[1], normal[2]);
     if (length === 0) throw new Error("frustumFromMatrix: degenerate plane");
     return {
