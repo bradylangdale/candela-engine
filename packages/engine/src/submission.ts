@@ -58,7 +58,7 @@ export interface SubmissionLight {
 }
 
 /** Shading mode for a scene. */
-export type SubmissionShading = "lit" | "unlit" | "sh2";
+export type SubmissionShading = "lit" | "unlit" | "sh2" | "ibl";
 
 /** Everything needed to submit one frame. */
 export interface SubmissionScene {
@@ -78,12 +78,25 @@ export interface SubmissionScene {
   ambient?: number;
   /** SH2 probe coefficients, 27 floats, for `sh2` mode. */
   shCoefficients?: Float32Array;
+  /** Prefiltered env cubemap mip chain [level][face] RGBA, for `ibl`. */
+  envChain?: Uint8Array[][];
+  /** Surface roughness 0..1 for `ibl` LOD selection. */
+  roughness?: number;
 }
 
 /** Options for `createEngineRenderer`. */
 export interface EngineRendererOptions {
   /** Force a lane; omitted = WebGPU-preferred with WebGL2 fallback. */
   api?: SubmissionBackend;
+  /**
+   * WebGPU only: after the first sample() completes, draw to the
+   * canvas swapchain instead of the offscreen frameTex (default
+   * true). Presentation is deferred until readback is done because
+   * any getCurrentTexture() call permanently breaks later mapAsync
+   * on Dawn/SwiftShader. Gates that only read sample() may set
+   * false, but demos must demo the engine on screen.
+   */
+  present?: boolean;
 }
 
 /** Pixel readback result, RGBA rows top-to-bottom. */
@@ -100,8 +113,14 @@ export interface SubmissionSample {
 export interface EngineRenderer {
   /** Lane actually in use. */
   readonly backend: SubmissionBackend;
-  /** Submit one frame; returns draw calls + triangles submitted. */
-  render(scene: SubmissionScene): { drawCalls: number; triangles: number };
+  /** Frames successfully presented to the canvas (WebGPU: swapchain present() calls; WebGL2: renders). */
+  readonly presentCount: number;
+  /** Submit one frame; returns draw calls + triangles submitted, and whether it was presented. */
+  render(scene: SubmissionScene): {
+    drawCalls: number;
+    triangles: number;
+    presented: boolean;
+  };
   /** Read back the last rendered scene's pixels. */
   sample(): Promise<SubmissionSample>;
   /** Last backend error string, or null. */
@@ -113,7 +132,13 @@ const IDENTITY = new Float32Array([
 ]);
 
 function modeOf(scene: SubmissionScene): number {
-  return scene.shading === "unlit" ? 1 : scene.shading === "sh2" ? 2 : 0;
+  return scene.shading === "unlit"
+    ? 1
+    : scene.shading === "sh2"
+      ? 2
+      : scene.shading === "ibl"
+        ? 3
+        : 0;
 }
 
 const WGSL = /* wgsl */ `
@@ -127,6 +152,8 @@ struct Uniforms {
   sh: array<vec4f, 9>,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var envTex: texture_cube<f32>;
+@group(0) @binding(2) var envSamp: sampler;
 struct VertexOut {
   @location(0) worldPos: vec3f, @location(1) normal: vec3f,
   @location(2) color: vec3f, @builtin(position) position: vec4f,
@@ -165,6 +192,14 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
     rgb = base * (u.ambient + u.lightColor * diff * atten)
         + u.lightColor * spec * atten;
+  } else if (u.mode > 2.5) {
+    let n = normalize(in.normal);
+    let viewDir = normalize(in.worldPos - u.cameraPos);
+    let refl = reflect(viewDir, n);
+    let spec = textureSampleLevel(envTex, envSamp, refl,
+      clamp(u.pad0, 0.0, 1.0) * u.pad1).rgb;
+    let diff = textureSampleLevel(envTex, envSamp, n, u.pad1).rgb;
+    rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
   } else if (u.mode > 1.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
@@ -193,6 +228,7 @@ uniform vec3 uLightPos; uniform float uAmbient;
 uniform vec3 uLightColor; uniform float uIntensity;
 uniform vec3 uColor; uniform vec3 uEmissive;
 uniform vec3 uSh[9];
+uniform samplerCube uEnvTex; uniform float uRoughness; uniform float uMaxLevel;
 out vec4 fragColor;
 vec3 shIrradiance(vec3 nIn) {
   vec3 n = normalize(nIn);
@@ -220,6 +256,13 @@ void main() {
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
     rgb = base * (uAmbient + uLightColor * diff * atten)
         + uLightColor * spec * atten;
+  } else if (uMode > 2.5) {
+    vec3 n = normalize(vNormal);
+    vec3 viewDir = normalize(vWorld - uCameraPos);
+    vec3 refl = reflect(viewDir, n);
+    vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
+    vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
+    rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
   } else if (uMode > 1.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
@@ -258,6 +301,8 @@ export function packSubmissionUniforms(
   u[44] = color[0];
   u[45] = color[1];
   u[46] = color[2];
+  u[47] = scene.roughness ?? 0.9;
+  u[51] = scene.envChain ? scene.envChain.length - 1 : 0;
   const emissive = mesh.emissive ?? [0, 0, 0];
   u[48] = emissive[0];
   u[49] = emissive[1];
@@ -271,12 +316,54 @@ export function packSubmissionUniforms(
 
 class WebGL2Renderer implements EngineRenderer {
   readonly backend: SubmissionBackend = "webgl2";
+  presentCount = 0;
   private gl: any;
   private canvas: any;
   private program: any;
   private uniforms = new Map<string, any>();
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
+  private envTextures = new WeakMap<object, any>();
   private lastError: string | null = null;
+
+  private envTexture(chain: Uint8Array[][] | undefined) {
+    const gl = this.gl;
+    if (!chain) return null;
+    let tex = this.envTextures.get(chain);
+    if (tex) return tex;
+    tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
+    chain.forEach((level, lvl) => {
+      const size = Math.sqrt(level[0]!.length / 4);
+      level.forEach((face, f) => {
+        gl.texImage2D(
+          gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
+          lvl,
+          gl.RGBA,
+          size,
+          size,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          face,
+        );
+      });
+    });
+    gl.texParameteri(
+      gl.TEXTURE_CUBE_MAP,
+      gl.TEXTURE_MIN_FILTER,
+      gl.LINEAR_MIPMAP_LINEAR,
+    );
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(
+      gl.TEXTURE_CUBE_MAP,
+      gl.TEXTURE_MAX_LEVEL,
+      chain.length - 1,
+    );
+    this.envTextures.set(chain, tex);
+    return tex;
+  }
 
   constructor(canvas: any) {
     this.canvas = canvas;
@@ -310,6 +397,9 @@ class WebGL2Renderer implements EngineRenderer {
       "uColor",
       "uEmissive",
       "uSh",
+      "uEnvTex",
+      "uRoughness",
+      "uMaxLevel",
     ])
       this.uniforms.set(name, gl.getUniformLocation(prog, name));
   }
@@ -336,7 +426,11 @@ class WebGL2Renderer implements EngineRenderer {
     return entry;
   }
 
-  render(scene: SubmissionScene): { drawCalls: number; triangles: number } {
+  render(scene: SubmissionScene): {
+    drawCalls: number;
+    triangles: number;
+    presented: boolean;
+  } {
     const gl = this.gl;
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -362,6 +456,11 @@ class WebGL2Renderer implements EngineRenderer {
       for (let i = 0; i < 9; i++)
         sh.set(u.subarray(52 + i * 4, 55 + i * 4), i * 3);
       gl.uniform3fv(loc("uSh"), sh);
+      gl.uniform1f(loc("uRoughness"), u[47]);
+      gl.uniform1f(loc("uMaxLevel"), u[51]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.envTexture(scene.envChain));
+      gl.uniform1i(loc("uEnvTex"), 0);
       const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       for (let a = 0; a < 3; a++) {
@@ -383,7 +482,8 @@ class WebGL2Renderer implements EngineRenderer {
     }
     const err = gl.getError();
     this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
-    return { drawCalls: scene.meshes.length, triangles };
+    this.presentCount++;
+    return { drawCalls: scene.meshes.length, triangles, presented: true };
   }
 
   async sample(): Promise<SubmissionSample> {
@@ -407,17 +507,36 @@ class WebGL2Renderer implements EngineRenderer {
 
 class WebGPURenderer implements EngineRenderer {
   readonly backend: SubmissionBackend = "webgpu";
+  presentCount = 0;
   private canvas: any;
   private device: any;
   private context: any;
   private format: string;
+  private presentEnabled = true;
+  // Dawn/SwiftShader: any getCurrentTexture() call permanently breaks
+  // every later mapAsync ("valid external Instance reference no longer
+  // exists" — probed: second call, re-configure, and 200ms wait all
+  // still fail). So presentation and readback are mutually exclusive
+  // per context lifetime: render() blits to the swapchain only after
+  // the first sample() has completed. Gates sample first, then
+  // presents flow; a demo that never samples stays frameTex-only.
+  private hasSampled = false;
   private pipelines = new Map<string, any>();
   private layout: any;
   private depthTex: any;
   private frameTex: any;
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
+  private envTextures = new WeakMap<object, any>();
+  private envSampler: any;
+  private dummyEnv: any;
   private lastScene: SubmissionScene | null = null;
   private lastError: string | null = null;
+  // Pauses render() while sample() copies/maps: Dawn on the
+  // SwiftShader-Vulkan lane breaks every later mapAsync once
+  // getCurrentTexture() is called, so a racing RAF render submit
+  // aborts the map with "A valid external Instance reference no
+  // longer exists".
+  private sampling = false;
 
   private constructor(canvas: any) {
     this.canvas = canvas;
@@ -427,16 +546,33 @@ class WebGPURenderer implements EngineRenderer {
   static async create(
     canvas: any,
     knownAdapter?: any,
+    present = true,
   ): Promise<WebGPURenderer> {
     const nav = (globalThis as any).navigator;
     if (!nav?.gpu) throw new Error("no navigator.gpu");
     let adapter = knownAdapter ?? null;
-    for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
-      adapter = await nav.gpu.requestAdapter();
-      if (!adapter && attempt < 3) await new Promise((r) => setTimeout(r, 500));
+    // Cold SwiftShader/Dawn ICD enumeration in CI can return null for
+    // several seconds (the m2-ibl presented legs failed with
+    // initError/init=adapter while the warmup's 3×500ms budget gave
+    // up). Retry with capped backoff until a 60s deadline instead of
+    // a fixed 3 attempts — a null adapter is cold start, not "no GPU".
+    if (!adapter) {
+      const deadline = Date.now() + 60000;
+      let delay = 500;
+      while (!adapter && Date.now() < deadline) {
+        try {
+          adapter = await nav.gpu.requestAdapter();
+        } catch {
+          adapter = null;
+        }
+        if (!adapter && Date.now() < deadline)
+          await new Promise((r) => setTimeout(r, Math.min(delay, 2000)));
+        delay *= 2;
+      }
     }
     if (!adapter) throw new Error("no adapter");
     const r = new WebGPURenderer(canvas);
+    r.presentEnabled = present;
     r.device = await adapter.requestDevice();
     r.device.addEventListener("uncapturederror", (e: any) => {
       r.lastError = e.error?.message ?? "uncapturederror";
@@ -456,6 +592,16 @@ class WebGPURenderer implements EngineRenderer {
           binding: 0,
           visibility: 0x1 | 0x2, // VERTEX | FRAGMENT
           buffer: { type: "uniform" },
+        },
+        {
+          binding: 1,
+          visibility: 0x2, // FRAGMENT
+          texture: { sampleType: "float", viewDimension: "cube" },
+        },
+        {
+          binding: 2,
+          visibility: 0x2, // FRAGMENT
+          sampler: { type: "filtering" },
         },
       ],
     });
@@ -548,6 +694,52 @@ class WebGPURenderer implements EngineRenderer {
     return entry;
   }
 
+  private envTexture(chain: Uint8Array[][] | undefined) {
+    if (!this.envSampler) {
+      this.envSampler = this.device.createSampler({
+        magFilter: "linear",
+        minFilter: "linear",
+        mipmapFilter: "linear",
+      });
+      const tex = this.device.createTexture({
+        size: [1, 1, 6],
+        format: "rgba8unorm",
+        usage: 0x04 | 0x02, // TEXTURE_BINDING | COPY_DST
+      });
+      for (let f = 0; f < 6; f++)
+        this.device.queue.writeTexture(
+          { texture: tex, origin: [0, 0, f] },
+          new Uint8Array([0, 0, 0, 255]),
+          { bytesPerRow: 4, rowsPerImage: 1 },
+          [1, 1, 1],
+        );
+      this.dummyEnv = tex;
+    }
+    if (!chain) return this.dummyEnv;
+    let tex = this.envTextures.get(chain);
+    if (tex) return tex;
+    const base = Math.sqrt(chain[0]![0]!.length / 4);
+    tex = this.device.createTexture({
+      size: [base, base, 6],
+      mipLevelCount: chain.length,
+      format: "rgba8unorm",
+      usage: 0x04 | 0x02,
+    });
+    chain.forEach((level, lvl) => {
+      const size = Math.sqrt(level[0]!.length / 4);
+      level.forEach((face, f) => {
+        this.device.queue.writeTexture(
+          { texture: tex, mipLevel: lvl, origin: [0, 0, f] },
+          face,
+          { bytesPerRow: size * 4, rowsPerImage: size },
+          [size, size, 1],
+        );
+      });
+    });
+    this.envTextures.set(chain, tex);
+    return tex;
+  }
+
   private draw(scene: SubmissionScene, target: any): any {
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     const encoder = this.device.createCommandEncoder();
@@ -577,7 +769,16 @@ class WebGPURenderer implements EngineRenderer {
       this.device.queue.writeBuffer(uniformBuffer, 0, uniforms);
       const bindGroup = this.device.createBindGroup({
         layout: this.layout,
-        entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuffer } },
+          {
+            binding: 1,
+            resource: this.envTexture(scene.envChain).createView({
+              dimension: "cube",
+            }),
+          },
+          { binding: 2, resource: this.envSampler },
+        ],
       });
       const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
       pass.setPipeline(
@@ -593,25 +794,61 @@ class WebGPURenderer implements EngineRenderer {
     return { encoder, triangles };
   }
 
-  render(scene: SubmissionScene): { drawCalls: number; triangles: number } {
+  render(scene: SubmissionScene): {
+    drawCalls: number;
+    triangles: number;
+    presented: boolean;
+  } {
     this.lastScene = scene;
-    // Render to the offscreen frame texture, then blit via a second
-    // pass is unnecessary: draw straight to the canvas texture, and
-    // keep frameTex for sample() re-render (canvas textures recycle
-    // in headless Chrome — the M4 lesson).
+    if (this.sampling) return { drawCalls: 0, triangles: 0, presented: false };
+    // Draw to the offscreen frameTex first — never draw directly to
+    // getCurrentTexture() — then, once a sample() has completed, draw
+    // directly to the swapchain instead. sample() re-draws frameTex
+    // and copies it without touching the swapchain, so the
+    // Dawn/SwiftShader mapAsync poison (any getCurrentTexture()
+    // breaks all later mapAsync) only bites after readback is done.
+    // Presentation draws directly to getCurrentTexture(): a
+    // copyTextureToTexture blit composites as solid white in this
+    // Dawn build (no present() on GPUCanvasContext, Chrome 159),
+    // so only a direct render target flushes the surface.
+    let presentTarget = null;
+    if (this.presentEnabled && this.hasSampled) {
+      try {
+        presentTarget = this.context.getCurrentTexture();
+      } catch (e) {
+        this.lastError = String(e instanceof Error ? e.message : e);
+      }
+    }
     const { encoder, triangles } = this.draw(
       scene,
-      this.context.getCurrentTexture(),
+      presentTarget ?? this.frameTex,
     );
     this.device.queue.submit([encoder.finish()]);
-    return { drawCalls: scene.meshes.length, triangles };
+    if (presentTarget) this.presentCount++;
+    return {
+      drawCalls: scene.meshes.length,
+      triangles,
+      presented: presentTarget !== null,
+    };
   }
 
   async sample(): Promise<SubmissionSample> {
     if (!this.lastScene) throw new Error("sample before render");
+    this.sampling = true;
+    try {
+      const result = await this.sampleInner();
+      this.hasSampled = true;
+      return result;
+    } finally {
+      this.sampling = false;
+    }
+  }
+
+  private async sampleInner(): Promise<SubmissionSample> {
+    const scene = this.lastScene!;
     const w = this.canvas.width,
       h = this.canvas.height;
-    const { encoder } = this.draw(this.lastScene, this.frameTex);
+    const { encoder } = this.draw(scene, this.frameTex);
     const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
     const buffer = this.device.createBuffer({
       size: bytesPerRow * h,
@@ -656,7 +893,8 @@ export async function createEngineRenderer(
   options: EngineRendererOptions = {},
 ): Promise<EngineRenderer> {
   if (options.api === "webgl2") return new WebGL2Renderer(canvas);
-  if (options.api === "webgpu") return WebGPURenderer.create(canvas);
+  if (options.api === "webgpu")
+    return WebGPURenderer.create(canvas, undefined, options.present ?? true);
   // Probe for an adapter before claiming the canvas: once a canvas
   // has a WebGPU context it can never vend a WebGL2 one, so fallback
   // must be decided before getContext('webgpu').
@@ -665,5 +903,5 @@ export async function createEngineRenderer(
     ? await nav.gpu.requestAdapter().catch(() => null)
     : null;
   if (!adapter) return new WebGL2Renderer(canvas);
-  return WebGPURenderer.create(canvas, adapter);
+  return WebGPURenderer.create(canvas, adapter, options.present ?? true);
 }

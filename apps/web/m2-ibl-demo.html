@@ -5,11 +5,8 @@
      prefiltered-style cube texture built in-page from a gradient
      equirect source: base mip 64px/face, mip levels 32/16/8/4 by
      box-averaging (roughness LOD, mirroring #42 prefilterEquirectangular
-     + samplePrefiltered semantics). Fragment shader samples the cube
-     texture with textureLod by roughness (specular) and at the roughest
-     mip (diffuse) — the same contract as the WGSL/GLSL IBL pair in
-     packages/engine/src/shaders.ts (textureSampleLevel / textureLod
-     under LUMEN_IBL). Roughness comes from ?rough=0..1 (default 0.9);
+     + samplePrefiltered semantics). Rendered by the engine submission layer (#204) in ibl shading mode:
+     roughness LOD specular + roughest-mip diffuse, both lanes. Roughness comes from ?rough=0..1 (default 0.9);
      the check script renders rough vs glossy and asserts the frames
      differ, proving LOD actually selects different mips.
      #149 adds: ?api=webgpu (SwiftShader WebGPU lane, same cube texture
@@ -34,266 +31,40 @@ single face straight-on.</p>
 <canvas id="gl" width="480" height="480"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
-import { FACE_COLORS, FACE_NORMALS, sub, norm, lookAt, perspective, multiply, cubeGeometry } from './shared.js';
-import { equirectSample, faceDir, downsample, LEVELS, buildEnvChain } from './shared.js';
-import { fixedCameraMatrices } from './shared.js';
+import { createEngineRenderer, FACE_NORMALS, cubeGeometry, buildEnvChain, LEVELS, fixedCameraMatrices } from './engine.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
 const roughness = Math.min(1, Math.max(0, Number(params.get('rough') ?? '0.9') || 0.9));
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
-// Face colors: distinct primaries/secondaries, exact 0/1 channels.
-
-
 const faceParam = params.get('face');
 const faceView = FACE_NORMALS[faceParam] ? faceParam : null;
-
-
-
-
-// Gradient equirect source: bright warm top, cool horizon, dark floor.
-
-// Cube-face direction: face index 0..5 = +X,-X,+Y,-Y,+Z,-Z (WebGL2 order).
-
-
-// Shared env chain: levelPixels[lvl][face] (levels 64/32/16/8/4).
-
-// Camera: ?face= straight-on, else the three-face visual-gate view.
-const cameraMatrices = () => fixedCameraMatrices(faceView);
-if (api === 'webgpu') {
-  const canvas = document.querySelector('#gl');
-  if (!navigator.gpu) {
-    window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no navigator.gpu', roughness, mipLevels: 0, api, initError: true, init: 'adapter' };
-  } else {
-    (async () => {
-      try {
-      window.__lumenInit = 'adapter';
-      // Cold-start SwiftShader/Vulkan can return null on the first call
-      // and an adapter on a retry in the same page; retry instead of
-      // failing the whole lane on one null.
-      let adapter = null;
-      for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
-        adapter = await navigator.gpu.requestAdapter();
-        if (!adapter && attempt < 3) await new Promise((r) => setTimeout(r, 500));
-      }
-      if (!adapter) { window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no adapter', roughness, mipLevels: 0, api, initError: true, init: 'adapter' }; return; }
-      window.__lumenInit = 'device';
-      const device = await adapter.requestDevice();
-      let uncaptured = null;
-      device.addEventListener('uncapturederror', e => { uncaptured = e.error?.message ?? 'uncapturederror'; });
-      const context = canvas.getContext('webgpu');
-      const config = { device, format: 'bgra8unorm', size: [canvas.width, canvas.height], colorSpace: 'srgb', alphaMode: 'opaque' };
-      context.configure(config);
-      const levelPixels = buildEnvChain();
-      const envTex = device.createTexture({ size: { width: 64, height: 64, depthOrArrayLayers: 6 }, mipLevelCount: LEVELS.length,
-        format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, viewFormat: 'rgba8unorm', aspect: 'cube', dimension: '2d' });
-      for (let lvl = 0; lvl < LEVELS.length; lvl++)
-        for (let face = 0; face < 6; face++)
-          device.queue.writeTexture(
-            { texture: envTex, mipLevel: lvl, origin: { x: 0, y: 0, z: face } },
-            levelPixels[lvl][face].buffer,
-            { offset: 0, bytesPerRow: LEVELS[lvl] * 4, rowsPerImage: LEVELS[lvl] },
-            { width: LEVELS[lvl], height: LEVELS[lvl], depthOrArrayLayers: 1 });
-      const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeR: 'clamp-to-edge' });
-      const geo = cubeGeometry(0.5);
-      const vbo = device.createBuffer({ size: geo.data.byteLength, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true });
-      new Float32Array(vbo.getMappedRange()).set(geo.data);
-      vbo.unmap();
-      const ibo = device.createBuffer({ size: geo.indices.byteLength, usage: GPUBufferUsage.INDEX, mappedAtCreation: true });
-      new Uint16Array(ibo.getMappedRange()).set(geo.indices);
-      ibo.unmap();
-      const module = device.createShaderModule({ code: `
-        struct Uniforms { viewProj: mat4x4f, cameraPos: vec3f, params: vec2f }
-        @group(0) @binding(0) var<uniform> u: Uniforms;
-        @group(0) @binding(1) var envTex: texture_cube<f32>;
-        @group(0) @binding(2) var samp: sampler;
-        struct VertexOut { @location(0) normal: vec3f, @location(1) color: vec3f, @location(2) worldPos: vec3f, @builtin(position) position: vec4f }
-        @vertex fn vs(@location(0) position: vec3f, @location(1) faceNormal: vec3f, @location(2) faceColor: vec3f) -> VertexOut {
-          var o: VertexOut; o.normal = faceNormal; o.color = faceColor; o.worldPos = position;
-          o.position = u.viewProj * vec4f(position, 1.0); return o; }
-        @fragment fn fs(in: VertexOut) -> @location(0) vec4f {
-          let n = normalize(in.normal);
-          let viewDir = normalize(in.worldPos - u.cameraPos);
-          let refl = reflect(viewDir, n);
-          let spec = textureSampleLevel(envTex, samp, refl, clamp(u.params.x, 0.0, 1.0) * u.params.y).rgb;
-          let diff = textureSampleLevel(envTex, samp, n, u.params.y).rgb;
-          let lit = diff * 0.4 + spec * 1.2;
-          return vec4f(in.color * (0.15 + lit), 1.0); }` });
-      const fmt = context.getConfiguration().format;
-      window.__lumenInit = 'pipeline';
-      const layout = device.createBindGroupLayout({ entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: 'cube' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-      ]});
-      const pLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-      const pipeline = device.createRenderPipeline({ layout: pLayout, vertex: { module, entryPoint: 'vs',
-        buffers: [{ arrayStride: 36, attributes: [
-          { format: 'float32x3', offset: 0, shaderLocation: 0 },
-          { format: 'float32x3', offset: 12, shaderLocation: 1 },
-          { format: 'float32x3', offset: 24, shaderLocation: 2 } ]}]},
-        fragment: { module, entryPoint: 'fs', targets: [{ format: fmt }] },
-        primitive: { topology: 'triangle-list' },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } });
-      const uniformData = new Float32Array(40);
-      const uniformBuffer = device.createBuffer({ size: uniformData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      const bindGroup = device.createBindGroup({ layout, entries: [
-        { binding: 0, resource: { buffer: uniformBuffer } },
-        { binding: 1, resource: envTex.createView({ dimension: 'cube' }) },
-        { binding: 2, resource: sampler },
-      ]});
-      const depthTex = device.createTexture({ size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT });
-      // Frame target for both renderFrame and __lumenSample. Dawn on the
-      // SwiftShader-Vulkan lane breaks every later mapAsync once
-      // getCurrentTexture() is called ("A valid external Instance
-      // reference no longer exists"), so the lane never touches the
-      // swapchain — the canvas stays blank, the gate reads frameTex.
-      const frameTex = device.createTexture({ size: [canvas.width, canvas.height], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-      const { eye, vp } = cameraMatrices();
-      uniformData.set(vp, 0);
-      uniformData[16] = eye[0]; uniformData[17] = eye[1]; uniformData[18] = eye[2];
-      uniformData[20] = roughness; uniformData[21] = LEVELS.length - 1; // params at float offset 20 (mat4 + vec3 padded to vec4)
-      let frame = 0;
-      let sampling = false; // __lumenSample pauses the loop so its copy/map is not raced by renderFrame submits
-      function renderFrame() {
-        if (sampling) return;
-        try {
-        const tex = frameTex;
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }], depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
-        device.queue.writeBuffer(uniformBuffer, 0, uniformData.buffer);
-        pass.setPipeline(pipeline); pass.setBindGroup(0, bindGroup);
-        pass.setVertexBuffer(0, vbo); pass.setIndexBuffer(ibo, 'uint16');
-        pass.drawIndexed(36, 1, 0);
-        pass.end();
-        device.queue.submit([encoder.finish()]);
-        frame++;
-        window.__lumenFrame = frame;
-        window.__lumen = { frame, drawCalls: 1, triangles: 12, ok: !uncaptured, glError: uncaptured ?? null, roughness, mipLevels: LEVELS.length, api };
-        requestAnimationFrame(renderFrame);
-        } catch (e) { window.__renderErr = String(e?.message ?? e); }
-      }
-      window.__lumenSample = async () => {
-        sampling = true;
-        try {
-        const tex = frameTex;
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }], depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
-        device.queue.writeBuffer(uniformBuffer, 0, uniformData.buffer);
-        pass.setPipeline(pipeline); pass.setBindGroup(0, bindGroup);
-        pass.setVertexBuffer(0, vbo); pass.setIndexBuffer(ibo, 'uint16');
-        pass.drawIndexed(36, 1, 0);
-        pass.end();
-        const bytesPerRow = 2048;
-        const buffer = device.createBuffer({ size: bytesPerRow * canvas.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-        encoder.copyTextureToBuffer({ texture: tex, mipLevel: 0 }, { buffer, bytesPerRow, rowsPerImage: canvas.height }, [canvas.width, canvas.height, 1]);
-        device.queue.submit([encoder.finish()]);
-        await buffer.mapAsync(GPUMapMode.READ, 0, buffer.size); // sequential, offset 0
-        const src = new Uint8Array(buffer.getMappedRange());
-        const px = new Array(canvas.width * canvas.height * 4);
-        for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
-          const si = y * bytesPerRow + x * 4, di = (y * canvas.width + x) * 4;
-          px[di] = src[si + 2]; px[di + 1] = src[si + 1]; px[di + 2] = src[si]; px[di + 3] = src[si + 3]; // BGRA -> RGBA
-        }
-        buffer.unmap();
-        return { w: canvas.width, h: canvas.height, px };
-        } finally { sampling = false; renderFrame(); }
-      };
-      renderFrame();
-      window.__lumenInit = 'ready';
-      log('READY roughness=' + roughness + ' mipLevels=' + LEVELS.length);
-      } catch (e) {
-        // Dead lane fails fast with a reason instead of leaving
-        // __lumenFrame unset until the check's timeout (CI #149).
-        window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: String(e?.message ?? e), roughness, mipLevels: 0, api, initError: true, init: window.__lumenInit ?? 'adapter' };
-      }
-    })();
-  }
-} else {
-  const gl = document.querySelector('#gl').getContext('webgl2', { preserveDrawingBuffer: true });
-  if (!gl) { log('NO_WEBGL2'); window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no webgl2', roughness, mipLevels: 0 }; }
-  else {
-    const levelPixels = buildEnvChain();
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
-    for (let lvl = 0; lvl < LEVELS.length; lvl++)
-      for (let face = 0; face < 6; face++)
-        gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, lvl, gl.RGBA,
-          LEVELS[lvl], LEVELS[lvl], 0, gl.RGBA, gl.UNSIGNED_BYTE, levelPixels[lvl][face]);
-    gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const vs = `#version 300 es
-      layout(location=0) in vec3 position; layout(location=1) in vec3 faceNormal; layout(location=2) in vec3 faceColor;
-      uniform mat4 viewProj; out vec3 vNormal; out vec3 vColor; out vec3 vWorldPos;
-      void main(){ vNormal = faceNormal; vColor = faceColor; vWorldPos = position;
-        gl_Position = viewProj * vec4(position, 1.0); }`;
-    const fs = `#version 300 es
-      precision highp float;
-      uniform samplerCube uEnvTex; uniform float uRoughness; uniform float uMaxLevel; uniform vec3 uCameraPos;
-      in vec3 vNormal; in vec3 vColor; in vec3 vWorldPos; out vec4 fragColor;
-      void main(){
-        vec3 n = normalize(vNormal);
-        vec3 viewDir = normalize(vWorldPos - uCameraPos);
-        vec3 refl = reflect(viewDir, n);
-        vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
-        vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
-        vec3 lit = diff * 0.4 + spec * 1.2;
-        fragColor = vec4(vColor * (0.15 + lit), 1.0); }`;
-    const prog = gl.createProgram();
-    for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { log('SHADER', gl.getShaderInfoLog(s)); console.log('SHADERLOG', gl.getShaderInfoLog(s)); }
-    }
-    gl.linkProgram(prog); gl.useProgram(prog);
-    const geo = cubeGeometry(0.5);
-    const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, geo.data, gl.STATIC_DRAW);
-    const ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.STATIC_DRAW);
-    const aPos = gl.getAttribLocation(prog, 'position');
-    const aNor = gl.getAttribLocation(prog, 'faceNormal');
-    const aCol = gl.getAttribLocation(prog, 'faceColor');
-    const uVP = gl.getUniformLocation(prog, 'viewProj');
-    const uRough = gl.getUniformLocation(prog, 'uRoughness');
-    const uMaxLvl = gl.getUniformLocation(prog, 'uMaxLevel');
-    const uCam = gl.getUniformLocation(prog, 'uCameraPos');
-    gl.enable(gl.DEPTH_TEST);
-    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
-    const { eye, vp } = cameraMatrices();
-    let frame = 0;
-    function render() {
-      gl.clearColor(0.02, 0.04, 0.12, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      gl.uniformMatrix4fv(uVP, false, vp);
-      gl.uniform1f(uRough, roughness);
-      gl.uniform1f(uMaxLvl, LEVELS.length - 1);
-      gl.uniform3fv(uCam, new Float32Array(eye));
-      gl.uniform1i(gl.getUniformLocation(prog, 'uEnvTex'), 0);
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
-      gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 36, 0);
-      gl.vertexAttribPointer(aNor, 3, gl.FLOAT, false, 36, 12);
-      gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 36, 24);
-      gl.enableVertexAttribArray(aPos); gl.enableVertexAttribArray(aNor); gl.enableVertexAttribArray(aCol);
-      gl.drawElements(gl.TRIANGLES, geo.indices.length, gl.UNSIGNED_SHORT, 0);
-      let err = null; while ((err = gl.getError()) !== gl.NO_ERROR) {}
-      frame++;
-      window.__lumenFrame = frame;
-      window.__lumen = { frame, drawCalls: 1, triangles: 12, ok: err === gl.NO_ERROR,
-        glError: err === gl.NO_ERROR ? null : '0x' + err.toString(16), roughness, mipLevels: LEVELS.length };
-      requestAnimationFrame(render);
-    }
-    window.__lumenSample = () => {
-      const px = new Uint8Array(gl.canvas.width * gl.canvas.height * 4);
-      gl.readPixels(0, 0, gl.canvas.width, gl.canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
-      return { w: gl.canvas.width, h: gl.canvas.height, px: Array.from(px) };
-    };
-    render();
-    log('READY roughness=' + roughness + ' mipLevels=' + LEVELS.length);
-  }
+try {
+  window.__lumenInit = 'adapter';
+  const renderer = await createEngineRenderer(document.querySelector('#gl'), { api });
+  window.__lumenInit = 'ready';
+  const { eye, vp } = fixedCameraMatrices(faceView);
+  const scene = { meshes: [{ geometry: cubeGeometry(0.5) }], viewProj: vp,
+    cameraPosition: eye, shading: 'ibl', envChain: buildEnvChain(), roughness };
+  let frame = 0;
+  const render = () => {
+    const stats = renderer.render(scene);
+    frame++;
+    window.__lumenFrame = frame;
+    window.__lumen = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
+      presented: stats.presented, presentCount: renderer.presentCount,
+      ok: renderer.error() === null, glError: renderer.error(), roughness,
+      mipLevels: LEVELS.length, api };
+    requestAnimationFrame(render);
+  };
+  window.__lumenSample = () => renderer.sample();
+  render();
+  log('READY ibl roughness=' + roughness + ' mipLevels=' + LEVELS.length);
+} catch (e) {
+  window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
+    glError: String(e?.message ?? e), roughness, mipLevels: 0, api,
+    initError: true, init: window.__lumenInit ?? 'adapter' };
+  log('FAILED: ' + (e?.message ?? e));
 }
 </script>
-<footer class="site-footer">Lumen Engine &mdash; <a href="https://bradylangdale.github.io/lumen-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/lumen-engine">GitHub</a></footer>
 </body></html>
