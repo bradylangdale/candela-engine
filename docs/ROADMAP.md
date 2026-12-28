@@ -39,14 +39,14 @@
 - [x] Hot reload (dev) + error overlay — #178
 - [x] Demo gate: physics sandbox + light playground, both lanes + golden — #179
 
-## M5 — Platforms — decision #193, #194 PWA Ready head (build issues #194–#196)
-- [ ] PWA (installable, offline) — #194
-- [ ] Tauri desktop (Windows first, then macOS/Linux) — #195
-- [ ] Capacitor Android, then iOS; touch + safe-area pass — #196
+## M5 — Platforms — closed 2026-12-28 (#193 decision A, #194 PWA / #195 Tauri / #196 Capacitor closed, milestone closed 6/0)
+- [x] PWA (installable, offline) — #194
+- [x] Tauri desktop (Windows first, then macOS/Linux) — #195
+- [x] Capacitor Android, then iOS; touch + safe-area pass — #196
 
-## M6 — v1.0
-- [ ] Published demo scene + docs site
-- [ ] Perf budget verified on test devices
+## M6 — v1.0 — build work done, sign-off #225 Ready
+- [x] Published demo scene via engine submission layer — #204 (stack #210–#216), full Rapier bridge #217 (#220/#223/#224)
+- [ ] Perf budget verified on test devices — #225
 - [ ] v1.0.0 release notes, changelog
 
 ## Post-v1 stretch
