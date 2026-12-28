@@ -1748,7 +1748,6 @@ export async function createEngineRenderer(
     options.present ?? true,
     options.deferPresentUntilSample ?? false,
   );
-
 }
 
 /**
@@ -2379,5 +2378,4 @@ export async function webgpuShadowProof(): Promise<any> {
     } catch (_) {}
     return { present: true, device: true, error: String(e), errors };
   }
-
 }
