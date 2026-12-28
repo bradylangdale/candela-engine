@@ -202,6 +202,7 @@ export function packSubmissionUniforms(scene, mesh) {
 }
 class WebGL2Renderer {
     backend = "webgl2";
+    presentCount = 0;
     gl;
     canvas;
     program;
@@ -340,7 +341,8 @@ class WebGL2Renderer {
         }
         const err = gl.getError();
         this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
-        return { drawCalls: scene.meshes.length, triangles };
+        this.presentCount++;
+        return { drawCalls: scene.meshes.length, triangles, presented: true };
     }
     async sample() {
         const gl = this.gl;
@@ -361,10 +363,20 @@ class WebGL2Renderer {
 }
 class WebGPURenderer {
     backend = "webgpu";
+    presentCount = 0;
     canvas;
     device;
     context;
     format;
+    presentEnabled = true;
+    // Dawn/SwiftShader: any getCurrentTexture() call permanently breaks
+    // every later mapAsync ("valid external Instance reference no longer
+    // exists" — probed: second call, re-configure, and 200ms wait all
+    // still fail). So presentation and readback are mutually exclusive
+    // per context lifetime: render() blits to the swapchain only after
+    // the first sample() has completed. Gates sample first, then
+    // presents flow; a demo that never samples stays frameTex-only.
+    hasSampled = false;
     pipelines = new Map();
     layout;
     depthTex;
@@ -375,11 +387,17 @@ class WebGPURenderer {
     dummyEnv;
     lastScene = null;
     lastError = null;
+    // Pauses render() while sample() copies/maps: Dawn on the
+    // SwiftShader-Vulkan lane breaks every later mapAsync once
+    // getCurrentTexture() is called, so a racing RAF render submit
+    // aborts the map with "A valid external Instance reference no
+    // longer exists".
+    sampling = false;
     constructor(canvas) {
         this.canvas = canvas;
         this.format = "bgra8unorm";
     }
-    static async create(canvas, knownAdapter) {
+    static async create(canvas, knownAdapter, present = true) {
         const nav = globalThis.navigator;
         if (!nav?.gpu)
             throw new Error("no navigator.gpu");
@@ -392,6 +410,7 @@ class WebGPURenderer {
         if (!adapter)
             throw new Error("no adapter");
         const r = new WebGPURenderer(canvas);
+        r.presentEnabled = present;
         r.device = await adapter.requestDevice();
         r.device.addEventListener("uncapturederror", (e) => {
             r.lastError = e.error?.message ?? "uncapturederror";
@@ -411,6 +430,16 @@ class WebGPURenderer {
                     binding: 0,
                     visibility: 0x1 | 0x2, // VERTEX | FRAGMENT
                     buffer: { type: "uniform" },
+                },
+                {
+                    binding: 1,
+                    visibility: 0x2, // FRAGMENT
+                    texture: { sampleType: "float", viewDimension: "cube" },
+                },
+                {
+                    binding: 2,
+                    visibility: 0x2, // FRAGMENT
+                    sampler: { type: "filtering" },
                 },
             ],
         });
@@ -583,19 +612,54 @@ class WebGPURenderer {
     }
     render(scene) {
         this.lastScene = scene;
-        // Render to the offscreen frame texture, then blit via a second
-        // pass is unnecessary: draw straight to the canvas texture, and
-        // keep frameTex for sample() re-render (canvas textures recycle
-        // in headless Chrome — the M4 lesson).
-        const { encoder, triangles } = this.draw(scene, this.context.getCurrentTexture());
+        if (this.sampling)
+            return { drawCalls: 0, triangles: 0, presented: false };
+        // Draw to the offscreen frameTex first — never draw directly to
+        // getCurrentTexture() — then, once a sample() has completed, draw
+        // directly to the swapchain instead. sample() re-draws frameTex
+        // and copies it without touching the swapchain, so the
+        // Dawn/SwiftShader mapAsync poison (any getCurrentTexture()
+        // breaks all later mapAsync) only bites after readback is done.
+        // Presentation draws directly to getCurrentTexture(): a
+        // copyTextureToTexture blit composites as solid white in this
+        // Dawn build (no present() on GPUCanvasContext, Chrome 159),
+        // so only a direct render target flushes the surface.
+        let presentTarget = null;
+        if (this.presentEnabled && this.hasSampled) {
+            try {
+                presentTarget = this.context.getCurrentTexture();
+            }
+            catch (e) {
+                this.lastError = String(e instanceof Error ? e.message : e);
+            }
+        }
+        const { encoder, triangles } = this.draw(scene, presentTarget ?? this.frameTex);
         this.device.queue.submit([encoder.finish()]);
-        return { drawCalls: scene.meshes.length, triangles };
+        if (presentTarget)
+            this.presentCount++;
+        return {
+            drawCalls: scene.meshes.length,
+            triangles,
+            presented: presentTarget !== null,
+        };
     }
     async sample() {
         if (!this.lastScene)
             throw new Error("sample before render");
+        this.sampling = true;
+        try {
+            const result = await this.sampleInner();
+            this.hasSampled = true;
+            return result;
+        }
+        finally {
+            this.sampling = false;
+        }
+    }
+    async sampleInner() {
+        const scene = this.lastScene;
         const w = this.canvas.width, h = this.canvas.height;
-        const { encoder } = this.draw(this.lastScene, this.frameTex);
+        const { encoder } = this.draw(scene, this.frameTex);
         const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
         const buffer = this.device.createBuffer({
             size: bytesPerRow * h,
@@ -632,7 +696,7 @@ export async function createEngineRenderer(canvas, options = {}) {
     if (options.api === "webgl2")
         return new WebGL2Renderer(canvas);
     if (options.api === "webgpu")
-        return WebGPURenderer.create(canvas);
+        return WebGPURenderer.create(canvas, undefined, options.present ?? true);
     // Probe for an adapter before claiming the canvas: once a canvas
     // has a WebGPU context it can never vend a WebGL2 one, so fallback
     // must be decided before getContext('webgpu').
@@ -642,7 +706,7 @@ export async function createEngineRenderer(canvas, options = {}) {
         : null;
     if (!adapter)
         return new WebGL2Renderer(canvas);
-    return WebGPURenderer.create(canvas, adapter);
+    return WebGPURenderer.create(canvas, adapter, options.present ?? true);
 }
 
 // ---- packages/engine/src/scene-helpers.ts ----

@@ -14,6 +14,10 @@ on:
       - 'scripts/tauri-check.mjs'
       - 'scripts/stage-tauri-dist.mjs'
       - 'scripts/gen-tauri-icons.py'
+      - 'examples/physics-sandbox.py'
+      - 'examples/light-playground.py'
+      - 'packages/engine/fixtures/suzanne.gltf'
+      - 'packages/engine/fixtures/Suzanne.bin'
       - '.github/workflows/tauri.yml'
   workflow_dispatch:
 
@@ -36,6 +40,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install puppeteer-core
         run: npm install --no-save --no-package-lock puppeteer-core
+      # Local dev/build stage frontendDist via the package scripts and
+      # beforeDevCommand/beforeBuildCommand in tauri.conf.json, but those
+      # only fire through the tauri CLI — a bare `cargo check` below still
+      # expands generate_context!() against ../dist, so stage explicitly
+      # first or it panics "frontendDist ../dist doesn't exist".
       - name: Stage frontendDist tree (apps/web + sibling assets)
         run: node scripts/stage-tauri-dist.mjs
       - name: Shell type-checks
@@ -50,7 +59,12 @@ jobs:
           $exe | Select-Object FullName, Length | Format-List
           "shell_exe_bytes=$($exe.Length)" >> $env:GITHUB_STEP_SUMMARY
       - name: Headless exact-tree proof (demo + m4 on staged dist)
-        run: node scripts/tauri-check.mjs --out tauri-check.json; cat tauri-check.json
+        shell: pwsh
+        run: |
+          node scripts/tauri-check.mjs --out tauri-check.json
+          $ec = $LASTEXITCODE
+          Get-Content tauri-check.json -Raw
+          if ($ec -ne 0) { exit $ec }
       - name: Record startup + Pyodide warm from proof
         shell: pwsh
         run: |
