@@ -1,287 +1,65 @@
 <!doctype html>
-<!-- M2-4 (#145) headless proof: SSAO, Tier 1 screen-space only.
-     One occluder cube sitting on a ground plane. WebGPU lane:
-     scene pass -> colour + depth24plus textures, then a fullscreen
-     AO pass that reconstructs view-space position from depth via
-     the inverse viewProj, tests a deterministic 32-sample
-     Fibonacci hemisphere kernel (ssao.ts reference, oriented on
-     view-space up, no normal buffer) against the depth texture,
-     and modulates the scene colour. WebGL2 lane: same geometry,
-     flat shading, NO AO pass (Tier 0, unchanged).
-     Debug contract: window.__lumen = { frame, drawCalls, triangles,
-     ok, glError, ssao: true, api } after each frame;
-     window.__lumenProject(x,y,z) -> screen {x,y} | null;
-     window.__lumenSample() pixel readback. -->
+<!-- M2-4 (#145): SSAO, Tier 1 screen-space only, rendered by the
+     engine submission layer (#204) — no lane code on this page.
+     One occluder cube on a ground plane. WebGPU lane: engine scene
+     pass -> colour + depth textures, then the engine fullscreen AO
+     pass (32-sample Fibonacci kernel from ssao.ts, depth
+     reconstruction) modulates colour. WebGL2 lane: same scene flat,
+     NO AO pass (Tier 0, unchanged). ?api=webgpu forces WebGPU.
+     Contract: window.__lumen = { frame, drawCalls, triangles, ok,
+     glError, ssao: true, api } (drawCalls 2 WebGL2 / 3 WebGPU,
+     triangles 14/15); window.__lumenSSAOProof; __lumenProject;
+     __lumenSample() pixel readback (top-down rows, both lanes). -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen M2 — SSAO Tier 1 demo (#145)</title></head>
 <body>
 <h1>Lumen M2 — SSAO (Tier 1, WebGPU only)</h1>
-<p>Occluder cube on a ground plane. <code>?api=webgpu</code> runs the scene + SSAO passes; WebGL2 renders the same scene flat (Tier 0).</p>
+<p>Occluder cube on a ground plane, rendered by the engine. <code>?api=webgpu</code> runs the scene + SSAO passes; WebGL2 renders the same scene flat (Tier 0).</p>
 <canvas id="gl" width="480" height="480"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
-import { FACE_COLORS, FACE_NORMALS, sub, norm, lookAt, perspective, multiply, cubeGeometry } from './shared.js';
-import { groundGeometry, invert, ssaoKernel, SSAO_KERNEL_SIZE, SSAO_RADIUS, SSAO_BIAS, SSAO_INTENSITY } from './shared.js';
-import { fixedCameraMatrices } from './shared.js';
+import { createEngineRenderer, cubeGeometry, groundGeometry, fixedCameraMatrices, perspective, invert, ssaoKernel, SSAO_KERNEL_SIZE, SSAO_RADIUS, SSAO_BIAS, SSAO_INTENSITY } from './engine.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
-// ssao.ts reference constants — keep in sync.
-
-
-// Ground quad at y=-0.5, half extent 4, CCW from above (+Y normal).
-
-
-
-
-
-// ssaoKernel reference, mirrored from packages/engine/src/ssao.ts.
-
 const { eye, view, vp } = fixedCameraMatrices(null);
-
+const canvas = document.querySelector('#gl');
 window.__lumenProject = (x, y, z) => {
   const clip = [vp[0]*x+vp[4]*y+vp[8]*z+vp[12], vp[1]*x+vp[5]*y+vp[9]*z+vp[13], vp[2]*x+vp[6]*y+vp[10]*z+vp[14], vp[3]*x+vp[7]*y+vp[11]*z+vp[15]];
   if (clip[3] <= 0) return null;
-  const canvas = document.querySelector('#gl');
   return { x: (clip[0]/clip[3]*0.5+0.5)*canvas.width, y: (1-(clip[1]/clip[3]*0.5+0.5))*canvas.height };
 };
-if (api === 'webgpu') {
-  const canvas = document.querySelector('#gl');
-  if (!navigator.gpu) {
-    window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no navigator.gpu', ssao: true, api, initError: true, init: 'adapter' };
-  } else {
-    (async () => {
-      try {
-      window.__lumenInit = 'adapter';
-      let adapter = null;
-      for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
-        adapter = await navigator.gpu.requestAdapter();
-        if (!adapter && attempt < 3) await new Promise((r) => setTimeout(r, 500));
-      }
-      if (!adapter) { window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no adapter', ssao: true, api, initError: true, init: 'adapter' }; return; }
-      window.__lumenInit = 'device';
-      const device = await adapter.requestDevice();
-      let uncaptured = null;
-      device.addEventListener('uncapturederror', e => { uncaptured = e.error?.message ?? 'uncapturederror'; });
-      const context = canvas.getContext('webgpu');
-      context.configure({ device, format: 'bgra8unorm', size: [canvas.width, canvas.height], colorSpace: 'srgb', alphaMode: 'opaque' });
-      const makeBuffers = (geo) => {
-        const vbo = device.createBuffer({ size: geo.data.byteLength, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true });
-        new Float32Array(vbo.getMappedRange()).set(geo.data); vbo.unmap();
-        const ibo = device.createBuffer({ size: geo.indices.byteLength, usage: GPUBufferUsage.INDEX, mappedAtCreation: true });
-        new Uint16Array(ibo.getMappedRange()).set(geo.indices); ibo.unmap();
-        return { vbo, ibo };
-      };
-      const cube = makeBuffers(cubeGeometry(0.5));
-      const ground = makeBuffers(groundGeometry());
-      // AO uniforms: invVP, proj, upView, resolution, radius, bias, intensity (40 floats).
-      const proj = perspective(Math.PI/3, 1, 0.1, 100);
-      const invVP = invert(proj); // projection-only: reconstruct view-space position
-      const upView = [view[4], view[5], view[6]];
-      const aoUniformData = new Float32Array(44); // vec3 pads to 16B: 176B total
-      aoUniformData.set(invVP, 0); aoUniformData.set(proj, 16);
-      aoUniformData.set(upView, 32);
-      // vec3 rounds to 16B: resolution at 36, radius 38, bias 39, intensity 40.
-      aoUniformData[36] = canvas.width; aoUniformData[37] = canvas.height;
-      aoUniformData[38] = SSAO_RADIUS; aoUniformData[39] = SSAO_BIAS; aoUniformData[40] = SSAO_INTENSITY;
-      const aoUniformBuffer = device.createBuffer({ size: aoUniformData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(aoUniformBuffer, 0, aoUniformData.buffer);
-      const kernel = ssaoKernel(SSAO_KERNEL_SIZE, upView);
-      const kernelPadded = new Float32Array(SSAO_KERNEL_SIZE * 4);
-      for (let i = 0; i < SSAO_KERNEL_SIZE; i++) kernelPadded.set(kernel.subarray(i*3, i*3+3), i * 4);
-      const kernelBuffer = device.createBuffer({ size: kernelPadded.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(kernelBuffer, 0, kernelPadded.buffer);
-      const sceneUniformBuffer = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      const sceneUniformData = new Float32Array(16); sceneUniformData.set(vp, 0);
-      device.queue.writeBuffer(sceneUniformBuffer, 0, sceneUniformData.buffer);
-      const sceneModule = device.createShaderModule({ code: `
-        struct Uniforms { viewProj: mat4x4f }
-        @group(0) @binding(0) var<uniform> u: Uniforms;
-        struct VertexOut { @location(0) color: vec3f, @builtin(position) position: vec4f }
-        @vertex fn vs(@location(0) position: vec3f, @location(2) faceColor: vec3f) -> VertexOut {
-          var o: VertexOut; o.color = faceColor;
-          o.position = u.viewProj * vec4f(position, 1.0); return o; }
-        @fragment fn fs(in: VertexOut) -> @location(0) vec4f { return vec4f(in.color, 1.0); }` });
-      const aoModule = device.createShaderModule({ code: `
-        struct AOUniforms { invVP: mat4x4f, proj: mat4x4f, upView: vec3f, resolution: vec2f, radius: f32, bias: f32, intensity: f32 }
-        @group(0) @binding(0) var<uniform> ao: AOUniforms;
-        @group(0) @binding(1) var<uniform> kernel: array<vec3f, 32>;
-        @group(0) @binding(2) var depthTex: texture_depth_2d;
-        @group(0) @binding(3) var depthSampler: sampler;
-        @group(0) @binding(4) var colorTex: texture_2d<f32>;
-        @group(0) @binding(5) var colorSampler: sampler;
-        @vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
-          var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-          return vec4f(p[idx], 0.0, 1.0); }
-        @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
-          // Dawn @builtin(position) is pixel coords, origin top-left.
-          let uv = position.xy / ao.resolution;
-          let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
-          let ndc = vec3(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0), depth * 2.0 - 1.0);
-          var viewPos = ao.invVP * vec4f(ndc, 1.0);
-          viewPos /= viewPos.w;
-          var hits = 0;
-          for (var i: i32 = 0; i < 32; i = i + 1) {
-            let samplePos = viewPos.xyz + kernel[i] * ao.radius;
-            let clip = ao.proj * vec4f(samplePos, 1.0);
-            if (clip.w <= 0.0001) { continue; }
-            let suvNdc = clip.xy / clip.w * 0.5 + 0.5;
-            let suv = vec2(suvNdc.x, 1.0 - suvNdc.y);
-            if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
-            let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
-            let depthAtSample = (clip.z / clip.w + 1.0) * 0.5;
-            if (sampled < depthAtSample - ao.bias) { hits = hits + 1; } }
-          let occlusion = 1.0 - f32(hits) / 32.0;
-          let factor = 1.0 - (1.0 - occlusion * occlusion) * ao.intensity;
-          return vec4f(textureSampleLevel(colorTex, colorSampler, uv, 0).rgb * factor, 1.0); }` });
-      const sceneLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }] });
-      const scenePipeline = device.createRenderPipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [sceneLayout] }),
-        vertex: { module: sceneModule, entryPoint: 'vs', buffers: [{ arrayStride: 36, attributes: [
-          { format: 'float32x3', offset: 0, shaderLocation: 0 },
-          { format: 'float32x3', offset: 12, shaderLocation: 1 },
-          { format: 'float32x3', offset: 24, shaderLocation: 2 } ]}]},
-        fragment: { module: sceneModule, entryPoint: 'fs', targets: [{ format: context.getConfiguration().format }] },
-        primitive: { topology: 'triangle-list' },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } });
-      const sceneBindGroup = device.createBindGroup({ layout: sceneLayout, entries: [{ binding: 0, resource: { buffer: sceneUniformBuffer } }] });
-      const aoLayout = device.createBindGroupLayout({ entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'non-filtering' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-      ]});
-      const aoPipeline = device.createRenderPipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [aoLayout] }),
-        vertex: { module: aoModule, entryPoint: 'vs' },
-        fragment: { module: aoModule, entryPoint: 'fs', targets: [{ format: context.getConfiguration().format }] },
-        primitive: { topology: 'triangle-list' } });
-      const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-      const depthSampler = device.createSampler({}); // depth textures are unfilterable
-      const sceneTex = device.createTexture({ size: [canvas.width, canvas.height], format: context.getConfiguration().format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-      const depthTex = device.createTexture({ size: [canvas.width, canvas.height], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-      const frameTex = device.createTexture({ size: [canvas.width, canvas.height], format: context.getConfiguration().format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-      const aoBindGroup = device.createBindGroup({ layout: aoLayout, entries: [
-        { binding: 0, resource: { buffer: aoUniformBuffer } },
-        { binding: 1, resource: { buffer: kernelBuffer } },
-        { binding: 2, resource: depthTex.createView() },
-        { binding: 3, resource: depthSampler },
-        { binding: 4, resource: sceneTex.createView() },
-        { binding: 5, resource: sampler },
-      ]});
-      let frame = 0; let sampling = false;
-      function drawFrame() {
-        const encoder = device.createCommandEncoder();
-        const scenePass = encoder.beginRenderPass({ colorAttachments: [{ view: sceneTex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }],
-          depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' } });
-        scenePass.setPipeline(scenePipeline); scenePass.setBindGroup(0, sceneBindGroup);
-        scenePass.setVertexBuffer(0, cube.vbo); scenePass.setIndexBuffer(cube.ibo, 'uint16');
-        scenePass.drawIndexed(36, 1, 0);
-        scenePass.setVertexBuffer(0, ground.vbo); scenePass.setIndexBuffer(ground.ibo, 'uint16');
-        scenePass.drawIndexed(6, 1, 0);
-        scenePass.end();
-        const aoPass = encoder.beginRenderPass({ colorAttachments: [{ view: frameTex.createView(), loadOp: 'clear', clearValue: { r: 0.02, g: 0.04, b: 0.12, a: 1 }, storeOp: 'store' }] });
-        aoPass.setPipeline(aoPipeline); aoPass.setBindGroup(0, aoBindGroup);
-        aoPass.draw(3);
-        aoPass.end();
-        return encoder;
-      }
-      function renderFrame() {
-        if (sampling) return;
-        try {
-          device.queue.submit([drawFrame().finish()]);
-          frame++;
-          window.__lumenFrame = frame;
-          window.__lumen = { frame, drawCalls: 3, triangles: 15, ok: !uncaptured, glError: uncaptured ?? null, ssao: true, api };
-          requestAnimationFrame(renderFrame);
-        } catch (e) { window.__renderErr = String(e?.message ?? e); }
-      }
-      window.__lumenSample = async () => {
-        sampling = true;
-        try {
-          const encoder = drawFrame();
-          const bytesPerRow = 2048;
-          const buffer = device.createBuffer({ size: bytesPerRow * canvas.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-          encoder.copyTextureToBuffer({ texture: frameTex, mipLevel: 0 }, { buffer, bytesPerRow, rowsPerImage: canvas.height }, [canvas.width, canvas.height, 1]);
-          device.queue.submit([encoder.finish()]);
-          await buffer.mapAsync(GPUMapMode.READ, 0, buffer.size);
-          const src = new Uint8Array(buffer.getMappedRange());
-          const px = new Array(canvas.width * canvas.height * 4);
-          for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
-            const si = y * bytesPerRow + x * 4, di = (y * canvas.width + x) * 4;
-            px[di] = src[si + 2]; px[di + 1] = src[si + 1]; px[di + 2] = src[si]; px[di + 3] = src[si + 3];
-          }
-          buffer.unmap();
-          return { w: canvas.width, h: canvas.height, px };
-        } finally { sampling = false; renderFrame(); }
-      };
-      window.__lumenSSAOProof = { api, aoPass: true, kernelSize: SSAO_KERNEL_SIZE, radius: SSAO_RADIUS, intensity: SSAO_INTENSITY, upView };
-      renderFrame();
-      window.__lumenInit = 'ready';
-      log('READY ssao upView=' + JSON.stringify(upView.map(v => +v.toFixed(3))));
-      } catch (e) {
-        window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: String(e?.message ?? e), ssao: true, api, initError: true, init: window.__lumenInit ?? 'adapter' };
-      }
-    })();
-  }
-} else {
-  const gl = document.querySelector('#gl').getContext('webgl2', { preserveDrawingBuffer: true });
-  if (!gl) { window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'no webgl2', ssao: true, api }; }
-  else {
-    const vs = `#version 300 es
-      layout(location=0) in vec3 position; layout(location=1) in vec3 faceNormal; layout(location=2) in vec3 faceColor;
-      uniform mat4 viewProj; out vec3 vColor;
-      void main(){ vColor = faceColor; gl_Position = viewProj * vec4(position, 1.0); }`;
-    const fs = `#version 300 es
-      precision highp float; in vec3 vColor; out vec4 fragColor;
-      void main(){ fragColor = vec4(vColor, 1.0); }`;
-    const prog = gl.createProgram();
-    for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { log('SHADER', gl.getShaderInfoLog(s)); console.log('SHADERLOG', gl.getShaderInfoLog(s)); }
-    }
-    gl.linkProgram(prog); gl.useProgram(prog);
-    const cube = cubeGeometry(0.5), ground = groundGeometry();
-    const makeGeo = (geo) => {
-      const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, geo.data, gl.STATIC_DRAW);
-      const ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.STATIC_DRAW);
-      return { vbo, ibo };
-    };
-    const cubeG = makeGeo(cube), groundG = makeGeo(ground);
-    const aPos = gl.getAttribLocation(prog, 'position');
-    const aCol = gl.getAttribLocation(prog, 'faceColor');
-    const uVP = gl.getUniformLocation(prog, 'viewProj');
-    gl.enable(gl.DEPTH_TEST);
-    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
-    let frame = 0;
-    function render() {
-      gl.clearColor(0.02, 0.04, 0.12, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      gl.uniformMatrix4fv(uVP, false, vp);
-      for (const g of [cubeG, groundG]) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, g.vbo); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.ibo);
-        gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 36, 0);
-        gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 36, 24);
-        gl.enableVertexAttribArray(aPos); gl.enableVertexAttribArray(aCol);
-        gl.drawElements(gl.TRIANGLES, g === cubeG ? cube.indices.length : ground.indices.length, gl.UNSIGNED_SHORT, 0);
-      }
-      let err = null; while ((err = gl.getError()) !== gl.NO_ERROR) {}
-      frame++;
-      window.__lumenFrame = frame;
-      window.__lumen = { frame, drawCalls: 2, triangles: 14, ok: err === gl.NO_ERROR, glError: err === gl.NO_ERROR ? null : '0x' + err.toString(16), ssao: true, api };
-      requestAnimationFrame(render);
-    }
-    window.__lumenSample = () => {
-      const px = new Uint8Array(gl.canvas.width * gl.canvas.height * 4);
-      gl.readPixels(0, 0, gl.canvas.width, gl.canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
-      return { w: gl.canvas.width, h: gl.canvas.height, px: Array.from(px) };
-    };
-    window.__lumenSSAOProof = { api, aoPass: false, kernelSize: SSAO_KERNEL_SIZE, radius: SSAO_RADIUS, intensity: SSAO_INTENSITY };
-    render();
-    log('READY tier0 flat (no AO pass)');
-  }
+try {
+  window.__lumenInit = 'adapter';
+  const renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
+  window.__lumenInit = 'ready';
+  const proj = perspective(Math.PI/3, 1, 0.1, 100);
+  const upView = [view[4], view[5], view[6]];
+  const scene = {
+    meshes: [{ geometry: cubeGeometry(0.5) }, { geometry: groundGeometry() }],
+    viewProj: vp, cameraPosition: eye, shading: 'unlit',
+    ssao: { kernel: ssaoKernel(SSAO_KERNEL_SIZE, upView), invProj: invert(proj),
+      proj, upView, radius: SSAO_RADIUS, bias: SSAO_BIAS, intensity: SSAO_INTENSITY },
+  };
+  window.__lumenSSAOProof = { api, aoPass: renderer.backend === 'webgpu',
+    kernelSize: SSAO_KERNEL_SIZE, radius: SSAO_RADIUS, intensity: SSAO_INTENSITY, upView };
+  window.__lumenSample = () => renderer.sample();
+  let frame = 0;
+  const render = () => {
+    const stats = renderer.render(scene);
+    frame++;
+    window.__lumenFrame = frame;
+    window.__lumen = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
+      ok: renderer.error() === null, glError: renderer.error(), ssao: true, api };
+    requestAnimationFrame(render);
+  };
+  render();
+  log('READY ssao api=' + api + ' upView=' + JSON.stringify(upView.map(v => +v.toFixed(3))));
+} catch (e) {
+  window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
+    glError: String(e?.message ?? e), ssao: true, api, initError: true,
+    init: window.__lumenInit ?? 'adapter' };
+  log('FAILED: ' + (e?.message ?? e));
 }
 </script>
 </body></html>

@@ -23,13 +23,13 @@ export const MIGRATED = [
   'apps/web/m2-ibl-demo.html',
   'apps/web/m4-demo.html',
   'apps/web/m5-demo.html',
+  'apps/web/m2-ssao-demo.html',
 ];
 
 // Remaining #204 migration debt (each moves to MIGRATED as it lands).
 export const UNMIGRATED = [
   'apps/web/demo.html',
   'apps/web/m2-demo.html',
-  'apps/web/m2-ssao-demo.html',
 ];
 
 const RAW_LANE = [
