@@ -4,7 +4,7 @@
 The site itself is built by `pnpm --filter @lumen/docs build` (Astro
 Starlight, docs/*.md synced by apps/docs/sync-content.mjs, API reference
 generated from packages/*/src/*.ts by starlight-typedoc). This script
-orchestrates that build, themes the 10 demo/spike pages, and validates:
+orchestrates that build, themes the demo/spike pages, and validates:
 
 1. Every internal href in every built HTML file resolves to a file in the
    output tree (with the /lumen-engine base applied).
@@ -86,6 +86,10 @@ DEMOS = [
      "M4 demo gate",
      "Physics sandbox + light playground through the Pyodide worker, rendered on the WebGL2 lane (#179).",
      "#179"),
+    ("apps/web/m5-demo.html", "demos/m5/index.html",
+     "M5 dynamic lighting + Python demo",
+     "Editable Python script + Run/Re-run: spawn boxes and orbit the light from Python (#202).",
+     "#202"),
 ]
 
 EXPORT_RE = re.compile(
