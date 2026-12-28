@@ -113,7 +113,7 @@ const canvas = document.querySelector('#gl');
 const api = new URLSearchParams(location.search).get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 let renderer = null, monkeyGeo = null, setupError = null;
 try {
-  renderer = await createEngineRenderer(canvas, { api });
+  renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   const info = renderer.info();
   result.webgl2 = info.version ?? renderer.backend;
   if (info.vendor) result.webgl2Vendor = info.vendor;

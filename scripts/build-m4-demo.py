@@ -125,10 +125,11 @@ try {{
 const ping = await send({{ kind: 'ping' }});
 if (!ping.ok) {{ failEarly(new Error('ping failed: ' + ping.error)); throw new Error('ping failed: ' + ping.error); }}
 
-// Physics leg: load, tick 30 frames, read the report back.
+// Physics leg: load, tick 90 frames (spheres need ~46+ ticks to
+// fall to the floor under real AABB contact), read the report back.
 const physLoad = await send({{ kind: 'load', source: physicsSrc, loadId: 'm4-physics-v1' }});
 let tickOverheadMs = null, tickCount = 0, lastTickPhysics = null;
-for (let i = 0; i < 30; i++) {{
+for (let i = 0; i < 90; i++) {{
   const t = await send({{ kind: 'tick' }});
   if (!t.ok) {{ errors.push('tick: ' + t.error); break; }}
   tickCount = t.tickCount; tickOverheadMs = t.overheadMs;
@@ -189,7 +190,7 @@ let lane = 'none', drawCalls = 0, fps = 0, canvasNonBgPixels = null;
 let gpuInfo = null, gpuErrors = [];
 const canvas = document.querySelector('#scene');
 try {{
-  const renderer = await createEngineRenderer(canvas, {{}});
+  const renderer = await createEngineRenderer(canvas, {{ deferPresentUntilSample: new URLSearchParams(location.search).has('sample') }});
   lane = renderer.backend;
   const eye = [4.5, 3.2, 6.5];
   const vp = multiply(perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 100),

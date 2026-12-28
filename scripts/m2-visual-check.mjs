@@ -120,7 +120,7 @@ async function capture(browser, api, lane) {
   const entry = { name: `m2-${api}-${lane}`, api, lane, viewport: LANES[lane].viewport,
                   ok: false, failures: [], lumen: null, bake: null, sample: null };
   try {
-    await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu' : ''}${lane === 'phone' ? `${api === 'webgpu' ? '&' : '?'}canvas=390x844` : ''}`,
+    await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}${lane === 'phone' ? `${api === 'webgpu' ? '&' : '?'}canvas=390x844` : ''}`,
                     { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError),
                                { timeout }, minFrames);

@@ -41,7 +41,7 @@ const faceParam = params.get('face');
 const faceView = FACE_NORMALS[faceParam] ? faceParam : null;
 try {
   window.__lumenInit = 'adapter';
-  const renderer = await createEngineRenderer(document.querySelector('#gl'), { api });
+  const renderer = await createEngineRenderer(document.querySelector('#gl'), { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   window.__lumenInit = 'ready';
   const { eye, vp } = fixedCameraMatrices(faceView);
   const scene = { meshes: [{ geometry: cubeGeometry(0.5) }], viewProj: vp,

@@ -237,7 +237,7 @@ function applyState(res) {
 const canvas = document.querySelector('#scene');
 let renderer = null;
 try {
-  renderer = await createEngineRenderer(canvas, { api });
+  renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   report.lane = renderer.backend;
   window.__lumenSample = () => renderer.sample();
 } catch (e) {

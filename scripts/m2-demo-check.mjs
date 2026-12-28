@@ -32,7 +32,7 @@ async function runLane(browser, api, timeout) {
   const entry = { api, ok: false, failures: [], lumen: null, bake: null, sample: null };
   const page = await browser.newPage();
   try {
-    await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu' : ''}`, { waitUntil: 'domcontentloaded', timeout });
+    await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout }, minFrames);
     entry.lumen = await page.evaluate(() => window.__lumen);
     entry.bake = await page.evaluate(() => window.__lumenBake ?? null);

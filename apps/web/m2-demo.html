@@ -98,7 +98,7 @@ const probeCoeffs = bakeData?.coefficients ?? new Float32Array(27);
 
 try {
   window.__lumenInit = 'adapter';
-  const renderer = await createEngineRenderer(canvas, { api });
+  const renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   window.__lumenInit = 'ready';
   const envChain = buildEnvChain();
   const meshes = [{ geometry: cubeGeometry(0.5) }, { geometry: groundGeometry() }];

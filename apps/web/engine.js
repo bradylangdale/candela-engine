@@ -786,10 +786,11 @@ class WebGPURenderer {
     // every later mapAsync ("valid external Instance reference no longer
     // exists" — probed: second call, re-configure, and 200ms wait all
     // still fail). So presentation and readback are mutually exclusive
-    // per context lifetime: render() blits to the swapchain only after
-    // the first sample() has completed. Gates sample first, then
-    // presents flow; a demo that never samples stays frameTex-only.
+    // per context lifetime. Default: present from the first frame (the
+    // visitor path). Sample gates opt into deferring presentation
+    // until their first sample() completes via deferPresentUntilSample.
     hasSampled = false;
+    deferPresentUntilSample = false;
     pipelines = new Map();
     layout;
     depthTex;
@@ -818,7 +819,7 @@ class WebGPURenderer {
         this.canvas = canvas;
         this.format = "bgra8unorm";
     }
-    static async create(canvas, knownAdapter, present = true) {
+    static async create(canvas, knownAdapter, present = true, deferPresentUntilSample = false) {
         const nav = globalThis.navigator;
         if (!nav?.gpu)
             throw new Error("no navigator.gpu");
@@ -845,6 +846,7 @@ class WebGPURenderer {
             throw new Error("no adapter");
         const r = new WebGPURenderer(canvas);
         r.presentEnabled = present;
+        r.deferPresentUntilSample = deferPresentUntilSample;
         r.device = await adapter.requestDevice();
         r.device.addEventListener("uncapturederror", (e) => {
             r.lastError = e.error?.message ?? "uncapturederror";
@@ -1277,18 +1279,20 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
                 mainTriangles: 0,
                 presented: false,
             };
-        // Draw to the offscreen frameTex first — never draw directly to
-        // getCurrentTexture() — then, once a sample() has completed, draw
-        // directly to the swapchain instead. sample() re-draws frameTex
-        // and copies it without touching the swapchain, so the
-        // Dawn/SwiftShader mapAsync poison (any getCurrentTexture()
-        // breaks all later mapAsync) only bites after readback is done.
+        // Present to the swapchain from the first frame by default.
+        // Only when deferPresentUntilSample is set (sample gates) draw
+        // to the offscreen frameTex until the first sample() completes:
+        // sample() re-draws frameTex and copies it without touching the
+        // swapchain, so the Dawn/SwiftShader mapAsync poison (any
+        // getCurrentTexture() breaks all later mapAsync) only bites
+        // after readback is done.
         // Presentation draws directly to getCurrentTexture(): a
         // copyTextureToTexture blit composites as solid white in this
         // Dawn build (no present() on GPUCanvasContext, Chrome 159),
         // so only a direct render target flushes the surface.
         let presentTarget = null;
-        if (this.presentEnabled && this.hasSampled) {
+        if (this.presentEnabled &&
+            (this.hasSampled || !this.deferPresentUntilSample)) {
             try {
                 presentTarget = this.context.getCurrentTexture();
             }
@@ -1368,7 +1372,7 @@ export async function createEngineRenderer(canvas, options = {}) {
     if (options.api === "webgl2")
         return new WebGL2Renderer(canvas);
     if (options.api === "webgpu")
-        return WebGPURenderer.create(canvas, undefined, options.present ?? true);
+        return WebGPURenderer.create(canvas, undefined, options.present ?? true, options.deferPresentUntilSample ?? false);
     // Probe for an adapter before claiming the canvas: once a canvas
     // has a WebGPU context it can never vend a WebGL2 one, so fallback
     // must be decided before getContext('webgpu').
@@ -1378,7 +1382,7 @@ export async function createEngineRenderer(canvas, options = {}) {
         : null;
     if (!adapter)
         return new WebGL2Renderer(canvas);
-    return WebGPURenderer.create(canvas, adapter, options.present ?? true);
+    return WebGPURenderer.create(canvas, adapter, options.present ?? true, options.deferPresentUntilSample ?? false);
 }
 /**
  * WebGPU adapter probe (#93): adapter truth + error honesty.

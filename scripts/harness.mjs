@@ -28,6 +28,10 @@ export const WEBGPU_ARGS = [
   '--no-sandbox',
   '--enable-unsafe-webgpu',
   '--use-webgpu-adapter=swiftshader',
+  // SwiftShader ANGLE (not -webgl): the -webgl default never
+  // enumerates a Dawn adapter on the second Chrome instance in CI
+  // (warmup 32 attempts, both presented legs `no adapter`).
+  '--use-angle=swiftshader',
   '--enable-dawn-features=allow_unsafe_apis',
   '--disable-dawn-features=use_dxc',
   '--enable-webgpu-developer-features',
@@ -60,7 +64,7 @@ export const WEBGPU_NATIVE_ARGS = [
 
 export const PROFILES = {
   webgl2: { args: WEBGL2_ARGS, ignoreDefaultArgs: [] },
-  webgpu: { args: WEBGPU_ARGS, ignoreDefaultArgs: [] },
+  webgpu: { args: WEBGPU_ARGS, ignoreDefaultArgs: ['--use-angle=swiftshader-webgl'] },
   'webgpu-vulkan': {
     args: WEBGPU_VULKAN_ARGS,
     // Puppeteer's default `--use-angle=swiftshader-webgl` would override
