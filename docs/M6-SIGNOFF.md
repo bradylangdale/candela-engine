@@ -50,10 +50,19 @@ absent.
 ```sh
 export CHROME_PATH=<chrome or chromium>
 node scripts/m6-perf-check.mjs --profile webgpu-native \
+  --window-size 1920,1080 --accept-headless \
   --device-label "Windows 11, NVIDIA GeForce RTX 4070 Ti SUPER" \
   --out evidence/m6/m6-perf-check.json
 python3 scripts/build-docs.py --check   # Node >= 22.23.4
 ```
+
+A `claimed: true` desktop fps requires all claim gates: non-software
+adapter (vendor/device/architecture strings, not only
+`isFallbackAdapter`), window >=1920x1080 (set via `--window-size` /
+viewport; the demo CSS caps the canvas backing at 960px), a named
+`--device-label`, `--accept-headless` for headless runs, and sustained
+fps measured over frames 30->150 (not one interval). Otherwise the
+fps is recorded as supporting only.
 
 CI lanes for the underlying demos already exist (`demo-check`,
 `m5-demo-check`, `static-demo-check`); this check adds the #225

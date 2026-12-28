@@ -89,13 +89,18 @@ export function resolveExecutable(executablePath) {
   return 'google-chrome-stable';
 }
 
-export function launchOptions(profile, executablePath) {
+export function launchOptions(profile, executablePath, windowSize) {
   const p = PROFILES[profile];
   if (!p) throw new Error(`unknown launch profile: ${profile}`);
+  const args = [...p.args];
+  if (windowSize) {
+    const i = args.findIndex((a) => a.startsWith('--window-size='));
+    if (i >= 0) args[i] = `--window-size=${windowSize}`;
+  }
   return {
     executablePath: resolveExecutable(executablePath),
     headless: true,
-    args: [...p.args],
+    args,
     ignoreDefaultArgs: [...p.ignoreDefaultArgs],
   };
 }
@@ -127,6 +132,18 @@ export function classifyAdapterNull(attempts) {
   );
 }
 
+const SOFTWARE_ADAPTER_STRINGS = [
+  'swiftshader', 'llvmpipe', 'lavapipe', 'softpipe',
+  'microsoft basic', 'basic display', 'basic render',
+  'software',
+];
+
 export function isSoftwareAdapter(summary) {
-  return summary.isFallbackAdapter === true;
+  if (summary.isFallbackAdapter === true) return true;
+  for (const field of [summary.vendor, summary.device, summary.architecture]) {
+    if (typeof field !== 'string') continue;
+    const haystack = field.toLowerCase();
+    if (SOFTWARE_ADAPTER_STRINGS.some((s) => haystack.includes(s))) return true;
+  }
+  return false;
 }
