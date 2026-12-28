@@ -32,6 +32,8 @@ export interface LumenPhysics {
   ): void;
   /** Advance the world by `dt` seconds in whole 1/60 fixed steps. */
   step(dt: number): number;
+  /** Drop every body/contact (script re-run/reset; no stacking). */
+  clear(): void;
 }
 
 /** Python `lumen.light` handle: key-light intensity, color, position. */

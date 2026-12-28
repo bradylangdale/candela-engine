@@ -32,6 +32,10 @@ on:
       - 'apps/web/m4-demo.html'
       - 'scripts/m4-visual-check.mjs'
       - 'tests/visual/golden/m4-*.png'
+      - 'apps/web/m2-ssao-demo.html'
+      - 'scripts/m2-ssao-check.mjs'
+      - 'apps/web/m5-demo.html'
+      - 'scripts/m5-demo-check.mjs'
       - 'scripts/build-vendor.mjs'
       - 'tests/visual/golden/physics-*.png'
       - 'scripts/post-visual-report.py'
@@ -65,6 +69,10 @@ jobs:
         run: node scripts/m2-bake-check.mjs --out m2-bake-check.json
       - name: "M2 combined demo gate (#154: IBL + probes + CSM + SSAO + bake, WebGL2 + WebGPU/SwiftShader)"
         run: node scripts/m2-demo-check.mjs --out m2-demo-check.json
+      - name: "M2 SSAO gate (#145/#204-D: SSAO demo both lanes, AO pixel proof)"
+        run: node scripts/m2-ssao-check.mjs --out m2-ssao-check.json
+      - name: "M5 demo gate (#202/#204-D: editable Python + light flow, WebGL2)"
+        run: node scripts/m5-demo-check.mjs --out m5-demo-check.json
       - name: "M2 golden visual gate (#157: m2-demo.html desktop+phone golden diff, WebGL2 + WebGPU)"
         run: node scripts/m2-visual-check.mjs --out m2-visual-check.json --out-dir m2-visual-check
       - name: "M3 golden visual gate (#169: physics-demo.html desktop+phone golden diff, WebGL2 + WebGPU)"
@@ -83,6 +91,8 @@ jobs:
             visual-check/*.png
             m2-visual-check.json
             m2-visual-check/*.png
+            m2-ssao-check.json
+            m5-demo-check.json
             m3-visual-check.json
             m3-visual-check/*.png
             m3-demo-check.json

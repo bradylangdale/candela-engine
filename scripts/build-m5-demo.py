@@ -21,17 +21,25 @@ prelude = ws[start:end]
 default_script = (ROOT / "examples/m5-dynamic-lighting.py").read_text()
 
 TEMPLATE = r"""<!doctype html>
-<!-- M5 demo (#202): dynamic lighting + editable Python. A WebGL2
-     scene (ground + boxes from apps/web/shared.js geometry) lit by
+<!-- M5 demo (#202): dynamic lighting + editable Python + physics.
+     Rendered
+     by the engine submission layer (#204) — no lane code on this
+     page; createEngineRenderer picks WebGPU/WebGL2 (?api= forces
+     a lane, default WebGL2 like the other migrated demos). Scene
+     (ground + boxes) lit by
      a point light driven from Python through lumen.light; the
      script in the editor runs in the Pyodide v0.27.4 worker
      (prelude embedded verbatim from
      packages/python-bridge/src/worker-source.ts, default script
      verbatim from examples/m5-dynamic-lighting.py). Run/Re-run
      clears the previous run's handlers + spawned objects and
-     resets the light before executing. Contract: window.__lumenM5
+     resets the light before executing. The default script drops
+     a physics box (lumen.physics.add_body) onto a fixed floor
+     body; dynamic bodies are drawn at their body positions.
+     Contract: window.__lumenM5
      (+ window.__lumen, M5_JSON line in #out) reports ok, lane,
-     boxCount, light state + lightMoved animation proof, the
+     boxCount, physics fall/settle proof, light state +
+     lightMoved animation proof, the
      deliberate error case, runCount and lastError; published only
      after the default run + animation proof so headless gates
      never read a half-booted page. Pyodide loads from the jsDelivr
@@ -57,12 +65,13 @@ pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-
 <body>
 <main>
 <h1>Lumen M5 — dynamic lighting + editable Python</h1>
-<p>The light orbiting the box is driven from the Python script below
-(<code>lumen.light</code> in an <code>lumen.animate</code> handler, Pyodide
-worker). Edit the script — move the box, add more
-<code>lumen.scene.spawn("box", ...)</code> lines, change the light — then hit
-<strong>Run / Re-run</strong>. Re-running clears the previous run's boxes and
-handlers first. Drag the scene to orbit.</p>
+<p>The box drops under real physics and the light orbiting it is driven
+from the Python script below (<code>lumen.physics.add_body</code> +
+<code>lumen.light</code> in an <code>lumen.animate</code> handler, Pyodide
+worker). Edit the script — change the drop height, add more physics
+boxes, change the light — then hit <strong>Run / Re-run</strong>.
+Re-running clears the previous run's bodies, boxes and handlers first,
+so the box drops again. Drag the scene to orbit.</p>
 <canvas id="scene" width="960" height="540"></canvas>
 <div class="controls">
 <button id="run" type="button">Run / Re-run</button>
@@ -75,7 +84,7 @@ handlers first. Drag the scene to orbit.</p>
 <pre id="out">running…</pre>
 </main>
 <script type="module">
-import { lookAt, perspective, multiply, cubeGeometry, groundGeometry } from './shared.js';
+import { createEngineRenderer, lookAt, perspective, multiply, cubeGeometry, groundGeometry } from './engine.js';
 
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
@@ -100,8 +109,9 @@ const loadedIds = new Set();
 let stdoutBuf = [];
 function reportState() {
   const objects = JSON.parse(py.runPython("import json; json.dumps(lumen.scene.state())"));
+  const bodies = JSON.parse(py.runPython("import json; json.dumps(lumen.physics.state())"));
   const light = JSON.parse(py.runPython("import json; json.dumps(lumen.light.state())"));
-  return { objects, light };
+  return { objects, bodies, light };
 }
 async function init() {
   const { loadPyodide } = await import(CDN + '/pyodide.mjs');
@@ -134,7 +144,7 @@ async function handle(e) {
       const s = reportState();
       postMessage({ id, ok: true, loadHookCount: 1,
         result: value === undefined ? null : String(value),
-        output: stdoutBuf.join('\\n'), state: s.objects, light: s.light });
+        output: stdoutBuf.join('\\n'), state: s.objects, bodies: s.bodies, light: s.light });
       return;
     }
     if (kind === 'tick') {
@@ -143,7 +153,7 @@ async function handle(e) {
       const tick = JSON.parse(String(raw));
       const s = reportState();
       postMessage({ id, ok: true, tickCount: tick.tickCount,
-        overheadMs: tick.overheadMs, state: s.objects, light: s.light });
+        overheadMs: tick.overheadMs, state: s.objects, bodies: s.bodies, light: s.light });
       return;
     }
     if (kind === 'clear-handlers') {
@@ -166,6 +176,7 @@ const send = (msg) => new Promise((resolve) => { const id = nextId(); pending.se
 
 // --- Scene state mirrored from Python ---
 let objects = [];
+let bodies = [];
 let light = { intensity: 1.0, color: [1, 1, 1], position: [0, 2, 0] };
 let tickCount = 0;
 let runCount = 0;
@@ -173,13 +184,21 @@ let lastError = null;
 let running = false;
 let published = false;
 let ticking = false;
-const report = { ok: false, lane: 'webgl2', boxCount: 0, boxes: [],
+const apiParam = new URLSearchParams(location.search).get('api');
+const api = apiParam === 'webgpu' ? 'webgpu' : 'webgl2';
+const report = { ok: false, lane: api, boxCount: 0, boxes: [],
+  bodies: [], bodyCount: 0,
+  physics: { startY: null, restY: null, fell: false, settled: false },
   light, lightMoved: false, errorCase: null, loadMs: null,
   version: null, runCount: 0, tickCount: 0, lastError: null,
   frame: 0, drawCalls: 0, error: null };
+const dynamicBodies = () => bodies.filter((b) => !b.fixed);
 function syncReport() {
-  report.boxCount = objects.length;
-  report.boxes = objects;
+  const dyn = dynamicBodies();
+  report.boxCount = objects.length + dyn.length;
+  report.boxes = [...objects, ...dyn];
+  report.bodies = bodies;
+  report.bodyCount = bodies.length;
   report.light = light;
   report.runCount = runCount;
   report.tickCount = tickCount;
@@ -193,90 +212,43 @@ function syncReport() {
 }
 function applyState(res) {
   if (Array.isArray(res.state)) objects = res.state;
+  if (Array.isArray(res.bodies)) {
+    bodies = res.bodies;
+    // Physics proof for the current run: first dynamic body seen
+    // high, then falling, then resting near its ground height.
+    const dyn = dynamicBodies()[0];
+    const ph = report.physics;
+    if (dyn) {
+      if (ph.startY === null) ph.startY = dyn.position[1];
+      if (ph.startY - dyn.position[1] > 0.5) ph.fell = true;
+      const halfY = dyn.kind === 'box' ? dyn.size[1] / 2
+        : dyn.kind === 'capsule' ? dyn.size[0] + dyn.size[1] : dyn.size[0];
+      ph.restY = dyn.position[1];
+      ph.settled = ph.fell && Math.abs(dyn.position[1] - (-0.5 + halfY)) < 0.05
+        && Math.abs(dyn.velocity[1]) < 0.1;
+    }
+  }
   if (res.light) light = res.light;
   syncReport();
 }
 
-// --- WebGL2 renderer: ground + boxes, point light from Python ---
+// --- Engine renderer (#204): ground + boxes, point light from
+// Python. Lane selection/pipelines/buffers are the engine's job. ---
 const canvas = document.querySelector('#scene');
-const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true });
-if (!gl) {
-  const msg = 'WebGL2 unavailable';
+let renderer = null;
+try {
+  renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
+  report.lane = renderer.backend;
+  window.__lumenSample = () => renderer.sample();
+} catch (e) {
+  const msg = String(e && e.message || e);
   report.error = msg; published = true; syncReport();
   statusEl.textContent = 'error: ' + msg;
   log('FAILED: ' + msg); log('M5_JSON: ' + JSON.stringify(report)); log('done');
-  throw new Error(msg);
+  throw e;
 }
-function compile(type, src) {
-  const sh = gl.createShader(type);
-  gl.shaderSource(sh, src); gl.compileShader(sh);
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS))
-    throw new Error('shader: ' + gl.getShaderInfoLog(sh));
-  return sh;
-}
-const prog = gl.createProgram();
-gl.attachShader(prog, compile(gl.VERTEX_SHADER, `#version 300 es
-layout(location=0) in vec3 pos;
-layout(location=1) in vec3 normal;
-layout(location=2) in vec3 color;
-uniform mat4 mvp;
-uniform mat4 model;
-out vec3 vNormal; out vec3 vWorld; out vec3 vColor;
-void main() {
-  vec4 world = model * vec4(pos, 1.0);
-  vWorld = world.xyz;
-  vNormal = normalize(mat3(model) * normal);
-  vColor = color;
-  gl_Position = mvp * vec4(pos, 1.0);
-}`));
-gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, `#version 300 es
-precision highp float;
-in vec3 vNormal; in vec3 vWorld; in vec3 vColor;
-uniform vec3 lightPos; uniform vec3 lightColor;
-uniform float lightIntensity; uniform float emissive;
-uniform vec3 eyePos;
-out vec4 frag;
-void main() {
-  if (emissive > 0.0) { frag = vec4(vColor * emissive, 1.0); return; }
-  vec3 n = normalize(vNormal);
-  vec3 toLight = lightPos - vWorld;
-  float dist = length(toLight);
-  vec3 l = toLight / max(dist, 0.001);
-  float atten = 1.0 / (1.0 + 0.07 * dist * dist);
-  float diffuse = max(dot(n, l), 0.0);
-  vec3 v = normalize(eyePos - vWorld);
-  vec3 h = normalize(l + v);
-  float specular = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-  vec3 lit = vColor * (0.16 + diffuse * atten * lightIntensity * lightColor)
-    + specular * atten * lightIntensity * lightColor;
-  frag = vec4(min(lit, vec3(1.0)), 1.0);
-}`));
-gl.linkProgram(prog);
-if (!gl.getProgramParameter(prog, gl.LINK_STATUS))
-  throw new Error('link: ' + gl.getProgramInfoLog(prog));
-gl.useProgram(prog);
-gl.enable(gl.DEPTH_TEST);
-const uni = {};
-for (const name of ['mvp', 'model', 'lightPos', 'lightColor', 'lightIntensity', 'emissive', 'eyePos'])
-  uni[name] = gl.getUniformLocation(prog, name);
-
-function makeMesh(geom) {
-  const vao = gl.createVertexArray();
-  gl.bindVertexArray(vao);
-  const vbo = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, geom.data, gl.STATIC_DRAW);
-  // shared.js interleaving: pos(3) normal(3) color(3), stride 36.
-  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
-  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
-  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 36, 24);
-  const ibo = gl.createBuffer();
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.indices, gl.STATIC_DRAW);
-  return { vao, count: geom.indices.length };
-}
-const boxMesh = makeMesh(cubeGeometry(0.5));
-const groundMesh = makeMesh(groundGeometry());
+const boxGeometry = cubeGeometry(0.5);
+const ground = groundGeometry();
 
 const identity = () => { const m = new Float32Array(16); m[0] = m[5] = m[10] = m[15] = 1; return m; };
 function modelMatrix(position, rotationDeg, scale) {
@@ -291,8 +263,10 @@ function modelMatrix(position, rotationDeg, scale) {
     const deg = rotationDeg?.[i] ?? 0;
     if (deg) m = multiply(m, axes[i](deg * Math.PI / 180));
   }
-  const s = identity(); s[0] = s[5] = s[10] = scale;
-  return multiply(m, s);
+  const sc = identity();
+  const sv = Array.isArray(scale) ? scale : [scale, scale, scale];
+  sc[0] = sv[0]; sc[5] = sv[1]; sc[10] = sv[2];
+  return multiply(m, sc);
 }
 
 // Orbit camera (drag / wheel / touch via pointer events).
@@ -312,17 +286,6 @@ canvas.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 let frame = 0;
-function drawMesh(mesh, model, vp, eye, emissive) {
-  gl.bindVertexArray(mesh.vao);
-  gl.uniformMatrix4fv(uni.model, false, model);
-  gl.uniformMatrix4fv(uni.mvp, false, multiply(vp, model));
-  gl.uniform3fv(uni.lightPos, light.position);
-  gl.uniform3fv(uni.lightColor, light.color);
-  gl.uniform1f(uni.lightIntensity, light.intensity);
-  gl.uniform1f(uni.emissive, emissive);
-  gl.uniform3fv(uni.eyePos, eye);
-  gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
-}
 function render() {
   const eye = [
     distance * Math.sin(polar) * Math.sin(azimuth),
@@ -332,27 +295,35 @@ function render() {
   const vp = multiply(
     perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 100),
     lookAt(eye, [0, 0.2, 0], [0, 1, 0]));
-  gl.viewport(0, 0, canvas.width, canvas.height);
-  gl.clearColor(0.04, 0.06, 0.09, 1.0);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  let draws = 0;
-  drawMesh(groundMesh, identity(), vp, eye, 0); draws++;
-  for (const o of objects) {
-    drawMesh(boxMesh, modelMatrix(o.position, o.rotation, 1), vp, eye, 0);
-    draws++;
+  const meshes = [{ geometry: ground }];
+  for (const o of objects)
+    meshes.push({ geometry: boxGeometry, model: modelMatrix(o.position, o.rotation, 1) });
+  // Dynamic physics bodies draw at their body position, sized by
+  // the body (fixed floor body is the ground plane, not drawn).
+  for (const b of dynamicBodies()) {
+    const size = b.kind === 'box' ? b.size
+      : b.kind === 'capsule' ? [b.size[1] * 2, (b.size[0] + b.size[1]) * 2, b.size[1] * 2]
+      : [b.size[0] * 2, b.size[0] * 2, b.size[0] * 2];
+    meshes.push({ geometry: boxGeometry, model: modelMatrix(b.position, [0, 0, 0], size) });
   }
   // Visible light marker so the orbit itself is obvious.
-  drawMesh(boxMesh, modelMatrix(light.position, [0, 0, 0], 0.18), vp, eye, 1.6);
-  draws++;
+  meshes.push({ geometry: boxGeometry,
+    model: modelMatrix(light.position, [0, 0, 0], 0.18),
+    emissive: light.color.map((c) => c * 1.6) });
+  const stats = renderer.render({ meshes, viewProj: vp, cameraPosition: eye,
+    clearColor: [0.04, 0.06, 0.09, 1], shading: 'lit', ambient: 0.16,
+    light: { position: light.position, color: light.color, intensity: light.intensity } });
   frame++;
   report.frame = frame;
-  report.drawCalls = draws;
+  report.drawCalls = stats.drawCalls;
+  report.error = renderer.error();
   syncReport();
 }
 
 // --- Run / re-run ---
 const RESET_SRC = [
   'lumen.scene.clear()',
+  'lumen.physics.clear()',
   'lumen.light.set_intensity(1.0)',
   'lumen.light.set_color((1.0, 1.0, 1.0))',
   'lumen.light.set_position((0.0, 2.0, 0.0))',
@@ -364,6 +335,7 @@ async function runScript(source) {
   statusEl.textContent = 'running…';
   try {
     await send({ kind: 'clear-handlers' });
+    report.physics = { startY: null, restY: null, fell: false, settled: false };
     const reset = await send({ kind: 'run', source: RESET_SRC });
     if (!reset.ok) throw new Error(reset.error);
     applyState(reset);
@@ -377,7 +349,7 @@ async function runScript(source) {
     if (res.ok) {
       applyState(res);
       lastError = null;
-      statusEl.textContent = `ok — ${objects.length} box(es) in scene`;
+      statusEl.textContent = `ok — ${report.boxCount} box(es) in scene`;
       pyoutEl.classList.remove('error');
       pyoutEl.textContent = res.output || '(no print output)';
     } else {
@@ -440,7 +412,8 @@ async function boot() {
   report.errorCase = errCase.error ?? null;
   const first = await runScript(defaultScript);
   if (!first.ok) throw new Error('default script failed: ' + first.error);
-  // Animation proof: ticks advance and the light actually moves.
+  // Animation + physics proof: ticks advance, the light moves,
+  // and the dropped box falls and settles on the ground.
   const lightStart = [...light.position];
   const tickStart = tickCount;
   ticking = true; // animate handlers run; contract publishes after proof
@@ -451,17 +424,17 @@ async function boot() {
       light.position[0] - lightStart[0],
       light.position[1] - lightStart[1],
       light.position[2] - lightStart[2]);
-    if (tickCount - tickStart >= 15 && moved > 0.1) {
+    if (tickCount - tickStart >= 15 && moved > 0.1 && report.physics.settled) {
       report.lightMoved = true;
       break;
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  report.ok = objects.length >= 1 && report.lightMoved && !!report.errorCase;
+  report.ok = report.boxCount >= 1 && report.lightMoved && report.physics.settled && !!report.errorCase;
   published = true;
   syncReport();
   log('m5 demo:', report.ok
-    ? `ok — boxes=${objects.length} light=${JSON.stringify(light.position)} ticks=${tickCount} loadMs=${report.loadMs}`
+    ? `ok — boxes=${report.boxCount} restY=${report.physics.restY} light=${JSON.stringify(light.position)} ticks=${tickCount} loadMs=${report.loadMs}`
     : 'FAILED');
   log('M5_JSON: ' + JSON.stringify(report));
   log('done');

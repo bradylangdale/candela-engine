@@ -6,7 +6,7 @@
 // a page capture includes HUD text/buttons whose font metrics differ
 // Windows vs Ubuntu CI — the gate must prove GL pixels, not typography),
 // on both APIs: WebGL2 (Tier 0) and WebGPU (Tier 1 + SSAO).
-// Asserts the __lumen contract (frame>=30, drawCalls 8, triangles
+// Asserts the __lumen contract (frame>=30, drawCalls 8 WebGL2 / 9 WebGPU, triangles
 // 98 WebGL2 / 99 WebGPU, glError null, ibl/probe/csm/bake flags,
 // ssao only on WebGPU) and the decoded bake manifest (version 1,
 // 4 probes, 6 cascades, checksum ok, up > down), then diffs each
@@ -120,7 +120,7 @@ async function capture(browser, api, lane) {
   const entry = { name: `m2-${api}-${lane}`, api, lane, viewport: LANES[lane].viewport,
                   ok: false, failures: [], lumen: null, bake: null, sample: null };
   try {
-    await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu' : ''}${lane === 'phone' ? `${api === 'webgpu' ? '&' : '?'}canvas=390x844` : ''}`,
+    await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}${lane === 'phone' ? `${api === 'webgpu' ? '&' : '?'}canvas=390x844` : ''}`,
                     { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError),
                                { timeout }, minFrames);
@@ -129,7 +129,8 @@ async function capture(browser, api, lane) {
     entry.bake = await page.evaluate(() => window.__lumenBake ?? null);
     const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
-    if (L.drawCalls !== 8) entry.failures.push(`drawCalls=${L.drawCalls} != 8`);
+    const expectDraws = api === 'webgpu' ? 9 : 8; // +1 AO pass on WebGPU (engine counts 2 scene + 6 cascade + 1 AO)
+    if (L.drawCalls !== expectDraws) entry.failures.push(`drawCalls=${L.drawCalls} != ${expectDraws}`);
     const tris = api === 'webgpu' ? 99 : 98;
     if (L.triangles !== tris) entry.failures.push(`triangles=${L.triangles} != ${tris}`);
     if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);

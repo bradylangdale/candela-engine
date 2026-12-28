@@ -31,8 +31,8 @@ const base = `http://127.0.0.1:${server.address().port}`;
 async function lumAt(page, sample, x, y, z, api) {
   const p = await page.evaluate(([x, y, z]) => window.__lumenProject(x, y, z), [x, y, z]);
   if (!p) return null;
-  // GL readPixels rows are bottom-up; WebGPU copyTextureToBuffer rows are top-down.
-  const row = api === 'webgl2' ? sample.h - 1 - Math.round(p.y) : Math.round(p.y);
+  // Engine sample() returns top-down rows on both lanes (#204).
+  const row = Math.round(p.y);
   let sum = 0, n = 0;
   for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
     const px = Math.round(p.x) + dx, py = row + dy;
@@ -47,7 +47,7 @@ async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) 
   const entry = { api, ok: false, failures: [], lumen: null, proof: null, creviceLum: null, openLum: null, darkening: null };
   const page = await browser.newPage();
   try {
-    await page.goto(`${base}/apps/web/m2-ssao-demo.html${api === 'webgpu' ? '?api=webgpu' : ''}`, { waitUntil: 'domcontentloaded', timeout });
+    await page.goto(`${base}/apps/web/m2-ssao-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout }, minFrames);
     entry.lumen = await page.evaluate(() => window.__lumen);
     entry.proof = await page.evaluate(() => window.__lumenSSAOProof);
