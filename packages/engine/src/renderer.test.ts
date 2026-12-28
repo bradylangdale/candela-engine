@@ -122,7 +122,7 @@ describe("ForwardPlusRenderer", () => {
       geometry: createBoxGeometry(1, 1, 1),
       material: { albedo: [1, 1, 1], metalness: 0, roughness: 1 },
     });
-    const draw = renderer.planFrame().passes[0]?.drawCalls[0]!;
+    const draw = renderer.planFrame().passes[0]!.drawCalls[0]!;
     expect(draw.worldMatrix[12]).toBeCloseTo(5);
   });
 

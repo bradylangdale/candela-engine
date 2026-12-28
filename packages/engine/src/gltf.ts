@@ -207,7 +207,7 @@ function resolveBuffers(
 ): ArrayBuffer[] {
   const out: ArrayBuffer[] = [];
   for (let i = 0; i < (doc.buffers?.length ?? 0); i++) {
-    const buf = doc.buffers?.[i]!;
+    const buf = doc.buffers![i]!;
     if (buf.uri?.startsWith("data:")) {
       out.push(decodeBase64Uri(buf.uri));
     } else if (externalBuffers[i] !== undefined) {
