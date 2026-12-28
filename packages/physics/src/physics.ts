@@ -150,7 +150,11 @@ const DEFAULT_FIXED_STEP = 1 / 60;
 const DEFAULT_MAX_STEPS = 5;
 
 function requireQuat(v: Quat, name: string): [number, number, number, number] {
-  if (!Array.isArray(v) || v.length !== 4 || v.some((n) => !Number.isFinite(n))) {
+  if (
+    !Array.isArray(v) ||
+    v.length !== 4 ||
+    v.some((n) => !Number.isFinite(n))
+  ) {
     throw new RangeError(`${name} must be a finite [x, y, z, w] quaternion`);
   }
   const norm = Math.hypot(v[0], v[1], v[2], v[3]);
@@ -667,9 +671,7 @@ export class PhysicsWorld {
    * state with the accumulator alpha (slerp). Pairs with
    * `getInterpolatedPose` for render-time pose.
    */
-  getInterpolatedRotation(
-    id: string,
-  ): [number, number, number, number] {
+  getInterpolatedRotation(id: string): [number, number, number, number] {
     const record = this.requireBody(id);
     const current = this.getRotation(id);
     return slerpQuat(record.prevQuat, current, this.alpha());
