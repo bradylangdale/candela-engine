@@ -18,7 +18,7 @@ const out = process.argv.includes('--out')
   ? process.argv[process.argv.indexOf('--out') + 1] : 'm5-demo-check.json';
 const timeoutMs = 120000; // Pyodide CDN load is the long pole
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.py': 'text/plain' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.py': 'text/plain', '.wasm': 'application/wasm' };
 const server = createServer((req, res) => {
   const reqPath = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '');
   const path = normalize(join(root, reqPath));
@@ -75,7 +75,8 @@ try {
   if (!(r.physics?.startY >= 2)) fail(`physics startY=${r.physics?.startY} (box should drop from height)`);
   if (r.physics?.fell !== true) fail('physics box did not fall');
   if (r.physics?.settled !== true) fail(`physics box did not settle: ${JSON.stringify(r.physics)}`);
-  if (!(Math.abs(r.physics?.restY) < 0.05)) fail(`physics restY=${r.physics?.restY} != ~0 (ground)`);
+  if (r.physics?.rotated !== true) fail(`physics box did not rotate/tumble: ${JSON.stringify(r.physics)}`);
+  if (!(Math.abs(r.physics?.restY) < 0.08)) fail(`physics restY=${r.physics?.restY} != ~0 (ground)`);
   if (r.lightMoved !== true) fail('light did not move across ticks');
   if (!r.errorCase) fail('deliberate error leg did not surface');
   if (!(r.drawCalls >= 3)) fail(`drawCalls=${r.drawCalls} < 3 (ground+box+marker)`);

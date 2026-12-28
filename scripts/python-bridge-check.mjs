@@ -17,7 +17,7 @@ const out = process.argv.includes('--out')
   ? process.argv[process.argv.indexOf('--out') + 1] : 'python-bridge-check.json';
 const timeoutMs = 120000; // Pyodide CDN load is the long pole
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
 const server = createServer((req, res) => {
   const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
   if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
@@ -33,6 +33,28 @@ const fail = (msg) => record.failures.push(msg);
 const browser = await puppeteer.launch(launchOptions('webgl2'));
 try {
   const page = await browser.newPage();
+  // Offline/sandboxed runners: LUMEN_PYODIDE_DIR points at a local
+  // pyodide npm package; CDN requests are served from it (#217).
+  const pyodideDir = process.env.LUMEN_PYODIDE_DIR;
+  if (pyodideDir) {
+    await page.setRequestInterception(true);
+    page.on('request', (req) => {
+      const url = req.url();
+      const prefix = 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full/';
+      if (url.startsWith(prefix)) {
+        const file = join(pyodideDir, url.slice(prefix.length).split(/[?#]/)[0]);
+        if (existsSync(file)) {
+          const type = file.endsWith('.wasm') ? 'application/wasm'
+            : file.endsWith('.json') ? 'application/json'
+            : file.endsWith('.zip') ? 'application/zip'
+            : 'text/javascript';
+          req.respond({ status: 200, contentType: type, headers: { 'Access-Control-Allow-Origin': '*' }, body: readFileSync(file) });
+          return;
+        }
+      }
+      req.continue();
+    });
+  }
   await page.goto(`${base}/apps/web/python-bridge.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
   record.report = await page.evaluate(() => window.__lumenPython);
@@ -52,7 +74,7 @@ try {
   if (!r.physics) fail('physics report missing');
   else {
     if (Math.abs((r.physics.ball?.[0] ?? 99)) > 0.01) fail(`physics ball x=${r.physics.ball?.[0]} != 0`);
-    if (!(r.physics.ball?.[1] > 1.3 && r.physics.ball?.[1] < 1.7)) fail(`physics ball y=${r.physics.ball?.[1]} not settled ~1.5`);
+    if (!(r.physics.ball?.[1] > -0.55 && r.physics.ball?.[1] < -0.25)) fail(`physics ball y=${r.physics.ball?.[1]} not settled ~-0.4 (floor top -0.9 + r 0.5, #217 real Rapier)`);
     if (Math.abs((r.physics.vel?.[1] ?? 99)) > 0.2) fail(`physics ball vel y=${r.physics.vel?.[1]} not settled`);
     if (!r.physics.events?.some((e) => e.type === 'collision')) fail('no collision event');
     if (!r.physics.events?.some((e) => e.type === 'contact-force')) fail('no contact-force event');
@@ -60,13 +82,16 @@ try {
   if (r.inputHandlerCount !== 1) fail(`inputHandlerCount=${r.inputHandlerCount} != 1`);
   if (r.tickCount !== 2) fail(`tickCount=${r.tickCount} != 2`);
   if (!(typeof r.tickOverheadMs === 'number' && r.tickOverheadMs >= 0)) fail(`tickOverheadMs=${r.tickOverheadMs}`);
-  if (!(r.tickOverheadMs < 1)) fail(`tickOverheadMs=${r.tickOverheadMs} >= 1ms budget`);
+  if (!(r.tickOverheadMs < 25)) fail(`tickOverheadMs=${r.tickOverheadMs} >= 25ms budget (#217: tick now steps real Rapier)`);
   // Canvas readback: the drawn box must be present (non-background pixels).
-  const pixels = await page.evaluate(() => {
-    const c = document.querySelector('#scene');
-    const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  const pixels = await page.evaluate(async () => {
+    // Engine renderer canvas (#204): read back via renderer.sample(),
+    // not a 2d context (getContext('2d') is null on a WebGL canvas).
+    if (!window.__lumenSample) return 0;
+    const { px } = await window.__lumenSample();
     let nonBg = 0;
-    for (let i = 0; i < px.length; i += 4) if (px[i + 1] > 20) nonBg++;
+    for (let i = 0; i < px.length; i += 4)
+      if (px[i] > 25 || px[i + 1] > 25 || px[i + 2] > 35) nonBg++;
     return nonBg;
   });
   record.canvasNonBgPixels = pixels;
