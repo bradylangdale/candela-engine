@@ -412,7 +412,12 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
   } else if (u.mode > 1.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
-  return vec4f(rgb + u.emissive, 1.0);
+  // Interleaved-gradient-noise dither (+/-0.5/255): smooth gradients
+  // (point-light falloff) otherwise quantize to visible 8-bit contour
+  // bands on the rgba8 canvas (Brady, 2026-12-28).
+  let ign = fract(52.9829189 * fract(dot(in.position.xy,
+    vec2f(0.06711056, 0.00583715))));
+  return vec4f(rgb + u.emissive + (ign - 0.5) / 255.0, 1.0);
 }`;
 
 const AO_WGSL = /* wgsl */ `
@@ -445,7 +450,10 @@ struct AOUniforms { invVP: mat4x4f, proj: mat4x4f, upView: vec3f, resolution: ve
     if (sampled < depthAtSample - ao.bias) { hits = hits + 1; } }
   let occlusion = 1.0 - f32(hits) / 32.0;
   let factor = 1.0 - (1.0 - occlusion * occlusion) * ao.intensity;
-  return vec4f(textureSampleLevel(colorTex, colorSampler, uv, 0).rgb * factor, 1.0); }`;
+  let ign = fract(52.9829189 * fract(dot(position.xy,
+    vec2f(0.06711056, 0.00583715))));
+  return vec4f(textureSampleLevel(colorTex, colorSampler, uv, 0).rgb * factor
+    + (ign - 0.5) / 255.0, 1.0); }`;
 
 const GLSL_VERT = `#version 300 es
 layout(location=0) in vec3 position;
@@ -611,7 +619,10 @@ void main() {
   } else if (uMode > 1.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
-  fragColor = vec4(rgb + uEmissive, 1.0);
+  // IGN dither, matching the WebGPU lane (see WGSL fs).
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  fragColor = vec4(rgb + uEmissive + (ign - 0.5) / 255.0, 1.0);
 }`;
 
 /** Uniform block layout shared by both lanes (float offsets). */
