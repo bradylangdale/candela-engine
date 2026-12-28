@@ -87,7 +87,7 @@ async function runWebGPU(browser) {
   const entry = { ok: false, failures: [], lumen: null, probe: null, meanLum: null };
   const page = await browser.newPage();
   try {
-    await page.goto(`${base}/apps/web/m2-probes-demo.html?api=webgpu`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.goto(`${base}/apps/web/m2-probes-demo.html?api=webgpu&sample=1`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout: webgpuTimeoutMs }, minFrames);
     await checkContract(page, entry, webgpuTimeoutMs);
     if (!entry.lumen?.initError) {

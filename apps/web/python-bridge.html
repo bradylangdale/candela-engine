@@ -151,7 +151,7 @@ const boxState = state.find((o) => o.id === demo.result) ?? state[0] ?? null;
 // box at its reported position/rotation, lit, on a ground plane.
 let drawCalls = 0, lane = 'none';
 try {
-  const renderer = await createEngineRenderer(document.querySelector('#scene'), {});
+  const renderer = await createEngineRenderer(document.querySelector('#scene'), { deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   lane = renderer.backend;
   const { eye, vp } = fixedCameraMatrices(null);
   const meshes = [{ geometry: groundGeometry() }];
