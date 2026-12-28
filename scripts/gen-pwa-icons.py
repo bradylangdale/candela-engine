@@ -5,6 +5,7 @@ Maskable-safe: the glowing cube glyph sits inside the central 80% safe
 zone on the theme background (#0d1117). Deterministic — re-run to rebuild.
 """
 from pathlib import Path
+import sys
 
 from PIL import Image, ImageDraw
 
@@ -43,7 +44,34 @@ def draw_icon(size: int) -> Image.Image:
     return img
 
 
+def check_icons() -> int:
+    """Verify committed icons match a fresh render, pixel-for-pixel.
+
+    PNG bytes are not a stable gate: Pillow's encoder output varies across
+    platform builds (Windows vs Linux, same Pillow 13.0.0), so a byte-level
+    `git diff --exit-code` fails on correct icons. Decoded pixels are the
+    correctness check — regeneration must reproduce every pixel exactly.
+    """
+    bad = 0
+    for size in (192, 512):
+        path = OUT / f"icon-{size}.png"
+        if not path.is_file():
+            print(f"missing {path}")
+            bad += 1
+            continue
+        fresh = draw_icon(size)
+        committed = Image.open(path).convert("RGB")
+        if committed.size != fresh.size or committed.tobytes() != fresh.tobytes():
+            print(f"{path}: pixels differ from fresh render")
+            bad += 1
+        else:
+            print(f"{path}: pixels match fresh render")
+    return 1 if bad else 0
+
+
 def main():
+    if "--check" in sys.argv:
+        raise SystemExit(check_icons())
     OUT.mkdir(parents=True, exist_ok=True)
     for size in (192, 512):
         draw_icon(size).save(OUT / f"icon-{size}.png")

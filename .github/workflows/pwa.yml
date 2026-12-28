@@ -32,7 +32,7 @@ jobs:
         run: npm install --no-save --no-package-lock puppeteer-core
       - run: pnpm install --frozen-lockfile
       - name: Icons are committed and current
-        run: pip install pillow && python3 scripts/gen-pwa-icons.py && git diff --exit-code apps/web/pwa/icons/
+        run: pip install pillow && python3 scripts/gen-pwa-icons.py --check
       - name: Build docs site
         run: python3 scripts/build-docs.py --out _site
       - name: PWA gate (headless Chrome, offline reload)
