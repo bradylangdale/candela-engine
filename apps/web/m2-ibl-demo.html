@@ -52,6 +52,7 @@ try {
     frame++;
     window.__lumenFrame = frame;
     window.__lumen = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
+      presented: stats.presented, presentCount: renderer.presentCount,
       ok: renderer.error() === null, glError: renderer.error(), roughness,
       mipLevels: LEVELS.length, api };
     requestAnimationFrame(render);

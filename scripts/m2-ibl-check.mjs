@@ -13,6 +13,7 @@
 // region must carry its flat-colour signature and +Y must outshine -Y.
 //   node scripts/m2-ibl-check.mjs [--out m2-ibl-check.json]
 import { createServer } from 'node:http';
+import { inflateSync } from 'node:zlib';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, normalize, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
@@ -73,9 +74,107 @@ async function run(browser, rough) {
   return entry;
 }
 
+// Minimal PNG decoder for page.screenshot clips (color type 6 RGBA
+// or 2 RGB, all five filters) — enough to prove the presented canvas
+// is not blank without a PNG library dependency.
+function decodePng(buf) {
+  let off = 8, w = 0, h = 0, bitDepth = 0, colorType = 0;
+  const idat = [];
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off), type = buf.toString('ascii', off + 4, off + 8);
+    const data = buf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') {
+      w = data.readUInt32BE(0); h = data.readUInt32BE(4);
+      bitDepth = data[8]; colorType = data[9];
+    } else if (type === 'IDAT') idat.push(data);
+    off += 12 + len;
+  }
+  if (bitDepth !== 8 || !(colorType === 6 || colorType === 2))
+    throw new Error(`unsupported PNG bitDepth=${bitDepth} colorType=${colorType}`);
+  const channels = colorType === 6 ? 4 : 3, stride = w * channels;
+  const raw = inflateSync(Buffer.concat(idat));
+  const px = new Uint8Array(w * h * 4);
+  let rp = 0;
+  let prevRow = null;
+  for (let y = 0; y < h; y++) {
+    const filter = raw[rp++], row = raw.subarray(rp, rp + stride); rp += stride;
+    const curRow = new Uint8Array(stride);
+    for (let i = 0; i < stride; i++) {
+      const left = i >= channels ? curRow[i - channels] : 0;
+      const up = prevRow ? prevRow[i] : 0;
+      const upLeft = prevRow && i >= channels ? prevRow[i - channels] : 0;
+      let recon;
+      switch (filter) {
+        case 0: recon = row[i]; break;
+        case 1: recon = row[i] + left; break;
+        case 2: recon = row[i] + up; break;
+        case 3: recon = row[i] + ((left + up) >> 1); break;
+        case 4: {
+          const p = left + up - upLeft, pa = Math.abs(p - left), pb = Math.abs(p - up), pc = Math.abs(p - upLeft);
+          recon = row[i] + (pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft);
+          break;
+        }
+        default: throw new Error(`PNG filter ${filter}`);
+      }
+      curRow[i] = recon & 0xff;
+    }
+    for (let x = 0; x < w; x++) {
+      px.set(curRow.subarray(x * channels, (x + 1) * channels), y * w * 4 + x * 4);
+      if (channels === 3) px[y * w * 4 + x * 4 + 3] = 255;
+    }
+    prevRow = curRow;
+  }
+  return { w, h, px };
+}
+
+// Presented-canvas pass on the surface-enabled 'webgpu' profile
+// (SwiftShader ANGLE). The webgpu-vulkan profile sets
+// --disable-vulkan-surface, so its compositor canvas is solid
+// white regardless of rendering — the presented check must run
+// where the surface actually flushes. Same order as runWebGPU:
+// sample() first (unlocks presentation), then wait for presents.
+async function runPresented(browser, rough) {
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1000, height: 1000 });
+  const entry = { rough, ok: false, failures: [], presentedMeanLum: null };
+  try {
+    await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: webgpuTimeoutMs });
+    await page.waitForFunction(() => (window.__lumen?.frame ?? 0) >= 30 || Boolean(window.__lumen?.initError), { timeout: webgpuTimeoutMs });
+    const L = await page.evaluate(() => window.__lumen);
+    if (L?.initError) entry.failures.push(`initError: ${L.initError}`);
+    else {
+      await page.evaluate(() => window.__lumenSample());
+      try {
+        await page.waitForFunction(() => (window.__lumen?.presentCount ?? 0) >= 5, { timeout: 10000 });
+      } catch { entry.failures.push('presentCount never reached 5 after sample()'); }
+      const L2 = await page.evaluate(() => window.__lumen);
+      if (L2?.presented !== true) entry.failures.push(`presented=${L2?.presented} after sample()`);
+      const rect = await page.evaluate(() => {
+        const r = document.querySelector('#gl').getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      });
+      const shot = await page.screenshot({ type: 'png', clip: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } });
+      const presented = decodePng(Buffer.from(shot));
+      let psum = 0, pn = 0;
+      for (let i = 0; i < presented.px.length; i += 4) {
+        if (presented.px[i] === 5 && presented.px[i + 1] === 10 && presented.px[i + 2] === 31) continue;
+        psum += (presented.px[i] + presented.px[i + 1] + presented.px[i + 2]) / 3; pn++;
+      }
+      entry.presentedMeanLum = +(pn ? psum / pn / 255 : 0).toFixed(4);
+      if (!(entry.presentedMeanLum > 0.02)) entry.failures.push(`presentedMeanLum=${entry.presentedMeanLum} <= 0.02 (presented canvas blank?)`);
+    }
+  } catch (e) { entry.failures.push(`run: ${e.message}`); }
+  entry.ok = entry.failures.length === 0;
+  await page.close().catch(() => {});
+  return entry;
+}
+
 async function runWebGPU(browser, rough) {
   const page = await browser.newPage();
-  const entry = { rough, ok: false, failures: [], lumen: null, meanLum: null };
+  // Taller than the 480px canvas + page chrome so the presented
+  // screenshot clip is fully in-viewport (default 800x600 clips it).
+  await page.setViewport({ width: 1000, height: 1000 });
+  const entry = { rough, ok: false, failures: [], lumen: null, meanLum: null, presentedMeanLum: null };
   try {
     await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     // Fail fast on a dead lane: demo sets __lumen.initError instead of
@@ -99,6 +198,19 @@ async function runWebGPU(browser, rough) {
     }
     entry.meanLum = +(n ? sum / n / 255 : 0).toFixed(4);
     if (!(entry.meanLum > 0.02)) entry.failures.push(`meanLum=${entry.meanLum} <= 0.02 (background only?)`);
+    // Presentation flows only after the first sample() (Dawn
+    // getCurrentTexture() poisons later mapAsync), so wait for
+    // presents, then re-read __lumen.
+    try {
+      await page.waitForFunction(() => (window.__lumen?.presentCount ?? 0) >= 5, { timeout: 10000 });
+    } catch { entry.failures.push('presentCount never reached 5 after sample()'); }
+    const L2 = await page.evaluate(() => window.__lumen);
+    if (L2?.presented !== true) entry.failures.push(`presented=${L2?.presented} after sample() (frameTex-only render — swapchain never presented)`);
+    if (!((L2?.presentCount ?? 0) >= 5)) entry.failures.push(`presentCount=${L2?.presentCount} < 5 after sample()`);
+    // Pixel-level presented proof lives in runPresented() on the
+    // surface-enabled 'webgpu' profile — webgpu-vulkan sets
+    // --disable-vulkan-surface, so this profile's compositor
+    // canvas is solid white regardless of rendering.
     }
   } catch (e) {
     // Surface init stage / last __lumen so a slow-but-alive init reads
@@ -207,7 +319,7 @@ async function runFaces(browser) {
   return { faces, contrast: +contrast.toFixed(1), contrastOk, ok };
 }
 
-let glossy, rough, wgGlossy, wgRough, faceResults;
+let glossy, rough, wgGlossy, wgRough, faceResults, presentedGlossy, presentedRough;
 const webgl2 = await puppeteer.launch(launchOptions('webgl2'));
 try {
   glossy = await run(webgl2, 0.05);
@@ -222,7 +334,14 @@ try {
     wgGlossy = await runWebGPU(webgpu, 0.05);
   } finally { await warmPage.close(); }
   wgRough = await runWebGPU(webgpu, 0.9);
-} finally { await webgpu.close(); server.close(); }
+} finally { await webgpu.close(); }
+// Surface-enabled presented pass (separate browser — surface state
+// is per-launch, not per-page).
+const webgpuSurface = await puppeteer.launch(launchOptions('webgpu'));
+try {
+  presentedGlossy = await runPresented(webgpuSurface, 0.05);
+  presentedRough = await runPresented(webgpuSurface, 0.9);
+} finally { await webgpuSurface.close(); server.close(); }
 const delta = glossy.meanLum != null && rough.meanLum != null
   ? Math.abs(glossy.meanLum - rough.meanLum) : null;
 const lodOk = delta !== null && delta > 0.03;
@@ -232,8 +351,9 @@ const wgLodOk = wgDelta !== null && wgDelta > 0.03;
 const record = { when: new Date().toISOString(), url: `${base}/apps/web/m2-ibl-demo.html`,
   glossy, rough, lodDelta: delta, lodOk,
   webgpu: { glossy: wgGlossy, rough: wgRough, lodDelta: wgDelta, lodOk: wgLodOk },
+  presented: { glossy: presentedGlossy, rough: presentedRough },
   faces: faceResults,
-  ok: glossy.ok && rough.ok && lodOk && wgGlossy.ok && wgRough.ok && wgLodOk && faceResults.ok };
+  ok: glossy.ok && rough.ok && lodOk && wgGlossy.ok && wgRough.ok && wgLodOk && faceResults.ok && presentedGlossy.ok && presentedRough.ok };
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record, null, 2));
 process.exit(record.ok ? 0 : 1);
