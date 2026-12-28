@@ -1,9 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { LUMEN_PYTHON_PRELUDE } from "./worker-source";
+import { freshLumen } from "./test-harness";
 
 // M4-4 (#179) gate proof, headless (python3, same semantics as the
 // Pyodide worker): both example scripts load through the prelude,
@@ -14,24 +13,24 @@ import { LUMEN_PYTHON_PRELUDE } from "./worker-source";
 const here = dirname(fileURLToPath(import.meta.url));
 const examplesDir = join(here, "..", "..", "..", "examples");
 
-function runPython(scenario: string): Record<string, unknown> {
-  const out = execFileSync("python3", ["-c", LUMEN_PYTHON_PRELUDE + scenario], {
-    encoding: "utf8",
-  });
-  return JSON.parse(out.trim());
+// #217: examples run on real Pyodide + Rapier backend (test-harness),
+// same stack as the worker — no fake sim.
+async function runPython(scenario: string): Promise<Record<string, unknown>> {
+  const { runJson } = await freshLumen();
+  return runJson(scenario);
 }
 
 describe("M4 demo gate examples (#179)", () => {
-  it("physics sandbox: bodies move, events counted on ticks, spawn on input", () => {
+  it("physics sandbox: bodies move, events counted on ticks, spawn on input", async () => {
     const src = readFileSync(join(examplesDir, "physics-sandbox.py"), "utf8");
-    const report = runPython(
+    const report = (await runPython(
       `exec(${JSON.stringify(src)})
 for _ in range(120): lumen._tick(1/60)
 fired = lumen.input.emit("spawn")
 for _ in range(30): lumen._tick(1/60)
 import json
 print(json.dumps({"report": demo_report(), "spawn_fired": fired}))`,
-    ) as { report: Record<string, unknown>; spawn_fired: number };
+    )) as { report: Record<string, unknown>; spawn_fired: number };
     const r = report.report as Record<string, unknown>;
     expect(r.body_count).toBe(5); // floor + 3 dropped + 1 input spawn
     expect(r.ticks).toBe(150);
@@ -53,11 +52,11 @@ print(json.dumps({"report": demo_report(), "spawn_fired": fired}))`,
     expect(dropped.every((b) => (b.position[1] ?? 99) < 4.0)).toBe(true);
   });
 
-  it("light playground: light state set from Python, ramps on ticks, toggles on input", () => {
+  it("light playground: light state set from Python, ramps on ticks, toggles on input", async () => {
     const src = readFileSync(join(examplesDir, "light-playground.py"), "utf8");
     // The example print()s on load (demo output area); keep stdout
     // clean for the JSON readback.
-    const report = runPython(
+    const report = (await runPython(
       `import contextlib, io
 with contextlib.redirect_stdout(io.StringIO()):
     exec(${JSON.stringify(src)})
@@ -68,7 +67,7 @@ lumen.input.emit("toggle")
 final = demo_report()
 import json
 print(json.dumps({"initial": initial, "mid": mid, "final": final}))`,
-    ) as Record<string, Record<string, unknown>>;
+    )) as Record<string, Record<string, unknown>>;
     const initial = report.initial as Record<string, unknown>;
     const mid = report.mid as Record<string, unknown>;
     const final = report.final as Record<string, unknown>;
@@ -89,9 +88,9 @@ print(json.dumps({"initial": initial, "mid": mid, "final": final}))`,
     expect(final.toggles).toBe(1);
   });
 
-  it("light guards reject out-of-range intensity", () => {
+  it("light guards reject out-of-range intensity", async () => {
     expect(
-      runPython(
+      await runPython(
         `import json
 try:
     lumen.light.set_intensity(99)
@@ -102,14 +101,14 @@ except ValueError:
     ).toEqual({ ok: false });
   });
 
-  it("m5 dynamic lighting: physics box drops+settles, light orbits, clear+rerun does not stack (#202)", () => {
+  it("m5 dynamic lighting: physics box drops+settles, light orbits, clear+rerun does not stack (#202)", async () => {
     const src = readFileSync(
       join(examplesDir, "m5-dynamic-lighting.py"),
       "utf8",
     );
     // The example print()s on load (demo output area); keep stdout
     // clean for the JSON readback.
-    const report = runPython(
+    const report = (await runPython(
       `import contextlib, io
 with contextlib.redirect_stdout(io.StringIO()):
     exec(${JSON.stringify(src)})
@@ -131,7 +130,7 @@ after = demo_report()
 import json
 print(json.dumps({"initial": initial, "moved": moved,
                   "settled": settled, "rerun": rerun, "after": after}))`,
-    ) as Record<string, Record<string, unknown>>;
+    )) as Record<string, Record<string, unknown>>;
     const initial = report.initial as Record<string, unknown>;
     const moved = report.moved as Record<string, unknown>;
     const settled = report.settled as Record<string, unknown>;
@@ -147,9 +146,14 @@ print(json.dumps({"initial": initial, "moved": moved,
     // Falling after 30 ticks, settled on the ground (centre y=0)
     // after 180, velocity killed.
     expect(((dyn(moved)[0]?.position ?? []) as number[])[1]).toBeLessThan(2.5);
-    expect(((dyn(settled)[0]?.position ?? []) as number[])[1]).toBeCloseTo(
-      0,
-      5,
+    expect(
+      Math.abs(((dyn(settled)[0]?.position ?? []) as number[])[1] ?? 99),
+    ).toBeLessThan(0.1);
+    // #217: the box tumbles — euler orientation changes during fall.
+    const euler0 = (dyn(initial)[0]?.eulerDeg ?? []) as number[];
+    const euler1 = (dyn(moved)[0]?.eulerDeg ?? []) as number[];
+    expect(euler1.some((v, i) => Math.abs(v - (euler0[i] ?? 0)) > 5)).toBe(
+      true,
     );
     expect(
       Math.abs(((dyn(settled)[0]?.velocity ?? []) as number[])[1] ?? 99),
@@ -167,9 +171,9 @@ print(json.dumps({"initial": initial, "moved": moved,
     expect(after.ticks).toBe(5);
   });
 
-  it("hot reload leg: clear-handlers then v2 leaves exactly one handler each", () => {
+  it("hot reload leg: clear-handlers then v2 leaves exactly one handler each", async () => {
     const src = readFileSync(join(examplesDir, "physics-sandbox.py"), "utf8");
-    const report = runPython(
+    const report = (await runPython(
       `exec(${JSON.stringify(src)})
 lumen._tick(1/60)
 before = demo_report()["ticks"]
@@ -181,7 +185,7 @@ for _ in range(5): lumen._tick(1/60)
 fired = lumen.input.emit("spawn")
 import json
 print(json.dumps({"before": before, "after": demo_report(), "fired": fired}))`,
-    ) as { before: number; after: Record<string, unknown>; fired: number };
+    )) as { before: number; after: Record<string, unknown>; fired: number };
     expect(report.before).toBe(1);
     expect(report.after.ticks).toBe(5); // fresh registry: only v2 ticks
     expect(report.fired).toBe(1); // exactly one input handler after reload

@@ -5,35 +5,242 @@
 
 import type { Vec3 } from "./plan";
 
-/** Python `lumen.physics` handle: add bodies, read/write velocity, subscribe to events. */
+/** Shape kinds `lumen.physics.add_body` accepts (#217, Rapier parity). */
+export type PhysicsShapeKind =
+  | "box"
+  | "sphere"
+  | "capsule"
+  | "cylinder"
+  | "cone"
+  | "round-box"
+  | "round-cylinder"
+  | "round-cone"
+  | "convex-hull"
+  | "trimesh"
+  | "heightfield"
+  | "segment"
+  | "triangle"
+  | "polyline"
+  | "halfspace";
+
+/** Rigid body types (#217). */
+export type PhysicsBodyType =
+  "dynamic" | "fixed" | "kinematic-position" | "kinematic-velocity";
+
+/** Joint kinds (#217): impulse and multibody variants. */
+export type PhysicsJointKind =
+  | "fixed"
+  | "revolute"
+  | "prismatic"
+  | "spherical"
+  | "rope"
+  | "spring"
+  | "generic";
+
+/** Options for `lumen.physics.add_body` (snake_case in Python). */
+export interface AddBodyOptions {
+  position?: Vec3;
+  /** Orientation quaternion [x, y, z, w]. */
+  rotation?: readonly [number, number, number, number];
+  /** Orientation as XYZ euler degrees. */
+  euler_deg?: Vec3;
+  linvel?: Vec3;
+  /** Angular velocity, rad/s. */
+  angvel?: Vec3;
+  fixed?: boolean;
+  body_type?: PhysicsBodyType;
+  gravity_scale?: number;
+  linear_damping?: number;
+  angular_damping?: number;
+  ccd?: boolean;
+  can_sleep?: boolean;
+  sleeping?: boolean;
+  lock_translations?: boolean;
+  lock_rotations?: boolean;
+  enabled_translations?: readonly [boolean, boolean, boolean];
+  enabled_rotations?: readonly [boolean, boolean, boolean];
+  dominance_group?: number;
+  density?: number;
+  mass?: number;
+  additional_mass?: number;
+  friction?: number;
+  restitution?: number;
+  friction_combine?: "average" | "min" | "multiply" | "max";
+  restitution_combine?: "average" | "min" | "multiply" | "max";
+  sensor?: boolean;
+  collision_groups?: { memberships: number; filter: number };
+  solver_groups?: { memberships: number; filter: number };
+  contact_skin?: number;
+  enabled?: boolean;
+  /** convex-hull: flat xyz points. */
+  points?: number[];
+  /** trimesh/polyline: flat xyz vertices. */
+  vertices?: number[];
+  indices?: number[];
+  /** heightfield: heights grid + dimensions + scale. */
+  heights?: number[];
+  rows?: number;
+  cols?: number;
+  scale?: Vec3;
+  /** segment/triangle endpoints. */
+  a?: Vec3;
+  b?: Vec3;
+  c?: Vec3;
+  /** halfspace normal. */
+  normal?: Vec3;
+}
+
+/** Python rigid-body handle: pose, velocities, forces, material. */
+export interface LumenBody {
+  id: string;
+  kind: string;
+  size: number[];
+  fixed: boolean;
+  body_type: PhysicsBodyType;
+  position: Vec3;
+  /** Orientation quaternion [x, y, z, w]. */
+  rotation: readonly [number, number, number, number];
+  euler_deg: Vec3;
+  velocity: Vec3;
+  linvel: Vec3;
+  angvel: Vec3;
+  mass: number;
+  density: number;
+  gravity_scale: number;
+  sleeping: boolean;
+  center_of_mass: Vec3;
+  inertia: Vec3;
+  friction: number;
+  restitution: number;
+  sensor: boolean;
+  rotate(axis: "x" | "y" | "z", angleDeg: number): void;
+  set_pose(
+    position: Vec3,
+    rotation?: readonly [number, number, number, number],
+    euler_deg?: Vec3,
+  ): void;
+  set_next_kinematic_pose(
+    position: Vec3,
+    rotation?: readonly [number, number, number, number],
+    euler_deg?: Vec3,
+  ): void;
+  add_force(force: Vec3): void;
+  add_torque(torque: Vec3): void;
+  add_force_at_point(force: Vec3, point: Vec3): void;
+  apply_impulse(impulse: Vec3): void;
+  apply_angular_impulse(impulse: Vec3): void;
+  apply_impulse_at_point(impulse: Vec3, point: Vec3): void;
+  reset_forces(): void;
+  sleep(): void;
+  wake_up(): void;
+  set_ccd(enabled: boolean): void;
+  set_damping(linear?: number, angular?: number): void;
+  lock_translations(locked?: boolean): void;
+  lock_rotations(locked?: boolean): void;
+  set_enabled_translations(x: boolean, y: boolean, z: boolean): void;
+  set_enabled_rotations(x: boolean, y: boolean, z: boolean): void;
+  set_dominance_group(group: number): void;
+  set_mass(mass: number): void;
+  set_additional_mass(mass: number): void;
+  set_collision_groups(memberships: number, filter: number): void;
+  set_contact_skin(thickness: number): void;
+  set_enabled(enabled: boolean): void;
+  remove(): void;
+}
+
+/** Python joint handle. */
+export interface LumenJoint {
+  id: string;
+  kind: string;
+  state(): Record<string, unknown>;
+  configure_motor(options: {
+    target_pos?: number;
+    target_vel?: number;
+    stiffness?: number;
+    damping?: number;
+    max_force?: number;
+    model?: string;
+  }): void;
+  remove(): void;
+}
+
+/** Ray/shape-cast hit readback. */
+export interface PhysicsHit {
+  bodyId: string;
+  toi: number;
+  point: Vec3;
+  normal: Vec3;
+}
+
+/**
+ * Python `lumen.physics` handle (#217): full Rapier surface backed
+ * by the real PhysicsWorld in the worker — rotation/orientation,
+ * joints, queries, events. No fake Python sim.
+ * @example
+ * box = lumen.physics.add_body("box", [1, 1, 1], position=(0, 2.5, 0),
+ *                              euler_deg=(25, 0, 15), angvel=(1, 2, 0))
+ * hinge = lumen.physics.add_joint("revolute", anchor, box, axis=(0, 0, 1))
+ */
 export interface LumenPhysics {
-  /**
-   * Add a rigid body. `kind` is "box" | "sphere" | "capsule"; `size`
-   * is box [x, y, z], sphere [radius], capsule [halfHeight, radius].
-   * `position` defaults to [0, 0, 0], `linvel` to [0, 0, 0];
-   * `fixed` makes the body non-dynamic. Returns the body handle
-   * with `.position` / `.velocity` get/set properties.
-   * @example
-   * body = lumen.physics.add_body("sphere", [0.5], position=(0, 3, 0), linvel=(1.5, 0, 0))
-   */
+  gravity: Vec3;
   add_body(
-    kind: "box" | "sphere" | "capsule",
+    kind: PhysicsShapeKind,
+    size?: number[],
+    options?: AddBodyOptions,
+  ): LumenBody;
+  remove_body(body: LumenBody | string): void;
+  get_body(bodyId: string): LumenBody;
+  add_joint(
+    kind: PhysicsJointKind,
+    a: LumenBody | string,
+    b: LumenBody | string,
+    options?: Record<string, unknown>,
+  ): LumenJoint;
+  add_impulse_joint(
+    kind: PhysicsJointKind,
+    a: LumenBody | string,
+    b: LumenBody | string,
+    options?: Record<string, unknown>,
+  ): LumenJoint;
+  add_multibody_joint(
+    kind: PhysicsJointKind,
+    a: LumenBody | string,
+    b: LumenBody | string,
+    options?: Record<string, unknown>,
+  ): LumenJoint;
+  remove_joint(joint: LumenJoint | string): void;
+  joints(): Record<string, unknown>[];
+  get_position(bodyId: string): Vec3;
+  get_rotation(bodyId: string): readonly [number, number, number, number];
+  get_velocity(bodyId: string): Vec3;
+  set_velocity(bodyId: string, velocity: Vec3): void;
+  raycast(origin: Vec3, direction: Vec3, maxToi?: number): PhysicsHit | null;
+  raycast_all(origin: Vec3, direction: Vec3, maxToi?: number): PhysicsHit[];
+  cast_shape(
+    kind: PhysicsShapeKind,
     size: number[],
-    options?: { position?: Vec3; linvel?: Vec3; fixed?: boolean },
-  ): { id: string; kind: string; position: Vec3; velocity: Vec3 };
-  /**
-   * Subscribe to a physics event: "collision" (added/removed contact)
-   * or "contact-force" (force magnitudes per pair). Handlers fire
-   * during fixed-step advance inside the worker.
-   */
+    position: Vec3,
+    velocity: Vec3,
+    rotation?: readonly [number, number, number, number],
+    maxToi?: number,
+  ): PhysicsHit | null;
+  project_point(
+    point: Vec3,
+  ): { bodyId: string; point: Vec3; isInside: boolean } | null;
+  intersections_with_shape(
+    kind: PhysicsShapeKind,
+    size: number[],
+    position: Vec3,
+    rotation?: readonly [number, number, number, number],
+  ): string[];
   on_event(
-    event: "collision" | "contact-force",
+    event: "collision" | "contact-force" | "sensor",
     handler: (event: object) => void,
   ): void;
-  /** Advance the world by `dt` seconds in whole 1/60 fixed steps. */
   step(dt: number): number;
-  /** Drop every body/contact (script re-run/reset; no stacking). */
   clear(): void;
+  state(): Record<string, unknown>[];
+  stats(): Record<string, unknown>;
 }
 
 /** Python `lumen.light` handle: key-light intensity, color, position. */
@@ -77,5 +284,5 @@ export interface LumenModule {
   animate(handler: LumenAnimateHandler): void;
 }
 
-/** API surface version: M4-2 adds physics/input/animate to the M4-1 module. */
-export const LUMEN_API_VERSION = "m4-2";
+/** API surface version: #217 full Rapier physics bridge. */
+export const LUMEN_API_VERSION = "physics-full-217";

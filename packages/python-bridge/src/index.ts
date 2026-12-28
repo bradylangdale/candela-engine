@@ -7,6 +7,7 @@ export * from "./plan";
 export {
   buildWorkerSource,
   LUMEN_PYTHON_PRELUDE,
+  PHYSICS_BACKEND_JS,
   PYODIDE_CDN,
   PYODIDE_VERSION,
   PYTHON_MODULE,
@@ -69,6 +70,12 @@ export interface PythonBridgeOptions {
   workerFactory?: (source: string) => Worker;
   /** Pyodide CDN indexURL (default: jsDelivr v0.27.4, decision #175). */
   indexURL?: string;
+  /**
+   * URL of the generated physics.js (real Rapier PhysicsWorld, #217)
+   * the worker imports. Default: "./physics.js" resolved against
+   * the page URL, matching the static-demo layout.
+   */
+  physicsURL?: string;
   /** Called with the parsed error on any load/run/tick/event failure. */
   onError?: (error: PythonBridgeError) => void;
 }
@@ -105,7 +112,14 @@ export class PythonBridgeClient implements PythonBridge {
         new Worker(
           URL.createObjectURL(new Blob([source], { type: "text/javascript" })),
         ));
-    this.worker = factory(buildWorkerSource(options.indexURL ?? PYODIDE_CDN));
+    const physicsURL =
+      options.physicsURL ??
+      (typeof location !== "undefined"
+        ? new URL("./physics.js", location.href).href
+        : "./physics.js");
+    this.worker = factory(
+      buildWorkerSource(options.indexURL ?? PYODIDE_CDN, physicsURL),
+    );
     this.worker.onmessage = (event: MessageEvent<BridgeResponse>) =>
       this.onMessage(event.data);
     this.worker.onerror = (event: ErrorEvent) => {
