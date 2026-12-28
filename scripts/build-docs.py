@@ -147,8 +147,66 @@ def api_jsdoc_gaps():
     ]
 
 
+def copy_pwa_assets(out):
+    """#194 (M5-1): copy the PWA shell assets to the site root.
+
+    apps/web/pwa/ is the source of truth; the built site is installable
+    (manifest + service worker + maskable icons) without touching demo
+    sources — the manifest link and SW registration are injected per demo
+    in theme_demos(). Returns problem strings."""
+    src = ROOT / "apps" / "web" / "pwa"
+    problems = []
+    for name in ("manifest.webmanifest", "sw.js"):
+        if not (src / name).exists():
+            problems.append(f"PWA asset missing: apps/web/pwa/{name}")
+        else:
+            shutil.copyfile(src / name, out / name)
+    icons = src / "icons"
+    if not icons.is_dir():
+        problems.append("PWA icons missing: apps/web/pwa/icons (run scripts/gen-pwa-icons.py)")
+    else:
+        for png in sorted(icons.glob("icon-*.png")):
+            (out / "icons").mkdir(exist_ok=True)
+            shutil.copyfile(png, out / "icons" / png.name)
+    return problems
+
+
+def pwa_head_snippet(prefix):
+    """Manifest link + service-worker registration + deferred install prompt.
+
+    Classic (non-module) script in <head>: runs before the deferred module
+    scripts, so the SW is registered before first paint and
+    beforeinstallprompt is captured even if it fires early. Exposes
+    window.__lumenPwa {registered, deferredPrompt, install()} for the
+    headless proof in scripts/pwa-check.mjs; Pyodide stays lazy-loaded —
+    nothing here imports the Python bundle."""
+    return (
+        f'<link rel="manifest" href="{prefix}manifest.webmanifest">\n'
+        "<script>\n"
+        "window.__lumenPwa = { registered: false, deferredPrompt: null };\n"
+        "if ('serviceWorker' in navigator) {\n"
+        f"  navigator.serviceWorker.register('{prefix}sw.js').then(function () {{\n"
+        "    window.__lumenPwa.registered = true;\n"
+        "  }).catch(function (e) { window.__lumenPwa.error = String(e); });\n"
+        "}\n"
+        "window.addEventListener('beforeinstallprompt', function (e) {\n"
+        "  e.preventDefault();\n"
+        "  window.__lumenPwa.deferredPrompt = e;\n"
+        "});\n"
+        "window.__lumenPwa.install = function () {\n"
+        "  var p = window.__lumenPwa.deferredPrompt;\n"
+        "  if (!p) return false;\n"
+        "  p.prompt();\n"
+        "  return true;\n"
+        "};\n"
+        "</script>\n"
+    )
+
+
 def theme_demos(out):
     """Copy demo sources verbatim but themed: shared docs CSS + dark default."""
+    problems = []
+    problems += copy_pwa_assets(out)
     css = (
         "/* lumen docs theme for demo/spike pages (shared with Starlight dark default) */\n"
         "body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}\n"
@@ -157,7 +215,6 @@ def theme_demos(out):
         "@media (prefers-color-scheme: light){body{background:#ffffff;color:#24292f}pre{background:#f6f8fa;color:#24292f}}\n"
     )
     (out / "docs-theme.css").write_text(css)
-    problems = []
     for src, dest, _title, _desc, _issue in DEMOS:
         spath = ROOT / src
         if not spath.exists():
@@ -169,7 +226,7 @@ def theme_demos(out):
             continue
         depth = dest.count("/")  # parent dirs to climb from dest to site root
         prefix = "../" * depth
-        text = text.replace("</head>", f'<link rel="stylesheet" href="{prefix}docs-theme.css"></head>', 1)
+        text = text.replace("</head>", f'<link rel="stylesheet" href="{prefix}docs-theme.css">{pwa_head_snippet(prefix)}</head>', 1)
         # Non-module error handler (#190): a classic <script> before the
         # module script, so a module-load failure (missing sibling asset,
         # 404, syntax error) surfaces in #out instead of hanging on

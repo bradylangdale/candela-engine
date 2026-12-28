@@ -1,0 +1,27 @@
+{
+  "$comment": "M5-1 (#194): one web build, installable. start_url is the M1 smoke demo (no Pyodide), so shell first paint never waits on the Python bundle. scope ./ covers every demos/ page in the built site.",
+  "id": "./",
+  "name": "Lumen",
+  "short_name": "Lumen",
+  "description": "Lumen real-time 3D engine demos — PBR, physics, and Python scripting in the browser.",
+  "start_url": "demos/smoke/",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
