@@ -42,11 +42,15 @@ for (const rel of SOURCES) {
   }
   parts.push(`// ---- ${rel} ----`, outputText.trim(), '');
 }
-const generated = parts.join('\n');
+// Normalize to LF before write/compare: checked-out sources may carry
+// CRLF (autocrlf) and transpileModule preserves them, so a raw string
+// compare fails on every fresh Windows checkout even when content is
+// identical.
+const generated = parts.join('\n').replace(/\r\n/g, '\n');
 const target = join(root, 'apps/web/engine.js');
 
 if (process.argv.includes('--check')) {
-  const current = existsSync(target) ? readFileSync(target, 'utf8') : '';
+  const current = existsSync(target) ? readFileSync(target, 'utf8').replace(/\r\n/g, '\n') : '';
   if (current !== generated) {
     console.error('build-engine-web: apps/web/engine.js is out of sync — run node scripts/build-engine-web.mjs');
     process.exit(1);
