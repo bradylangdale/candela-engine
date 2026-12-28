@@ -12,6 +12,7 @@ on:
       - 'apps/web/m4-demo.html'
       - 'apps/web/shared.js'
       - 'scripts/tauri-check.mjs'
+      - 'scripts/stage-tauri-dist.mjs'
       - 'scripts/gen-tauri-icons.py'
       - '.github/workflows/tauri.yml'
   workflow_dispatch:
@@ -37,6 +38,8 @@ jobs:
         run: npm install --no-save --no-package-lock puppeteer-core
       - name: Shell type-checks
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - name: Stage frontendDist tree (apps/web + sibling assets)
+        run: node scripts/stage-tauri-dist.mjs
       - name: Build Windows bundle
         run: pnpm --filter @lumen/desktop build
       - name: Record shell size + startup
@@ -46,8 +49,14 @@ jobs:
             Sort-Object Length -Descending | Select-Object -First 1
           $exe | Select-Object FullName, Length | Format-List
           "shell_exe_bytes=$($exe.Length)" >> $env:GITHUB_STEP_SUMMARY
-      - name: Headless demo smoke (page the shell loads)
+      - name: Headless exact-tree proof (demo + m4 on staged dist)
         run: node scripts/tauri-check.mjs --out tauri-check.json; cat tauri-check.json
+      - name: Record startup + Pyodide warm from proof
+        shell: pwsh
+        run: |
+          $j = Get-Content tauri-check.json -Raw | ConvertFrom-Json
+          "startup_ms=$($j.startupMs)" >> $env:GITHUB_STEP_SUMMARY
+          "pyodide_warm_ms=$($j.pyodideWarmMs)" >> $env:GITHUB_STEP_SUMMARY
       - name: Upload tauri artifacts
         if: always()
         uses: actions/upload-artifact@v4
