@@ -1128,9 +1128,22 @@ class WebGPURenderer implements EngineRenderer {
     const nav = (globalThis as any).navigator;
     if (!nav?.gpu) throw new Error("no navigator.gpu");
     let adapter = knownAdapter ?? null;
-    for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
-      adapter = await nav.gpu.requestAdapter();
-      if (!adapter && attempt < 3) await new Promise((r) => setTimeout(r, 500));
+    // Cold SwiftShader/Dawn ICD enumeration in CI can return null for
+    // several seconds. Retry with capped backoff until a 60s deadline
+    // instead of a fixed 3 attempts — a null adapter is cold start, not "no GPU".
+    if (!adapter) {
+      const deadline = Date.now() + 60000;
+      let delay = 500;
+      while (!adapter && Date.now() < deadline) {
+        try {
+          adapter = await nav.gpu.requestAdapter();
+        } catch {
+          adapter = null;
+        }
+        if (!adapter && Date.now() < deadline)
+          await new Promise((r) => setTimeout(r, Math.min(delay, 2000)));
+        delay *= 2;
+      }
     }
     if (!adapter) throw new Error("no adapter");
     const r = new WebGPURenderer(canvas);
