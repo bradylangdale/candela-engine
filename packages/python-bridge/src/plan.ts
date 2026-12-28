@@ -281,9 +281,11 @@ export interface PythonSensorEvent {
   bodyB: string;
 }
 
+/** Union of physics events delivered to Python handlers. */
 export type PythonPhysicsEvent =
   PythonCollisionEvent | PythonContactForceEvent | PythonSensorEvent;
 
+/** Registry of Python input handlers by event name. */
 export class InputRegistry {
   private readonly handlers = new Map<
     string,
