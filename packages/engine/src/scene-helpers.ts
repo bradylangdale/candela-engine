@@ -638,3 +638,159 @@ export function scale(x: any, y: any, z: any) {
   m[15] = 1;
   return m;
 }
+
+/**
+ * glTF 2.0 mesh loader (#46, moved from the M1 demo page into the
+ * engine #204; mirrors packages/engine/src/gltf.ts scope): fetches
+ * a .gltf + buffer (external .bin or base64 data URI), decodes
+ * POSITION/NORMAL float32 VEC3 accessors and uint16/uint32 SCALAR
+ * indices, reads pbrMetallicRoughness factors. Returns engine
+ * geometry (pos/normal/colour interleaved) + bounds + material.
+ */
+function gltfFail(msg: any) { throw new Error('gltf: ' + msg); }
+function decodeBase64Uri(uri: any) {
+  const m = /^data:[^,]*;base64,(.*)$/.exec(uri);
+  if (!m) gltfFail('buffer uri is not a base64 data URI: ' + uri);
+  const bin = atob(m[1]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+async function resolveBuffer(buf: any, gltfUrl: any) {
+  if (buf.uri === undefined) gltfFail('buffer has no uri (external buffers not supplied)');
+  if (buf.uri.startsWith('data:')) return decodeBase64Uri(buf.uri);
+  const res = await fetch(new URL(buf.uri, gltfUrl));
+  if (!res.ok) gltfFail(`buffer fetch ${buf.uri}: HTTP ${res.status}`);
+  return res.arrayBuffer();
+}
+function accessorStart(doc: any, buffers: any, idx: any) {
+  const acc = doc.accessors?.[idx];
+  if (!acc) gltfFail('accessor ' + idx + ' not found');
+  if (acc.bufferView === undefined) gltfFail('accessor ' + idx + ' has no bufferView');
+  const bv = doc.bufferViews?.[acc.bufferView];
+  if (!bv) gltfFail('bufferView ' + acc.bufferView + ' not found');
+  const buffer = buffers[bv.buffer];
+  if (!buffer) gltfFail('buffer ' + bv.buffer + ' not resolved');
+  return { view: new DataView(buffer), start: (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0),
+           stride: bv.byteStride ?? 0, acc };
+}
+function readFloatVec3(doc: any, buffers: any, idx: any) {
+  const { view, start, stride, acc } = accessorStart(doc, buffers, idx);
+  if (acc.componentType !== 5126 || acc.type !== 'VEC3')
+    gltfFail(`accessor ${idx}: expected float32 VEC3, got ${acc.componentType}/${acc.type}`);
+  const step = stride > 0 ? stride : 12;
+  const out = new Float32Array(acc.count * 3);
+  for (let i = 0; i < acc.count; i++) {
+    const o = start + i * step;
+    if (o + 12 > view.byteLength) gltfFail(`accessor ${idx}: out of bounds at vertex ${i}`);
+    out[i * 3] = view.getFloat32(o, true);
+    out[i * 3 + 1] = view.getFloat32(o + 4, true);
+    out[i * 3 + 2] = view.getFloat32(o + 8, true);
+  }
+  return out;
+}
+function readIndices(doc: any, buffers: any, idx: any) {
+  const { view, start, acc } = accessorStart(doc, buffers, idx);
+  if (acc.type !== 'SCALAR') gltfFail(`indices accessor ${idx}: expected SCALAR, got ${acc.type}`);
+  const out = new Uint32Array(acc.count);
+  if (acc.componentType === 5123) {
+    for (let i = 0; i < acc.count; i++) {
+      if (start + i * 2 + 2 > view.byteLength) gltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
+      out[i] = view.getUint16(start + i * 2, true);
+    }
+  } else if (acc.componentType === 5125) {
+    for (let i = 0; i < acc.count; i++) {
+      if (start + i * 4 + 4 > view.byteLength) gltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
+      out[i] = view.getUint32(start + i * 4, true);
+    }
+  } else gltfFail(`indices accessor ${idx}: unsupported componentType ${acc.componentType}`);
+  return out;
+}
+function parseGltfMesh(doc: any, buffers: any) {
+  if (doc.asset?.version !== '2.0') gltfFail('unsupported glTF version ' + (doc.asset?.version ?? '(missing)'));
+  const scene = doc.scenes?.[doc.scene ?? 0];
+  const roots = scene?.nodes ?? (doc.nodes ? doc.nodes.map((_, i) => i).filter(i => doc.nodes[i].mesh !== undefined) : []);
+  const queue = [...roots], seen = new Set();
+  let node = null, meshIndex = -1;
+  while (queue.length) {
+    const id = queue.shift();
+    if (seen.has(id)) continue; seen.add(id);
+    const n = doc.nodes?.[id]; if (!n) continue;
+    if (n.mesh !== undefined) { node = n; meshIndex = n.mesh; break; }
+    if (n.children) queue.push(...n.children);
+  }
+  if (!node) gltfFail('no node with a mesh found in the scene');
+  const mesh = doc.meshes?.[meshIndex];
+  if (!mesh?.primitives?.length) gltfFail('mesh ' + meshIndex + ' has no primitives');
+  const prim = mesh.primitives[0];
+  if (prim.attributes.POSITION === undefined) gltfFail('primitive has no POSITION attribute');
+  const positions = readFloatVec3(doc, buffers, prim.attributes.POSITION);
+  const vertexCount = positions.length / 3;
+  let normals;
+  if (prim.attributes.NORMAL !== undefined) {
+    normals = readFloatVec3(doc, buffers, prim.attributes.NORMAL);
+    if (normals.length !== positions.length) gltfFail('NORMAL count does not match POSITION count');
+  } else {
+    normals = new Float32Array(positions.length); // flat fallback not needed for Suzanne (has NORMAL); zero normals keep stride valid
+  }
+  let indices;
+  if (prim.indices !== undefined) {
+    indices = readIndices(doc, buffers, prim.indices);
+    if (indices.length % 3 !== 0) gltfFail('indexed primitive has ' + indices.length + ' indices (not a multiple of 3)');
+  } else {
+    indices = new Uint32Array(vertexCount);
+    for (let i = 0; i < vertexCount; i++) indices[i] = i;
+  }
+  // Engine geometry layout: pos3 + normal3 + colour3 (white;
+  // material baseColor multiplies in the shader).
+  const interleaved = new Float32Array(vertexCount * 9);
+  for (let v = 0; v < vertexCount; v++) {
+    interleaved[v * 9] = positions[v * 3];
+    interleaved[v * 9 + 1] = positions[v * 3 + 1];
+    interleaved[v * 9 + 2] = positions[v * 3 + 2];
+    interleaved[v * 9 + 3] = normals[v * 3];
+    interleaved[v * 9 + 4] = normals[v * 3 + 1];
+    interleaved[v * 9 + 5] = normals[v * 3 + 2];
+    interleaved[v * 9 + 6] = 1;
+    interleaved[v * 9 + 7] = 1;
+    interleaved[v * 9 + 8] = 1;
+  }
+  const mat = prim.material !== undefined ? doc.materials?.[prim.material] : undefined;
+  const pbr = mat?.pbrMetallicRoughness ?? {};
+  const parsedMaterial = {
+    baseColorFactor: (pbr.baseColorFactor?.length >= 4) ? pbr.baseColorFactor.slice(0, 4) : [1, 1, 1, 1],
+    metallicFactor: pbr.metallicFactor ?? 1,
+    roughnessFactor: pbr.roughnessFactor ?? 1,
+  };
+  const bounds = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+  for (let v = 0; v < vertexCount; v++) for (let c = 0; c < 3; c++) {
+    bounds.min[c] = Math.min(bounds.min[c], positions[v * 3 + c]);
+    bounds.max[c] = Math.max(bounds.max[c], positions[v * 3 + c]);
+  }
+  return { name: mesh.name ?? node.name ?? 'mesh_' + meshIndex, interleaved,
+           indices, vertexCount,
+           triangleCount: indices.length / 3, parsedMaterial, bounds };
+}
+
+/** Load the first mesh from the first glTF URL that fetches ok. */
+export async function loadGltfMesh(urls: any): Promise<any> {
+  let doc: any, gltfUrl: any = null;
+  for (const u of urls) {
+    try {
+      const res = await fetch(u);
+      if (res.ok) {
+        doc = await res.json();
+        gltfUrl = res.url || new URL(u, (globalThis as any).location.href).href;
+        break;
+      }
+    } catch (e) { /* try next */ }
+  }
+  if (!doc) gltfFail('glTF fetch failed: ' + urls.join(', '));
+  const buffers: any[] = [];
+  for (const b of doc.buffers ?? []) buffers.push(await resolveBuffer(b, gltfUrl));
+  const parsed = parseGltfMesh(doc, buffers);
+  return {
+    ...parsed,
+    geometry: { data: parsed.interleaved, indices: parsed.indices },
+  };
+}

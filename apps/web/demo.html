@@ -1,5 +1,8 @@
 <!doctype html>
-<!-- M1-8 smoke demo (#46): one PBR box with per-face colors (#129,
+<!-- M1-8 smoke demo (#46), rendered by the engine submission
+     layer (#204) — no lane code on this page; PBR shading, CSM
+     shadows, glTF loader, WebGPU probe/shadow proof all live in
+     packages/engine. Original scene: one PBR box with per-face colors (#129,
      from PR #120: +Z red, -Z green, +X blue, -X yellow, +Y magenta,
      -Y cyan) + one glTF quad
      (teal dielectric) + the Blender monkey (Suzanne, CC0 Khronos
@@ -65,14 +68,10 @@ shows draw calls / fps.</p>
 <button id="reset">Reset camera</button>
 <pre id="out">running…</pre>
 <script type="module">
-import { lookAt, perspective, multiply, cubeGeometry } from './shared.js';
-import { ortho } from './shared.js';
+import { createEngineRenderer, probeWebGPU, webgpuShadowProof, loadGltfMesh, lookAt, perspective, multiply, ortho, cubeGeometry, translation, scale } from './engine.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const result = { when: new Date().toISOString(), userAgent: navigator.userAgent,
-  // #112 Chrome leg: name the browser so a real-device paste is
-  // self-identifying (Chrome vs Safari) instead of a raw UA string.
-  // CriOS = Chrome on iOS (WebKit under the hood, same as Safari).
   browser: /CriOS/.test(navigator.userAgent) ? 'Chrome (iOS)'
     : /EdgiOS/.test(navigator.userAgent) ? 'Edge (iOS)'
     : /FxiOS/.test(navigator.userAgent) ? 'Firefox (iOS)'
@@ -81,196 +80,20 @@ const result = { when: new Date().toISOString(), userAgent: navigator.userAgent,
     : /Safari/.test(navigator.userAgent) ? 'Safari' : 'other',
   webgl2: null, webgpu: null, drawCalls: 0, fps: 0, frames: 0, error: null, errors: [] };
 
-// ---- geometry: 24-vertex indexed box — imported from shared.js (#158
-// residual): cubeGeometry(h) is the same per-face-colour interleaved
-// (pos+normal+faceColor, stride 9) box, returning { data, indices }.
-// Call sites alias data -> positions. ----
-// #129: per-face colors from PR #120 (spikes/m0/cube-faces.html):
-//   +Z red, -Z green, +X blue, -X yellow, +Y magenta, -Y cyan.
-// Interleaved position+normal+faceColor: 9 floats per box vertex
-// (stride 36); quad/ground stay position+normal only (stride 24).
-// glTF fixture quad (pbr-quad.gltf): two triangles facing +Z.
-// Interleaved position+normal per vertex (stride 24, normal at offset 12) —
-// same layout as cubeGeometry()/drawMesh(). A positions-then-normals packing
-// decoded v1/v2/v3 as (1,1,0)/(0,0,1)/(0,0,1): one degenerate triangle and
-// a diagonal sliver instead of the quad (PR #85 head 7fcbab8 bug).
-const quadPositions = new Float32Array([
-  -1,-1,0,  0,0,1,   1,-1,0,  0,0,1,   1,1,0,  0,0,1,   -1,1,0,  0,0,1,
-]);
-const quadIndices = new Uint16Array([0,1,2, 0,2,3]);
-
-// Ground plane (XZ quad at y=-1.2, normal +Y) receiving the key light's
-// shadow; half-extent 6 covers the orbit view from distance 5. Same
-// interleaved layout as the quad/box — the packed form decoded v1/v2/v3
-// as (6,-1.2,6)/(0,1,0)/(0,1,0): a giant slanted triangle from the ground
-// corners to (0,1,0) that covered the quad and box. Indices wind CCW
-// from above (+Y front face).
-const groundPositions = new Float32Array([
-  -6,-1.2,-6,  0,1,0,   6,-1.2,-6,  0,1,0,   6,-1.2,6,  0,1,0,   -6,-1.2,6,  0,1,0,
-]);
-const groundIndices = new Uint16Array([0,2,1, 0,3,2]);
-
-// ---- glTF 2.0 loader (demo lane, mirrors packages/engine/src/gltf.ts) ----
-// Fetches a .gltf + its buffer (external .bin or base64 data URI),
-// decodes POSITION/NORMAL float32 VEC3 accessors and uint16/uint32
-// SCALAR indices, and reads pbrMetallicRoughness factors. TEXCOORD /
-// TANGENT and texture maps are ignored (same scope as the engine
-// loader: factors only, no texture sampling). Returns interleaved
-// position+normal data (stride 24, same layout as drawMesh) plus
-// bounds and the material used by the demo.
-const MONKEY_SCALE = 0.6; // Suzanne spans ±1.34 x / -0.97..0.95 y raw
-const MONKEY_X = -1.6; // left of the cube (default camera looks from +Z, screen-left is -X)
-// Violet metallic PBR — distinct from every box face and the teal quad.
+// Geometry in engine layout (pos/normal/colour interleaved).
+const quadGeometry = { data: new Float32Array([
+  -1,-1,0, 0,0,1, 1,1,1,  1,-1,0, 0,0,1, 1,1,1,
+   1, 1,0, 0,0,1, 1,1,1, -1, 1,0, 0,0,1, 1,1,1,
+]), indices: new Uint16Array([0,1,2, 0,2,3]) };
+const groundGeometry = { data: new Float32Array([
+  -6,-1.2,-6, 0,1,0, 1,1,1,  6,-1.2,-6, 0,1,0, 1,1,1,
+   6,-1.2, 6, 0,1,0, 1,1,1, -6,-1.2, 6, 0,1,0, 1,1,1,
+]), indices: new Uint16Array([0,2,1, 0,3,2]) };
+const MONKEY_SCALE = 0.6, MONKEY_X = -1.6;
 const MONKEY_MATERIAL = { baseColor: [0.55, 0.10, 0.90], metalness: 0.3, roughness: 0.5 };
-function gltfFail(msg) { throw new Error('gltf: ' + msg); }
-function decodeBase64Uri(uri) {
-  const m = /^data:[^,]*;base64,(.*)$/.exec(uri);
-  if (!m) gltfFail('buffer uri is not a base64 data URI: ' + uri);
-  const bin = atob(m[1]);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes.buffer;
-}
-async function resolveBuffer(buf, gltfUrl) {
-  if (buf.uri === undefined) gltfFail('buffer has no uri (external buffers not supplied)');
-  if (buf.uri.startsWith('data:')) return decodeBase64Uri(buf.uri);
-  const res = await fetch(new URL(buf.uri, gltfUrl));
-  if (!res.ok) gltfFail(`buffer fetch ${buf.uri}: HTTP ${res.status}`);
-  return res.arrayBuffer();
-}
-function accessorStart(doc, buffers, idx) {
-  const acc = doc.accessors?.[idx];
-  if (!acc) gltfFail('accessor ' + idx + ' not found');
-  if (acc.bufferView === undefined) gltfFail('accessor ' + idx + ' has no bufferView');
-  const bv = doc.bufferViews?.[acc.bufferView];
-  if (!bv) gltfFail('bufferView ' + acc.bufferView + ' not found');
-  const buffer = buffers[bv.buffer];
-  if (!buffer) gltfFail('buffer ' + bv.buffer + ' not resolved');
-  return { view: new DataView(buffer), start: (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0),
-           stride: bv.byteStride ?? 0, acc };
-}
-function readFloatVec3(doc, buffers, idx) {
-  const { view, start, stride, acc } = accessorStart(doc, buffers, idx);
-  if (acc.componentType !== 5126 || acc.type !== 'VEC3')
-    gltfFail(`accessor ${idx}: expected float32 VEC3, got ${acc.componentType}/${acc.type}`);
-  const step = stride > 0 ? stride : 12;
-  const out = new Float32Array(acc.count * 3);
-  for (let i = 0; i < acc.count; i++) {
-    const o = start + i * step;
-    if (o + 12 > view.byteLength) gltfFail(`accessor ${idx}: out of bounds at vertex ${i}`);
-    out[i * 3] = view.getFloat32(o, true);
-    out[i * 3 + 1] = view.getFloat32(o + 4, true);
-    out[i * 3 + 2] = view.getFloat32(o + 8, true);
-  }
-  return out;
-}
-function readIndices(doc, buffers, idx) {
-  const { view, start, acc } = accessorStart(doc, buffers, idx);
-  if (acc.type !== 'SCALAR') gltfFail(`indices accessor ${idx}: expected SCALAR, got ${acc.type}`);
-  const out = new Uint32Array(acc.count);
-  if (acc.componentType === 5123) {
-    for (let i = 0; i < acc.count; i++) {
-      if (start + i * 2 + 2 > view.byteLength) gltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
-      out[i] = view.getUint16(start + i * 2, true);
-    }
-  } else if (acc.componentType === 5125) {
-    for (let i = 0; i < acc.count; i++) {
-      if (start + i * 4 + 4 > view.byteLength) gltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
-      out[i] = view.getUint32(start + i * 4, true);
-    }
-  } else gltfFail(`indices accessor ${idx}: unsupported componentType ${acc.componentType}`);
-  return out;
-}
-function parseGltfMesh(doc, buffers) {
-  if (doc.asset?.version !== '2.0') gltfFail('unsupported glTF version ' + (doc.asset?.version ?? '(missing)'));
-  const scene = doc.scenes?.[doc.scene ?? 0];
-  const roots = scene?.nodes ?? (doc.nodes ? doc.nodes.map((_, i) => i).filter(i => doc.nodes[i].mesh !== undefined) : []);
-  const queue = [...roots], seen = new Set();
-  let node = null, meshIndex = -1;
-  while (queue.length) {
-    const id = queue.shift();
-    if (seen.has(id)) continue; seen.add(id);
-    const n = doc.nodes?.[id]; if (!n) continue;
-    if (n.mesh !== undefined) { node = n; meshIndex = n.mesh; break; }
-    if (n.children) queue.push(...n.children);
-  }
-  if (!node) gltfFail('no node with a mesh found in the scene');
-  const mesh = doc.meshes?.[meshIndex];
-  if (!mesh?.primitives?.length) gltfFail('mesh ' + meshIndex + ' has no primitives');
-  const prim = mesh.primitives[0];
-  if (prim.attributes.POSITION === undefined) gltfFail('primitive has no POSITION attribute');
-  const positions = readFloatVec3(doc, buffers, prim.attributes.POSITION);
-  const vertexCount = positions.length / 3;
-  let normals;
-  if (prim.attributes.NORMAL !== undefined) {
-    normals = readFloatVec3(doc, buffers, prim.attributes.NORMAL);
-    if (normals.length !== positions.length) gltfFail('NORMAL count does not match POSITION count');
-  } else {
-    normals = new Float32Array(positions.length); // flat fallback not needed for Suzanne (has NORMAL); zero normals keep stride valid
-  }
-  let indices;
-  if (prim.indices !== undefined) {
-    indices = readIndices(doc, buffers, prim.indices);
-    if (indices.length % 3 !== 0) gltfFail('indexed primitive has ' + indices.length + ' indices (not a multiple of 3)');
-  } else {
-    indices = new Uint32Array(vertexCount);
-    for (let i = 0; i < vertexCount; i++) indices[i] = i;
-  }
-  const interleaved = new Float32Array(vertexCount * 6);
-  for (let v = 0; v < vertexCount; v++) {
-    interleaved[v * 6] = positions[v * 3];
-    interleaved[v * 6 + 1] = positions[v * 3 + 1];
-    interleaved[v * 6 + 2] = positions[v * 3 + 2];
-    interleaved[v * 6 + 3] = normals[v * 3];
-    interleaved[v * 6 + 4] = normals[v * 3 + 1];
-    interleaved[v * 6 + 5] = normals[v * 3 + 2];
-  }
-  if (Math.max(...indices) > 65535) gltfFail('index > 65535 (UNSIGNED_SHORT)');
-  const mat = prim.material !== undefined ? doc.materials?.[prim.material] : undefined;
-  const pbr = mat?.pbrMetallicRoughness ?? {};
-  const parsedMaterial = {
-    baseColorFactor: (pbr.baseColorFactor?.length >= 4) ? pbr.baseColorFactor.slice(0, 4) : [1, 1, 1, 1],
-    metallicFactor: pbr.metallicFactor ?? 1,
-    roughnessFactor: pbr.roughnessFactor ?? 1,
-  };
-  const bounds = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
-  for (let v = 0; v < vertexCount; v++) for (let c = 0; c < 3; c++) {
-    bounds.min[c] = Math.min(bounds.min[c], positions[v * 3 + c]);
-    bounds.max[c] = Math.max(bounds.max[c], positions[v * 3 + c]);
-  }
-  return { name: mesh.name ?? node.name ?? 'mesh_' + meshIndex, interleaved,
-           indices: new Uint16Array(indices), vertexCount,
-           triangleCount: indices.length / 3, parsedMaterial, bounds };
-}
-async function loadSuzanneGltf() {
-  // Canonical location when served from the repo root; sibling copy
-  // when the docs build themes the page into demos/smoke/ (build-docs
-  // copies the fixture next to it). First fetch that returns wins.
-  const urls = ['../../packages/engine/fixtures/suzanne.gltf', 'suzanne.gltf'];
-  let doc, gltfUrl = null;
-  for (const u of urls) {
-    try {
-      const res = await fetch(u);
-      if (res.ok) { doc = await res.json(); gltfUrl = res.url || new URL(u, location.href).href; break; }
-    } catch (e) { /* try next */ }
-  }
-  if (!doc) gltfFail('Suzanne fetch failed: ' + urls.join(', '));
-  const buffers = [];
-  for (const b of doc.buffers ?? []) buffers.push(await resolveBuffer(b, gltfUrl));
-  const parsed = parseGltfMesh(doc, buffers);
-  // Stand on the ground plane (y=-1.2): lift by scaled min-y, x left of the cube.
-  const offset = [MONKEY_X, -1.2 - MONKEY_SCALE * parsed.bounds.min[1], 0];
-  window.__lumenMonkey = { name: parsed.name, vertexCount: parsed.vertexCount,
-    triangleCount: parsed.triangleCount, scale: MONKEY_SCALE, offset,
-    parsedMaterial: parsed.parsedMaterial, material: MONKEY_MATERIAL };
-  return { ...parsed, offset };
-}
 
-// ---- orbit camera (mirrors OrbitCamera defaults: distance 5, equator) ----
+// Orbit camera (distance 5, equator default).
 const cam = { distance: 5, polar: Math.PI/2, azimuth: 0, target: [0,0,0] };
-// Programmatic camera for headless gates (scripts/visual-check.mjs):
-// sets azimuth/polar/distance directly, clamped like the drag/keys
-// handlers. Default camera is unchanged — callers opt into a view.
 window.__lumenSetCamera = (azimuth, polar, distance = 5) => {
   cam.azimuth = azimuth;
   cam.polar = Math.min(Math.PI - 1e-3, Math.max(1e-3, polar));
@@ -282,929 +105,215 @@ function cameraPosition() {
           cam.target[1] + cam.distance*Math.cos(cam.polar),
           cam.target[2] + cam.distance*sp*Math.cos(cam.azimuth)];
 }
-// lookAt / perspective / multiply imported from shared.js (#158 residual);
-// the inline copies were identical except for local sub/norm/cross helpers.
+// WebGPU probe + shadow proof live in the engine (#204).
+window.__lumenWebGPUProbe = () => probeWebGPU();
+window.__lumenWebGPUShadowProof = () => webgpuShadowProof();
 
-// ---- WebGPU probe (#93): adapter truth + error honesty, shared by the
-// tier1 button and scripts/demo-check.mjs (window.__lumenWebGPUProbe).
-// requestAdapter() null is retried (cold-start GPU process), then fails
-// with an explicit reason. Errors come from uncaptured-error + error
-// scopes around setup/frame 1; readback is buffer.mapAsync() after
-// queue.onSubmittedWorkDone(). Defined outside the WebGL2 else-branch
-// so the WebGPU lane is probed even when WebGL2 is missing.
-window.__lumenWebGPUProbe = async () => {
-  if (!('gpu' in navigator)) return { present: false, reason: 'navigator.gpu missing' };
-  const powerPreference = 'high-performance';
-  let adapter = null;
-  for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
-    try { adapter = await navigator.gpu.requestAdapter({ powerPreference }); }
-    catch (e) { adapter = null; }
-    if (!adapter && attempt < 3) await new Promise(r => setTimeout(r, 250));
-  }
-  if (!adapter) return { present: false, powerPreference,
-    reason: `requestAdapter() returned null after 3 attempts — cold-start GPU process, missing Vulkan loader/ICD, or missing --enable-unsafe-webgpu / --use-webgpu-adapter flags (not "no WebGPU")` };
-  const info = adapter.info ?? {};
-  const summary = { present: true, powerPreference,
-    vendor: info.vendor ?? null, device: info.device ?? null,
-    architecture: info.architecture ?? null,
-    isFallbackAdapter: adapter.isFallbackAdapter ?? null };
-  let device;
-  try { device = await adapter.requestDevice(); }
-  catch (e) { return { ...summary, device: false, error: 'requestDevice: ' + e.message }; }
-  const errors = [];
-  let lostReason = null;
-  device.lost.then(info => { lostReason = info.reason ?? 'device lost'; });
-  device.addEventListener('uncaptured-error', e => errors.push('uncaptured-error: ' + e.error.message));
-  device.pushErrorScope('validation');
-  let buffer;
-  try {
-    buffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(buffer, 0, new Uint8Array([1, 2, 3, 4]));
-  } catch (e) { errors.push('setup: ' + e.message); }
-  const scopeError = await device.popErrorScope();
-  if (scopeError) errors.push('validation: ' + scopeError.message);
-  let readback = null;
-  if (buffer && !errors.length) {
-    try {
-      await device.queue.onSubmittedWorkDone();
-      await buffer.mapAsync(GPUMapMode.READ);
-      readback = [...new Uint8Array(buffer.getMappedRange())];
-      buffer.unmap();
-    } catch (e) { errors.push('readback: ' + e.message); }
-  }
-  if (buffer) buffer.destroy();
-  return { ...summary, device: true, errors, readback, deviceLost: lostReason };
-};
+const canvas = document.querySelector('#gl');
+const api = new URLSearchParams(location.search).get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
+let renderer = null, monkeyGeo = null, setupError = null;
+try {
+  renderer = await createEngineRenderer(canvas, { api });
+  const info = renderer.info();
+  result.webgl2 = info.version ?? renderer.backend;
+  if (info.vendor) result.webgl2Vendor = info.vendor;
+  if (info.renderer) result.webgl2Renderer = info.renderer;
+  window.__lumenSample = () => renderer.sample();
+} catch (e) {
+  setupError = String(e?.message ?? e);
+  result.webgl2 = 'missing';
+  log('NO_' + api.toUpperCase() + ': ' + setupError);
+}
 
-// ---- WebGPU shadow proof (#144): twin render, not a probe. Renders the
-// ground + occluder cube through the WGSL shadow twin into an offscreen
-// target (depth texture shadow pass, PCF4 sample on the ground), then
-// copies the target back and counts shadowed vs lit ground pixels.
-// Called by scripts/demo-check.mjs (webgpu lane). Ground extent is
-// symmetric about the cube at the origin, so shadowed-pixel counts are
-// independent of the WebGPU clip-y orientation.
-window.__lumenWebGPUShadowProof = async () => {
-  if (!('gpu' in navigator)) return { present: false, reason: 'navigator.gpu missing' };
-  let adapter = null;
-  for (let attempt = 1; attempt <= 3 && !adapter; attempt++) {
-    try { adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); }
-    catch (e) { adapter = null; }
-    if (!adapter && attempt < 3) await new Promise(r => setTimeout(r, 250));
-  }
-  if (!adapter) return { present: false, reason: 'requestAdapter() returned null after 3 attempts' };
-  const info = adapter.info ?? {};
-  let device;
-  try { device = await adapter.requestDevice(); }
-  catch (e) { return { present: true, device: false, error: 'requestDevice: ' + e.message }; }
-  const errors = [];
-  device.addEventListener('uncaptured-error', e => errors.push('uncaptured-error: ' + e.error.message));
-  device.pushErrorScope('validation');
-  try {
-    const W = 256, H = 144, SHADOW_RES = 256;
-    const orthoLocal = (l, r, b, t, n, f) => {
-      const m = new Float32Array(16);
-      m[0] = 2 / (r - l); m[5] = 2 / (t - b); m[10] = -2 / (f - n);
-      m[12] = -(r + l) / (r - l); m[13] = -(t + b) / (t - b);
-      m[14] = -(f + n) / (f - n); m[15] = 1; return m;
-    };
-    const identity = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
-    const translation = (x, y, z) => { const m = identity.slice(); m[12] = x; m[13] = y; m[14] = z; return m; };
-    const flipY = m => { const o = m.slice(); for (const i of [1, 5, 9, 13]) o[i] = -o[i]; return o; };
-    const shadowVP = multiply(orthoLocal(-5, 5, -5, 5, 0.1, 20), lookAt([4, 6, 4], [0, 0, 0], [0, 1, 0]));
-    const viewProj = flipY(multiply(perspective(Math.PI / 3, W / H, 0.1, 100),
-      lookAt([0, 4.5, 7], [0, 0, 0], [0, 1, 0])));
-    // Positions-only cube (cubeGeometry from shared.js is interleaved
-    // pos+normal+faceColor, stride 9 — .data alias).
-    const box = cubeGeometry(0.7);
-    const cubePos = new Float32Array(box.data.length / 9 * 3);
-    for (let i = 0, j = 0; i < box.data.length; i += 9) { cubePos[j++] = box.data[i]; cubePos[j++] = box.data[i + 1]; cubePos[j++] = box.data[i + 2]; }
-    const groundPos = new Float32Array([
-      -4, 0, -4,  4, 0, -4,  4, 0, 4,  -4, 0, 4,
-    ]);
-    const groundIdx = new Uint16Array([0, 2, 1, 0, 3, 2]);
-    const mkBuf = (data, usage) => device.createBuffer({ size: data.byteLength, usage, mappedAtCreation: true });
-    const put = (buf, data) => new Float32Array(buf.getMappedRange()).set(data);
-    const cubeVB = mkBuf(cubePos, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST); put(cubeVB, cubePos); cubeVB.unmap();
-    const groundVB = mkBuf(groundPos, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST); put(groundVB, groundPos); groundVB.unmap();
-    const cubeIB = mkBuf(new Uint16Array(box.indices), GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST);
-    new Uint8Array(cubeIB.getMappedRange()).set(new Uint8Array(new Uint16Array(box.indices).buffer)); cubeIB.unmap();
-    const groundIB = mkBuf(groundIdx, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST);
-    new Uint8Array(groundIB.getMappedRange()).set(new Uint8Array(groundIdx.buffer)); groundIB.unmap();
-    const uniformBuffer = (viewProjMat, shadowVPMat, model, isShadow) => {
-      const data = new Float32Array(52); // padded to a multiple of 16 bytes
-      data.set(viewProjMat, 0); data.set(shadowVPMat, 16); data.set(model, 32); data[48] = isShadow ? 1 : 0;
-      const buf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, mappedAtCreation: true });
-      new Float32Array(buf.getMappedRange()).set(data); buf.unmap(); return buf;
-    };
-    const shadowUniforms = uniformBuffer(shadowVP, shadowVP, translation(0, 0.7, 0), true);
-    const groundUniforms = uniformBuffer(viewProj, shadowVP, identity, false);
-    const cubeUniforms = uniformBuffer(viewProj, shadowVP, translation(0, 0.7, 0), false);
-    const vs = `
-      struct Uniforms { viewProj: mat4x4f, shadowVP: mat4x4f, model: mat4x4f, isShadow: f32 };
-      @group(0) @binding(0) var<uniform> u: Uniforms;
-      struct VOut { @builtin(position) clipPos: vec4<f32>, @location(0) world: vec3<f32>, @location(1) shadowDepth: f32 };
-      @vertex fn vs(@location(0) position: vec3<f32>) -> VOut {
-        let w = (u.model * vec4<f32>(position, 1.0)).xyz;
-        let sdRaw = (u.shadowVP * vec4<f32>(w, 1.0)).z;
-        let sd = sdRaw * 0.5 + 0.5; // GL ortho z is [-1,1]; WebGPU clip z is [0,1]
-        var clip = u.viewProj * vec4<f32>(w, 1.0);
-        clip.z = mix(clip.z, clip.z * 0.5 + 0.5, u.isShadow);
-        return VOut(clip, w, sd);
-      }`;
-    const depthFs = `
-      struct VOut { @builtin(position) clipPos: vec4<f32>, @location(0) world: vec3<f32>, @location(1) shadowDepth: f32 };
-      @fragment fn depthFS(v: VOut) -> @location(0) vec4<f32> { return vec4<f32>(v.shadowDepth, 0.0, 0.0, 1.0); }`;
-    const groundFs = `
-      struct Uniforms { viewProj: mat4x4f, shadowVP: mat4x4f, model: mat4x4f, isShadow: f32 };
-      @group(0) @binding(0) var<uniform> u: Uniforms;
-      @group(0) @binding(1) var shadowTex: texture_2d<f32>;
-      @group(0) @binding(2) var shadowSampler: sampler;
-      struct VOut { @builtin(position) clipPos: vec4<f32>, @location(0) world: vec3<f32>, @location(1) shadowDepth: f32 };
-      @fragment fn groundFS(v: VOut) -> @location(0) vec4<f32> {
-        let clip = (u.shadowVP * vec4<f32>(v.world, 1.0)).xyz;
-        let uv = clip.xy * 0.5 + 0.5;
-        var lit = 1.0;
-        if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
-          // textureLoad: sampling from non-uniform varying control flow is
-          // not allowed for textureSample in WGSL; texel coords are exact.
-          let base = vec2<i32>(vec2<f32>(uv * 256.0));
-          var acc = 0.0;
-          for (var k = 0; k < 4; k++) {
-            let off = vec2<i32>(select(-1, 1, k % 2 == 1), select(-1, 1, k >= 2));
-            let tc = clamp(base + off, vec2<i32>(0), vec2<i32>(255));
-            let d = textureLoad(shadowTex, tc, 0).r;
-            acc += select(1.0, 0.0, d < clip.z * 0.5 + 0.5 - 0.002);
-          }
-          lit = acc / 4.0;
-        }
-        let litCol = vec4<f32>(0.2, 0.8, 0.2, 1.0);
-        let shadCol = vec4<f32>(0.05, 0.2, 0.05, 1.0);
-        return mix(shadCol, litCol, lit);
-      }`;
-    const cubeFs = `@fragment fn cubeFS() -> @location(0) vec4<f32> { return vec4<f32>(0.9, 0.2, 0.2, 1.0); }`;
-    const vertexState = {
-      module: device.createShaderModule({ code: vs }),
-      entryPoint: 'vs',
-      buffers: [{ arrayStride: 12, attributes: [{ format: 'float32x3', offset: 0, shaderLocation: 0 }] }],
-    };
-    const depthLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] });
-    const groundLayout = device.createBindGroupLayout({ entries: [
-      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-    ] });
-    const depthPipeline = device.createRenderPipeline({ label: 'depth', layout: device.createPipelineLayout({ bindGroupLayouts: [depthLayout] }),
-      vertex: vertexState, fragment: { module: device.createShaderModule({ code: depthFs }), entryPoint: 'depthFS', targets: [{ format: 'rgba8unorm' }] },
-      primitive: { topology: 'triangle-list' } });
-    const groundPipeline = device.createRenderPipeline({ label: 'ground', layout: device.createPipelineLayout({ bindGroupLayouts: [groundLayout] }),
-      vertex: vertexState, fragment: { module: device.createShaderModule({ code: groundFs }), entryPoint: 'groundFS', targets: [{ format: 'rgba8unorm' }] },
-      primitive: { topology: 'triangle-list' } });
-    const cubePipeline = device.createRenderPipeline({ label: 'cube', layout: device.createPipelineLayout({ bindGroupLayouts: [depthLayout] }),
-      vertex: vertexState, fragment: { module: device.createShaderModule({ code: cubeFs }), entryPoint: 'cubeFS', targets: [{ format: 'rgba8unorm' }] },
-      primitive: { topology: 'triangle-list' } });
-    const shadowTex = device.createTexture({ size: { width: SHADOW_RES, height: SHADOW_RES }, format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
-    const target = device.createTexture({ size: { width: W, height: H }, format: 'rgba8unorm',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-    const sampler = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
-    const shadowGroup = device.createBindGroup({ layout: depthLayout, entries: [{ binding: 0, resource: { buffer: shadowUniforms } }] });
-    const groundGroup = device.createBindGroup({ layout: groundLayout, entries: [
-      { binding: 0, resource: { buffer: groundUniforms } },
-      { binding: 1, resource: shadowTex.createView() },
-      { binding: 2, resource: sampler },
-    ] });
-    const cubeGroup = device.createBindGroup({ layout: depthLayout, entries: [{ binding: 0, resource: { buffer: cubeUniforms } }] });
-    const enc = device.createCommandEncoder();
-    const shadowPass = enc.beginRenderPass({ label: 'shadow',
-      colorAttachments: [{ view: shadowTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 1] }],
-    });
-    shadowPass.setPipeline(depthPipeline);
-    shadowPass.setBindGroup(0, shadowGroup);
-    shadowPass.setVertexBuffer(0, cubeVB);
-    shadowPass.setIndexBuffer(cubeIB, 'uint16');
-    shadowPass.drawIndexed(36, 1, 0);
-    shadowPass.end();
-    const mainPass = enc.beginRenderPass({ label: 'main',
-      colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
-    });
-    mainPass.setPipeline(groundPipeline);
-    mainPass.setBindGroup(0, groundGroup);
-    mainPass.setVertexBuffer(0, groundVB);
-    mainPass.setIndexBuffer(groundIB, 'uint16');
-    mainPass.drawIndexed(6, 1, 0);
-    mainPass.setPipeline(cubePipeline);
-    mainPass.setBindGroup(0, cubeGroup);
-    mainPass.setVertexBuffer(0, cubeVB);
-    mainPass.setIndexBuffer(cubeIB, 'uint16');
-    mainPass.drawIndexed(36, 1, 0);
-    mainPass.end();
-    const readback = device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    enc.copyTextureToBuffer({ texture: target, mipLevel: 0 }, { buffer: readback, offset: 0, bytesPerRow: W * 4, rowsPerBlock: 1, rowsPerImage: H, dataLayout: { offset: 0, bytesPerRow: W * 4, rowsPerBlock: 1, rowsPerImage: H } }, { width: W, height: H });
-    device.queue.submit([enc.finish()]);
-    await device.queue.onSubmittedWorkDone();
-    await readback.mapAsync(GPUMapMode.READ);
-    const px = new Uint8Array(readback.getMappedRange());
-    const near = (a, b, t) => Math.abs(a - b) <= t;
-    let shadowed = 0, lit = 0, cubePx = 0;
-    for (let i = 0; i < px.length; i += 4) {
-      if (near(px[i], 13, 3) && near(px[i + 1], 51, 3) && near(px[i + 2], 13, 3)) shadowed++;
-      else if (near(px[i], 51, 3) && near(px[i + 1], 204, 3) && near(px[i + 2], 51, 3)) lit++;
-      else if (near(px[i], 229, 3) && near(px[i + 1], 51, 3) && near(px[i + 2], 51, 3)) cubePx++;
-    }
-    readback.unmap(); readback.destroy();
-    const scopeError = await device.popErrorScope();
-    if (scopeError) errors.push('validation: ' + scopeError.message);
-    return { present: true, device: true, vendor: info.vendor ?? null, architecture: info.architecture ?? null,
-      isFallbackAdapter: adapter.isFallbackAdapter ?? null, width: W, height: H,
-      shadowedPixels: shadowed, litPixels: lit, cubePixels: cubePx,
-      shadowedFraction: +(shadowed / (W * H)).toFixed(4), litFraction: +(lit / (W * H)).toFixed(4),
-      errors };
-  } catch (e) {
-    try { const se = await device.popErrorScope(); if (se) errors.push('validation: ' + se.message); } catch (_) {}
-    return { present: true, device: true, error: String(e), errors };
-  }
-};
+// CSM (#144): 6 cascades, uniform+log splits near 0.1 far 30,
+// key light [4,6,4], bias 0.003, PCF texel 1/512 (engine passes).
+const KEY_LIGHT_POS = [4, 6, 4];
+const CSM_RES = 512, CSM_COUNT = 6;
+const cascadeSplits = [0.1];
+for (let i = 1; i < CSM_COUNT; i++) {
+  const t = i / CSM_COUNT;
+  cascadeSplits.push((0.1 * (30 / 0.1) ** t + (0.1 + (30 - 0.1) * t)) / 2);
+}
+cascadeSplits.push(30);
+const shadowView = lookAt(KEY_LIGHT_POS, [0, 0, 0], [0, 1, 0]);
+const cascadeVPs = [];
+for (let ci = 0; ci < CSM_COUNT; ci++)
+  cascadeVPs.push(multiply(ortho(-5, 5, -5, 5, cascadeSplits[0], cascadeSplits[ci + 1]), shadowView));
+// 8 clustered point lights (#44/#61), warm->cool, radius 4.5.
+const CLUSTER_LIGHTS = [
+  [-1.8, 1.2, 1.8], [1.8, 1.2, 1.8], [-1.8, -1.2, 1.8], [0, -2.2, 0.8],
+  [0, 2.2, -1.6], [1.6, 2.2, -1.6], [-2.0, 0, -1.6], [2.0, 0, -1.6],
+].map((position, i) => {
+  const t = i / 7;
+  return { position, color: [1.0, 0.95 - 0.15 * t, 0.85 - 0.25 * t] };
+});
 
-const gl = document.querySelector('#gl').getContext('webgl2', { preserveDrawingBuffer: true });
-if (!gl) { log('NO_WEBGL2: WebGL2 unavailable'); result.webgl2 = 'missing'; }
-else {
-  result.webgl2 = gl.getParameter(gl.VERSION);
-  // WEBGL_debug_renderer_info: unmasked vendor/renderer, for adapter truth.
-  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-  if (dbg) {
-    result.webgl2Vendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL);
-    result.webgl2Renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
-  }
-   const vs = `attribute vec3 position; attribute vec3 normal; attribute vec3 faceColor;
-    uniform mat4 viewProj; uniform mat4 model;
-    varying vec3 vNormal; varying vec3 vWorld; varying vec3 vFaceColor;
-    void main(){ vec4 w = model * vec4(position,1.0);
-      vNormal = normalize(mat3(model) * normal); vWorld = w.xyz; vFaceColor = faceColor;
-      gl_Position = viewProj * w; }`;
-  const fs = `precision highp float;
-    varying vec3 vNormal; varying vec3 vWorld; varying vec3 vFaceColor;
-    uniform vec3 baseColor; uniform float metalness; uniform float roughness;
-    uniform bool useFaceColor; // #129: box only — per-vertex faceColor beats baseColor
-    // #44/#61 clusterDemoLights(): 8 point lights, radius 2.5.
-    const int NUM_LIGHTS = 8;
-    uniform vec3 lightPos[NUM_LIGHTS]; uniform vec3 lightColor[NUM_LIGHTS];
-    uniform float lightRadius;
-    // #42 smokeEnvSource(): uniform HDR env, radiance 1.0.
-    uniform vec3 envRadiance;
-    // Key directional light (position -> scene) + shadow map.
-    uniform vec3 keyLightPos; uniform vec3 keyLightColor;
-    // Opposite fill directional: lights the -X/-Y/-Z faces the key
-    // cannot reach (Brady 8083860472 on 901b5c9: "top, right, front"
-    // only). Unshadowed — the shadow map is key-only.
-    uniform vec3 fillLightPos; uniform vec3 fillLightColor;
-    // #144 CSM: 6 depth-range cascades (uniform+log blend, see csm.ts),
-    // each its own depth texture; PCF4 filtering in cascadeIndex/pcf4.
-    uniform sampler2D shadowMaps[6]; uniform mat4 shadowVPs[6];
-    uniform mat4 shadowView; uniform float cascadeSplits[7];
-    int cascadeIndex(float lightDepth) {
-      for (int i = 0; i < 6; i++) {
-        if (lightDepth < cascadeSplits[i + 1]) return i;
-      }
-      return 5;
-    }
-    float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
-      float lit = 0.0;
-      lit += step(d - bias, texture2D(depthMap, uv + vec2(-texel, -texel)).r);
-      lit += step(d - bias, texture2D(depthMap, uv + vec2(texel, -texel)).r);
-      lit += step(d - bias, texture2D(depthMap, uv + vec2(-texel, texel)).r);
-      lit += step(d - bias, texture2D(depthMap, uv + vec2(texel, texel)).r);
-      return lit * 0.25;
-    }
-    vec3 aces(vec3 c){ vec3 x = max(c, vec3(0.0));
-      return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }
-    vec3 srgb(vec3 c){ return mix(12.92*c, 1.055*pow(c, vec3(1.0/2.4))-0.055,
-      step(vec3(0.0031308), c)); }
-    void main(){
-      vec3 n = normalize(vNormal);
-      vec3 albedo = useFaceColor ? vFaceColor : baseColor; // #129 per-face box
-      vec3 radiance = vec3(0.0);
-      for (int i = 0; i < NUM_LIGHTS; i++) {
-        vec3 toLight = lightPos[i] - vWorld;
-        float dist = length(toLight);
-        if (dist < lightRadius) {
-          vec3 l = toLight / dist;
-          float atten = pow(1.0 - dist / lightRadius, 2.0);
-          float ndl = max(dot(n, l), 0.0);
-          vec3 diffuse = albedo * lightColor[i] * ndl * atten;
-          vec3 h = normalize(l + vec3(0.0, 0.0, -1.0));
-          float spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, roughness)) * metalness;
-          radiance += diffuse + lightColor[i] * spec * atten;
-        }
-      }
-      // Key directional light, dimmed where the owning cascade's
-      // shadow map occludes it (PCF4, depth bias). Ground is the main
-      // receiver. Cascade selected by light-space depth (-z in the
-      // shadow view); each cascade renders the full geometry from the
-      // global near to its own far plane through the same M1 depth
-      // program.
-      vec4 lPos = shadowView * vec4(vWorld, 1.0);
-      int ci = cascadeIndex(-lPos.z);
-      // ES 1.00 array indexing needs a const/loop index: select the
-      // owning cascade inside the loop rather than indexing with ci.
-      float shadow = 1.0;
-      for (int i = 0; i < 6; i++) {
-        if (i == ci) {
-          vec4 sClip = shadowVPs[i] * vec4(vWorld, 1.0);
-          vec2 suv = sClip.xy * 0.5 + 0.5;
-          if (all(lessThan(abs(sClip.xy), vec2(1.0))) && all(greaterThan(suv, vec2(0.0))) && all(lessThan(suv, vec2(1.0)))) {
-            float d = sClip.z * 0.5 + 0.5; // fragment depth, 0 near .. 1 far
-            // Lit iff the stored occluder is at or behind the fragment
-            // (stored >= d - bias): an unoccluded fragment reads the
-            // clear value 1.0 and is lit; a fragment behind an
-            // occluder is dark. (step(edge, x) is 1 iff x >= edge.)
-            shadow = pcf4(shadowMaps[i], suv, d, 1.0 / 512.0, 0.003);
-          }
-        }
-      }
-      vec3 keyDir = normalize(keyLightPos - vWorld);
-      float keyNdl = max(dot(n, keyDir), 0.0);
-      vec3 keyDiffuse = albedo * keyLightColor * keyNdl * shadow;
-      vec3 kh = normalize(keyDir + vec3(0.0, 0.0, -1.0));
-      float keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, roughness)) * metalness;
-      radiance += keyDiffuse + keyLightColor * keySpec * shadow;
-      vec3 fillDir = normalize(fillLightPos - vWorld);
-      float fillNdl = max(dot(n, fillDir), 0.0);
-      vec3 fillDiffuse = albedo * fillLightColor * fillNdl;
-      vec3 fh = normalize(fillDir + vec3(0.0, 0.0, -1.0));
-      float fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, roughness)) * metalness;
-      radiance += fillDiffuse + fillLightColor * fillSpec;
-      // Env term (metal vs dielectric, cf. environmentRadiance): F0 mixes
-      // dielectric 0.04 -> albedo for metal; diffuse scaled by (1-metalness).
-      vec3 f0 = mix(vec3(0.04), albedo, metalness);
-      vec3 envDiffuse = albedo * envRadiance * (1.0 - metalness);
-      // Env light comes from above (sky): modulate envSpec by the
-      // normal's up component so up-facing surfaces catch more env
-      // reflection than down-facing ones. Without this the flat,
-      // normal-independent envSpec (0.6*base for the metal box)
-      // swamped every directional term and all six faces landed in
-      // the same ACES bucket — drawn, but reading as one flat tone
-      // (Brady 8084252572 on 4c66d19: "the faces are not rendered").
-      vec3 envSpec = f0 * envRadiance * (1.0 - roughness) * (0.4 + 0.6 * max(n.y, 0.0));
-      radiance += envDiffuse + envSpec;
-      gl_FragColor = vec4(srgb(aces(radiance)), 1.0); }`;
-  let setupError = null;
-  function shader(type, src) {
-    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-      setupError = 'SHADER: ' + gl.getShaderInfoLog(s);
-      log('SHADER:', gl.getShaderInfoLog(s));
-    }
-    return s;
-  }
-  const prog = gl.createProgram();
-  gl.attachShader(prog, shader(gl.VERTEX_SHADER, vs));
-  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fs));
-  gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    setupError = setupError || ('LINK: ' + gl.getProgramInfoLog(prog));
-    log('LINK:', gl.getProgramInfoLog(prog));
-  }
-  gl.useProgram(prog);
-  const loc = n => gl.getUniformLocation(prog, n);
-  const uViewProj = loc('viewProj'), uModel = loc('model'),
-        uBase = loc('baseColor'), uMetal = loc('metalness'),
-        uRough = loc('roughness'), uUseFace = loc('useFaceColor'), uLightRadius = loc('lightRadius'),
-        uEnv = loc('envRadiance'),
-        uKeyPos = loc('keyLightPos'), uKeyColor = loc('keyLightColor'),
-        uFillPos = loc('fillLightPos'), uFillColor = loc('fillLightColor');
-  // #144: uniform arrays, one location per indexed element.
-  const uShadowVP = [], uShadowMap = [];
-  for (let i = 0; i < 6; i++) {
-    uShadowVP.push(loc(`shadowVPs[${i}]`));
-    uShadowMap.push(loc(`shadowMaps[${i}]`));
-    gl.uniform1i(uShadowMap[i], i); // texture unit i per cascade
-  }
-  const uShadowView = loc('shadowView'), uCascadeSplits = loc('cascadeSplits');
-  // #44/#61 clusterDemoLights() ring, repositioned within radius 2.5 of
-  // the geometry (the helper's z=-5..-8 ring is 5+ away from every
-  // surface from this camera, so no point light ever contributed).
-  // The two ±X side lights sit at (±2.0, 0, −1.6), not (±2.2/2.8, 0,
-  // +0.5): at z=+0.5 they were flush with the front face (dz=0, so no
-  // +Z diffuse) and gave the −Z back face nothing — every light was on
-  // the +Z side, so back faces shaded from the env term alone (Brady
-  // 8079648409 on 528db70: "back faces are invisible"). At z=−1.6 both
-  // are within lightRadius 2.5 of the back face (dist 2.28, ndl 0.47);
-  // ±X shading is unchanged in kind (n·toLight depends only on dx).
-  // Brady 8082768305 on 46a5f5f: still only 3 faces during an orbit.
-  // Winding was already verified (all 12 triangles dot +4, no CULL_FACE),
-  // so this was lighting: at lightRadius 2.5 every point light sits
-  // 2.3–2.7 from a face centre, so pow(1-d/R, 2) attenuates diffuse to
-  // 0–0.02 and only the key-lit +X/+Y/+Z faces stood out; the other
-  // three were flat env-only. Radius 4.0 + a (0, -2.2, -1.6) bottom
-  // light lifted every face to 0.23–0.47 point radiance, but Brady's
-  // iPhone run on 455588b still missed faces in orbit (8083459820):
-  // the -Y face was weakest (0.23) and the top lights at z=+1.2 lit
-  // +Y without helping -Z. Radius 4.5 with the bottom light pulled to
-  // z=+0.8 (still below the -Y face, closer to its centre) and the two
-  // top lights moved to z=-1.6 (back, so +Y and -Z share them) puts
-  // every face at 0.47–0.55 point radiance at its centre (same
-  // face-centre calc, same shader math) — no face sits near the
-  // tonemap floor. (Radius 5.0 was tried: brighter still, but the
-  // initial view saturates into a single tone bucket; 4.5 keeps 3
-  // initial tones and 5 orbited.)
-  const CLUSTER_LIGHTS = [
-    [-1.8, 1.2, 1.8], [1.8, 1.2, 1.8], [-1.8, -1.2, 1.8], [0, -2.2, 0.8],
-    [0, 2.2, -1.6], [1.6, 2.2, -1.6], [-2.0, 0, -1.6], [2.0, 0, -1.6],
+function fitCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.floor((canvas.clientWidth || 960) * dpr));
+  const h = Math.max(1, Math.floor((canvas.clientHeight || 540) * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+fitCanvas();
+addEventListener('resize', fitCanvas);
+
+let frames = 0, lastT = performance.now(), fps = 0, contextLost = false;
+function frame() {
+  if (contextLost) return;
+  const now = performance.now();
+  if (frames > 0 && now > lastT) fps = 1000 / (now - lastT);
+  lastT = now; frames++;
+  fitCanvas();
+  const eye = cameraPosition();
+  const viewProj = multiply(perspective(Math.PI/3, canvas.width / canvas.height, 0.1, 1000),
+                            lookAt(eye, cam.target, [0,1,0]));
+  const meshes = [
+    { geometry: cubeGeometry(0.5), color: [1,1,1],
+      material: { metalness: 0.9, roughness: 0.4, useFaceColor: true } },
+    { geometry: quadGeometry, model: translation(1.6, 0, 0), color: [0.1,0.55,0.5],
+      material: { metalness: 0.0, roughness: 0.5 } },
   ];
-  const uLightPos = [], uLightColor = [];
-  for (let i = 0; i < CLUSTER_LIGHTS.length; i++) {
-    uLightPos.push(loc(`lightPos[${i}]`));
-    uLightColor.push(loc(`lightColor[${i}]`));
+  if (monkeyGeo) meshes.push({
+    geometry: monkeyGeo.geometry,
+    model: multiply(translation(...monkeyGeo.offset), scale(MONKEY_SCALE, MONKEY_SCALE, MONKEY_SCALE)),
+    color: MONKEY_MATERIAL.baseColor,
+    material: { metalness: MONKEY_MATERIAL.metalness, roughness: MONKEY_MATERIAL.roughness },
+  });
+  if (new URLSearchParams(location.search).get('drop') !== 'ground')
+    meshes.push({ geometry: groundGeometry, color: [0.25,0.28,0.22],
+      material: { metalness: 0.0, roughness: 0.95 } });
+  const stats = renderer.render({
+    meshes, viewProj, cameraPosition: eye,
+    clearColor: [0.02, 0.04, 0.12, 1], shading: 'pbr',
+    csm: { keyPosition: KEY_LIGHT_POS, keyColor: [2.0, 1.7, 1.3],
+      shadowView, splits: cascadeSplits, cascadeVPs,
+      cascadeBias: [0.003,0.003,0.003,0.003,0.003,0.003],
+      resolution: CSM_RES, texel: 1/512 },
+    pbr: { pointLights: CLUSTER_LIGHTS, lightRadius: 4.5,
+      envRadiance: [1,1,1], fillPosition: [-4,-6,-4], fillColor: [0.9,0.75,0.55] },
+  });
+  const err = renderer.error();
+  const ok = err === null;
+  result.drawCalls = stats.mainDrawCalls; result.triangles = stats.mainTriangles;
+  result.ok = ok; result.fps = Math.round(fps); result.frames = frames;
+  result.error = ok ? null : 'GL error ' + err;
+  result.errors = ok ? [] : [result.error];
+  window.__lumen = { fps: Math.round(fps), drawCalls: stats.mainDrawCalls,
+    frame: frames, triangles: stats.mainTriangles, ok, shadow: true, csm: CSM_COUNT,
+    error: result.error, errors: result.errors,
+    monkey: window.__lumenMonkey ?? null };
+  window.__lumenFps = Math.round(fps);
+  window.__lumenDrawCalls = stats.mainDrawCalls;
+  window.__lumenFrame = frames;
+  window.__lumenTriangles = stats.mainTriangles;
+  if (frames === 30) {
+    window.__lumenDemo__ = result;
+    log('DEMO_JSON ' + JSON.stringify(result));
+    log('PERF_JSON ' + JSON.stringify({ fps: result.fps, drawCalls: stats.mainDrawCalls,
+      triangles: stats.mainTriangles, ok, browser: result.browser,
+      budget: { desktopFps: 60, mobileFps: 30, maxDrawCalls: 100 },
+      device: 'pending Brady manual run (desktop Chrome + iPhone)' }));
   }
-  for (let i = 0; i < CLUSTER_LIGHTS.length; i++) {
-    gl.uniform3f(uLightPos[i], ...CLUSTER_LIGHTS[i]);
-    const t = i / (CLUSTER_LIGHTS.length - 1); // warm -> cool gradient
-    gl.uniform3f(uLightColor[i], 1.0, 0.95 - 0.15 * t, 0.85 - 0.25 * t);
-  }
-  gl.uniform1f(uLightRadius, 4.5); // was 2.5, then 4.0: attenuated every point light to ~0 (see 8082768305 note above)
-  gl.uniform3f(uEnv, 1.0, 1.0, 1.0); // #42 uniform env, radiance 1.0
-  const KEY_LIGHT_POS = [4, 6, 4]; // directional key, casts the shadow map
-  gl.uniform3f(uKeyPos, ...KEY_LIGHT_POS);
-  gl.uniform3f(uKeyColor, 2.0, 1.7, 1.3);
-  // Opposite fill (-4,-6,-4), unshadowed: Brady 8083860472 on 901b5c9
-  // saw only the key-lit +Y/+X/+Z faces; the anti-key faces had point
-  // lights (0.47-0.55) plus only the flat, normal-independent env term,
-  // so they read as one unshaded tone. Face-centre calc with this fill
-  // (same shader math, shadow=1): all six faces 2.39-3.29 total
-  // radiance (-X 2.39, -Z 2.56, -Y 2.94, +X 2.55, +Z 2.58, +Y 3.29)
-  // vs 1.44-1.50 for the anti-key faces without it — every face now
-  // gets a directional term, like the + faces already had.
-  // Brady 8084252572 on 4c66d19 ("the faces are not rendered") was
-  // re-diagnosed headless: winding is CCW on all 12 triangles
-  // (dot +1 each), drawArrays draws all 36 verts (ok:true, 3 calls /
-  // 16 tris at every azimuth), and polar works above the ground
-  // plane — the faces were drawn but flat. The fill at (1.6,1.35,1.05)
-  // was only 20% dimmer than the key, so every face landed within
-  // 1-2 /16 buckets (r 241-246, g 221-230, b 123-143). Dimming the
-  // fill to (0.9,0.75,0.55) and modulating envSpec by max(n.y,0)
-  // separates the face centres into three g buckets (14/13/12) and
-  // three b buckets (8/6/5): +Y [246,230,142], -X [231,199,88],
-  // -Z [232,203,109], the rest in between — distinct tones at every
-  // azimuth, no face near the tonemap floor.
-  const FILL_LIGHT_POS = [-4, -6, -4];
-  gl.uniform3f(uFillPos, ...FILL_LIGHT_POS);
-  gl.uniform3f(uFillColor, 0.9, 0.75, 0.55);
+  requestAnimationFrame(frame);
+}
 
-  // ---- shadow maps: #144 CSM — 6 cascades, one M1 depth program ----
-  // DEPTH_COMPONENT16 + UNSIGNED_SHORT, not 24: WebKit/ANGLE-Metal on iOS
-  // reported INVALID_OPERATION (0x502) with the 24-bit depth texture
-  // (Brady's iPhone run, PR #111); 16-bit depth still resolves the shadow
-  // maps at bias 0.003. Each cascade gets its own samplable depth
-  // texture (512^2 x 6) + depth/color renderbuffer FBO pair, rendered
-  // through the SAME depth program / shadow VAO / drawShadowMesh as the
-  // M1 single map — cascades differ only in far plane (global near
-  // for all, see cascadeRenderNearFar in csm.ts). The
-  // renderbuffer draw + blit path (not texture-as-render-target) is
-  // kept from the #112 Apple 0x502 fix: depth + color renderbuffers
-  // for the draw, then blit the depth renderbuffer into the samplable
-  // shadow texture.
-  const CSM_RES = 512, CSM_COUNT = 6;
-  // Uniform+log blend boundaries (mirror of cascadeSplits in csm.ts,
-  // near 0.1 / far 30): interior = mean of log and uniform positions.
-  const cascadeSplits = [0.1];
-  for (let i = 1; i < CSM_COUNT; i++) {
-    const t = i / CSM_COUNT;
-    cascadeSplits.push((0.1 * (30 / 0.1) ** t + (0.1 + (30 - 0.1) * t)) / 2);
-  }
-  cascadeSplits.push(30);
-  const shadowTex = [], shadowFbo = [], shadowTexFbo = [];
-  for (let ci = 0; ci < CSM_COUNT; ci++) {
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, CSM_RES, CSM_RES, 0,
-      gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const depthRB = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, depthRB);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, CSM_RES, CSM_RES);
-    const colorRB = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, colorRB);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, CSM_RES, CSM_RES);
-    const fbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRB);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, colorRB);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-      setupError = setupError || ('SHADOW_FBO[' + ci + ']: ' + gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
-      log('SHADOW_FBO_INCOMPLETE[' + ci + ']:', gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    const texFbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, texFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-      setupError = setupError || ('SHADOW_TEX_FBO[' + ci + ']: ' + gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
-      log('SHADOW_TEX_FBO_INCOMPLETE[' + ci + ']:', gl.checkFramebufferStatus(gl.FRAMEBUFFER).toString(16));
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    shadowTex.push(tex); shadowFbo.push(fbo); shadowTexFbo.push(texFbo);
-  }
-  const depthProg = gl.createProgram();
-  gl.attachShader(depthProg, shader(gl.VERTEX_SHADER,
-    `attribute vec3 position; uniform mat4 shadowVP; uniform mat4 model;
-     void main(){ gl_Position = shadowVP * model * vec4(position, 1.0); }`));
-  gl.attachShader(depthProg, shader(gl.FRAGMENT_SHADER,
-    `precision highp float; void main(){ gl_FragColor = vec4(1.0); }`)); // ES 1.00 style, like the main fs (precision explicit, not default)
-  gl.linkProgram(depthProg);
-  if (!gl.getProgramParameter(depthProg, gl.LINK_STATUS)) {
-    setupError = setupError || ('DEPTH_LINK: ' + gl.getProgramInfoLog(depthProg));
-    log('DEPTH_LINK:', gl.getProgramInfoLog(depthProg));
-  }
-  const dShadowVP = gl.getUniformLocation(depthProg, 'shadowVP');
-  const dModel = gl.getUniformLocation(depthProg, 'model');
-  const dPos = gl.getAttribLocation(depthProg, 'position'); // cached: was re-queried per draw
-  if (dPos === -1) { setupError = setupError || 'DEPTH_POS: -1'; log('DEPTH_POS: -1'); }
-  // Dedicated VAO for the shadow pass: attrib state is isolated from the
-  // main pass, so a stale `normal`/position pointer can never leak into
-  // a shadow draw (the disable-all loop on a5ba210 still left shadow-box
-  // 0x502 on Brady's iPhone run 8076936787).
-  const shadowVAO = gl.createVertexArray();
-  // Orthographic shadow camera: eye at KEY_LIGHT_POS looking at origin,
-  // box half-extent 0.5 + quad at x=1.6 (half 1) + ground y=-1.2.
-  
-  const shadowView = lookAt(KEY_LIGHT_POS, [0, 0, 0], [0, 1, 0]);
-  // Render near is the global near for every cascade (mirror of
-  // cascadeRenderNearFar in csm.ts): occluders sit arbitrarily closer
-  // to the light than the ground receivers they shadow (box/quad
-  // 6.3–9.1 light-depth vs receivers 12.3–14.9), so a split-bounded
-  // near clips the occluder out of the map the receiver samples and
-  // the shadow goes missing. Cascades differ only by far plane.
-  // Render and sample share the same VP.
-  const cascadeVP = [];
-  for (let ci = 0; ci < CSM_COUNT; ci++)
-    cascadeVP.push(multiply(ortho(-5, 5, -5, 5, cascadeSplits[0], cascadeSplits[ci + 1]), shadowView));
-  // Publish the boundaries once: every cascade renders the same ±5
-  // cross-section, differing only by far plane (depth precision).
-  gl.uniform1fv(uCascadeSplits, new Float32Array(cascadeSplits));
-  gl.uniformMatrix4fv(uShadowView, false, shadowView);
-  for (let ci = 0; ci < CSM_COUNT; ci++)
-    gl.uniformMatrix4fv(uShadowVP[ci], false, cascadeVP[ci]);
-
-  function makeBuffers(positions, indices) {
-    const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
-    const ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-    return { vbo, ibo, count: indices.length, indexed: true, perFace: false, strideFloats: 6 };
-  }
-  function makeNonIndexedBuffers(positions, vertexCount, opts = {}) {
-    const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
-    return { vbo, ibo: null, count: vertexCount, indexed: false,
-             perFace: !!opts.perFace, strideFloats: opts.strideFloats ?? 6 };
-  }
-  // Expand an indexed vertex array into draw order: one copy of
-  // strideFloats floats per index (6 for interleaved pos+normal,
-  // 3 for position-only). Used for the box only, see initMeshes.
-  function expandIndexed(positions, indices, strideFloats) {
-    const out = new Float32Array(indices.length * strideFloats);
-    for (let i = 0; i < indices.length; i++)
-      out.set(positions.subarray(indices[i] * strideFloats, (indices[i] + 1) * strideFloats), i * strideFloats);
-    return out;
-  }
-  // Position-only copy of an interleaved array (first 3 floats per
-  // vertex). The shadow pass draws positions only, so it uses stride 12
-  // instead of the main pass's interleaved stride 24/36 — removing the
-  // normal/color-column offsets from the shadow draw entirely
-  // (a5ba210's stride-24 shadow draw still 0x502'd).
-  function positionsOnly(interleaved, strideFloats = 6) {
-    const out = new Float32Array(interleaved.length / strideFloats * 3);
-    for (let v = 0, src = 0; src < interleaved.length; v++, src += strideFloats)
-      out.set(interleaved.subarray(src, src + 3), v * 3);
-    return out;
-  }
-  function initMeshes() {
+(async () => {
+  try {
+    const parsed = await loadGltfMesh(['../../packages/engine/fixtures/suzanne.gltf', 'suzanne.gltf']);
+    const offset = [MONKEY_X, -1.2 - MONKEY_SCALE * parsed.bounds.min[1], 0];
+    monkeyGeo = { ...parsed, offset };
+    window.__lumenMonkey = { name: parsed.name, vertexCount: parsed.vertexCount,
+      triangleCount: parsed.triangleCount, scale: MONKEY_SCALE, offset,
+      parsedMaterial: parsed.parsedMaterial, material: MONKEY_MATERIAL };
     const boxGeo = cubeGeometry(0.5);
-    // Regression guard for Brady 8084517186 (base = pos.length/3 vs /6):
-    // publish index/normal sanity of the indexed box so orbit-check can
-    // assert all 6 faces are actually in the expanded draw buffer.
     const drawnNormals = new Set(), drawnFaceColors = new Set();
     for (const idx of boxGeo.indices) {
-      drawnNormals.add([boxGeo.data[idx * 9 + 3], boxGeo.data[idx * 9 + 4], boxGeo.data[idx * 9 + 5]].join(','));
-      drawnFaceColors.add([boxGeo.data[idx * 9 + 6], boxGeo.data[idx * 9 + 7], boxGeo.data[idx * 9 + 8]].join(','));
+      drawnNormals.add([boxGeo.data[idx*9+3], boxGeo.data[idx*9+4], boxGeo.data[idx*9+5]].join(','));
+      drawnFaceColors.add([boxGeo.data[idx*9+6], boxGeo.data[idx*9+7], boxGeo.data[idx*9+8]].join(','));
     }
-    window.__lumenBox = { maxIndex: Math.max(...boxGeo.indices), distinctNormals: drawnNormals.size,
-                          distinctFaceColors: drawnFaceColors.size };
-    // Box only, non-indexed: Brady's iPhone run 8077319456 on 8fc2ff8
-    // named shadow-box:drawElements (all setup drains clean) plus a
-    // second 0x502 (box) in the main pass, while shadow-quad, quad and
-    // ground drawElements stayed clean. The only common factor is the
-    // box index path itself (36 Uint16 entries, max index 23 vs 6/3
-    // for quad/ground). Draw the box expanded in draw order via
-    // drawArrays instead — no index buffer, no UNSIGNED_SHORT fetch —
-    // in both passes; quad/ground keep drawElements as controls.
-    box = makeNonIndexedBuffers(expandIndexed(boxGeo.data, boxGeo.indices, 9), boxGeo.indices.length, { perFace: true, strideFloats: 9 });
-    quad = makeBuffers(quadPositions, quadIndices);
-    ground = makeBuffers(groundPositions, groundIndices);
-    shadowBox = makeNonIndexedBuffers(expandIndexed(positionsOnly(boxGeo.data, 9), boxGeo.indices, 3), boxGeo.indices.length);
-    shadowQuad = makeBuffers(positionsOnly(quadPositions), quadIndices);
-    if (monkeyGeo) {
-      monkey = makeBuffers(monkeyGeo.interleaved, monkeyGeo.indices);
-      shadowMonkey = makeBuffers(positionsOnly(monkeyGeo.interleaved, 6), monkeyGeo.indices);
-    }
+    window.__lumenBox = { maxIndex: Math.max(...boxGeo.indices),
+      distinctNormals: drawnNormals.size, distinctFaceColors: drawnFaceColors.size };
+  } catch (e) {
+    setupError = setupError || ('GLTF: ' + (e.message ?? String(e)));
+    log('GLTF_ERROR ' + setupError);
   }
-  let box, quad, ground, shadowBox, shadowQuad, monkey, shadowMonkey;
-  let monkeyGeo = null; // set by loadSuzanneGltf() before the first frame
-  const attrLoc = n => gl.getAttribLocation(prog, n);
-  const aPos = attrLoc('position'), aNor = attrLoc('normal'), aFaceCol = attrLoc('faceColor');
-
-  // Per-frame main-pass counters (#87): reset in frame(), incremented
-  // only by drawMesh(). Shadow/depth passes (drawShadowMesh on PR #85)
-  // never touch these — the exclusion is here, not at publish time.
-  let frameDrawCalls = 0, frameTriangles = 0;
-  function drawMesh(mesh, offset, material, scale = 1) {
-    if (mesh.count % 3 !== 0)
-      throw new Error('drawMesh: index count ' + mesh.count + ' is not a multiple of 3');
-    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
-    const strideBytes = (mesh.strideFloats ?? 6) * 4;
-    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, strideBytes, 0);
-    gl.vertexAttribPointer(aNor, 3, gl.FLOAT, false, strideBytes, 12);
-    gl.enableVertexAttribArray(aPos); gl.enableVertexAttribArray(aNor);
-    if (mesh.perFace && aFaceCol !== -1) { // #129: box stride 36, faceColor at offset 24
-      gl.vertexAttribPointer(aFaceCol, 3, gl.FLOAT, false, strideBytes, 24);
-      gl.enableVertexAttribArray(aFaceCol);
-    } else if (aFaceCol !== -1) gl.disableVertexAttribArray(aFaceCol);
-    if (mesh.indexed) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
-    const model = new Float32Array(16); model[15] = 1;
-    model[0]=model[5]=model[10]=scale; model[12]=offset[0]; model[13]=offset[1]; model[14]=offset[2]; // scale then translate (offset is in world units)
-    gl.uniformMatrix4fv(uModel, false, model);
-    gl.uniform3f(uBase, ...material.baseColor);
-    gl.uniform1i(uUseFace, mesh.perFace ? 1 : 0); // #129: per-vertex faceColor for the box
-    gl.uniform1f(uMetal, material.metalness); gl.uniform1f(uRough, material.roughness);
-    if (mesh.indexed) gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
-    else gl.drawArrays(gl.TRIANGLES, 0, mesh.count); // non-indexed box: count = vertices
-    frameDrawCalls += 1; frameTriangles += mesh.count / 3;
-  }
-
-  function translation(offset, scale = 1) {
-    const model = new Float32Array(16); model[15] = 1;
-    model[0]=model[5]=model[10]=scale;
-    model[12]=offset[0]; model[13]=offset[1]; model[14]=offset[2];
-    return model;
-  }
-  function drawShadowMesh(mesh, offset, phasePrefix = 'shadow', scale = 1) {
-    // Dedicated shadow VAO + position-only stride-12 buffers: attrib
-    // state is isolated from the main pass, and no interleaved stride-24
-    // pointer is involved (a5ba210's disable-all loop on the shared
-    // default VAO still left shadow-box 0x502, Brady 8076936787).
-    // Sub-phase bisect: drain getError() between individual calls and
-    // return the first {code, phase} so the next iPhone paste names
-    // bindBuffer vs vertexAttribPointer vs drawElements.
-    let firstSubErr = null;
-    const subDrain = (sub) => {
-      let e;
-      while ((e = gl.getError()) !== gl.NO_ERROR) {
-        if (!firstSubErr) firstSubErr = { code: e, phase: `${phasePrefix}:${sub}` };
-      }
-    };
-    gl.bindVertexArray(shadowVAO);
-    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
-    subDrain('bindBuffer');
-    gl.vertexAttribPointer(dPos, 3, gl.FLOAT, false, 12, 0);
-    subDrain('vertexAttribPointer');
-    gl.enableVertexAttribArray(dPos);
-    subDrain('enableVertexAttribArray');
-    if (mesh.indexed) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo); subDrain('bindIndexBuffer'); }
-    gl.uniformMatrix4fv(dModel, false, translation(offset, scale));
-    subDrain('uniform');
-    if (mesh.indexed) { gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0); subDrain('drawElements'); }
-    else { gl.drawArrays(gl.TRIANGLES, 0, mesh.count); subDrain('drawArrays'); } // non-indexed box: count = vertices
-    gl.bindVertexArray(null);
-    return firstSubErr;
-  }
-
-  // Responsive drawing buffer (#100): size to the CSS layout box (CSS caps
-  // at 960px wide / 16:9 on phones, viewport meta makes the layout
-  // viewport the device width) times DPR (capped 2), and drive
-  // gl.viewport + perspective aspect from the real buffer, never a
-  // hard-coded 960x540. Without this, the box (centred at layout
-  // x=480 of a 960px canvas) sat past the fold on a 390px iPhone while
-  // only the quad's sliver showed — the phone pixel lane read the same
-  // 960x540 buffer as desktop and proved nothing about the phone view.
-  // Fall back to 960x540 if layout is not ready yet.
-  const canvasEl = document.querySelector('#gl');
-  function fitCanvas() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.floor((canvasEl.clientWidth || 960) * dpr));
-    const h = Math.max(1, Math.floor((canvasEl.clientHeight || 540) * dpr));
-    if (canvasEl.width !== w || canvasEl.height !== h) {
-      canvasEl.width = w; canvasEl.height = h;
-    }
-    gl.viewport(0, 0, w, h); // always: frame() calls this after the 1024 shadow pass
-  }
-  fitCanvas();
-  addEventListener('resize', fitCanvas);
-
-  gl.enable(gl.DEPTH_TEST);
-  let frames = 0, lastT = performance.now(), fps = 0, contextLost = false;
-  function frame() {
-    if (contextLost) return; // halted on webglcontextlost; restored restarts
-    const now = performance.now();
-    if (frames > 0 && now > lastT) fps = 1000 / (now - lastT);
-    lastT = now; frames++;
-    const viewProj = multiply(perspective(Math.PI/3, canvasEl.width / canvasEl.height, 0.1, 1000),
-                              lookAt(cameraPosition(), cam.target, [0,1,0]));
-    gl.uniformMatrix4fv(uViewProj, false, viewProj);
-    // First-error attribution: drain getError() after each pass/draw so a
-    // real-device 0x502 names its phase (shadow/box/quad/ground) instead of
-    // only surfacing as a bare hex at frame end.
-    const frameErrors = []; // every phase that raised, not just the first
-    const drain = (phase) => {
-      let e;
-      while ((e = gl.getError()) !== gl.NO_ERROR) {
-        if (!frameErrors.some(x => x.code === e && x.phase === phase))
-          frameErrors.push({ code: e, phase });
-      }
-    };
-    // Shadow pass (#144): all 6 cascades through the one M1 depth
-    // program / VAO / drawShadowMesh, each into its own 512^2 FBO
-    // with its own near/far. Sub-phase drains (#112) keep a first
-    // error named per phase instead of a lumped `shadow`.
-    for (let ci = 0; ci < CSM_COUNT; ci++) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo[ci]);
-      gl.viewport(0, 0, CSM_RES, CSM_RES);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); // both: color RB was left uninitialized on the texture path
-      drain('shadow-clear');
-      gl.useProgram(depthProg);
-      gl.uniformMatrix4fv(dShadowVP, false, cascadeVP[ci]);
-      const boxErr = drawShadowMesh(shadowBox, [0,0,0], 'shadow-box');
-      if (boxErr && !frameErrors.some(x => x.code === boxErr.code && x.phase === boxErr.phase)) frameErrors.push(boxErr);
-      drain('shadow-box');
-      const quadErr = drawShadowMesh(shadowQuad, [1.6,0,0], 'shadow-quad');
-      if (quadErr && !frameErrors.some(x => x.code === quadErr.code && x.phase === quadErr.phase)) frameErrors.push(quadErr);
-      drain('shadow-quad');
-      if (shadowMonkey) {
-        const monkeyErr = drawShadowMesh(shadowMonkey, monkeyGeo.offset, 'shadow-monkey', MONKEY_SCALE);
-        if (monkeyErr && !frameErrors.some(x => x.code === monkeyErr.code && x.phase === monkeyErr.phase)) frameErrors.push(monkeyErr);
-        drain('shadow-monkey');
-      }
-      // Blit the depth renderbuffer into the samplable cascade texture.
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, shadowFbo[ci]);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, shadowTexFbo[ci]);
-      gl.blitFramebuffer(0, 0, CSM_RES, CSM_RES, 0, 0, CSM_RES, CSM_RES, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
-      drain('shadow-blit');
-    }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    fitCanvas();
-    gl.useProgram(prog);
-    for (let ci = 0; ci < CSM_COUNT; ci++) {
-      gl.activeTexture(gl.TEXTURE0 + ci);
-      gl.bindTexture(gl.TEXTURE_2D, shadowTex[ci]);
-    }
-    frameDrawCalls = 0; frameTriangles = 0; // per-frame main-pass count; shadow pass excluded
-    gl.clearColor(0.02, 0.04, 0.12, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    drawMesh(box, [0,0,0], { baseColor: [1,1,1], metalness: 0.9, roughness: 0.4 }); // #129: baseColor unused — per-face colors via faceColor
-    drain('box');
-    drawMesh(quad, [1.6,0,0], { baseColor: [0.1,0.55,0.5], metalness: 0.0, roughness: 0.5 });
-    drain('quad');
-    if (monkey) { // Suzanne, left of the cube, violet metallic PBR
-      drawMesh(monkey, monkeyGeo.offset, MONKEY_MATERIAL, MONKEY_SCALE);
-      drain('monkey');
-    }
-    // Negative-control hook for scripts/integration-check.mjs: ?drop=ground
-    // skips the ground draw only; default path (no query) is unchanged.
-    if (new URLSearchParams(location.search).get('drop') !== 'ground') {
-      drawMesh(ground, [0,0,0], { baseColor: [0.25,0.28,0.22], metalness: 0.0, roughness: 0.95 });
-      drain('ground');
-    }
-    // Every phase that raised must fail the contract, not just the first.
-    const ok = frameErrors.length === 0;
-    const firstErr = frameErrors[0] ?? null;
-    const errStr = e => 'GL error 0x' + e.code.toString(16) + ' (' + e.phase + ')';
-    result.drawCalls = frameDrawCalls; result.triangles = frameTriangles;
-    result.ok = ok; result.fps = Math.round(fps); result.frames = frames;
-    // Mirror window.__lumen.error so the frame-30 DEMO_JSON paste carries the
-    // GL error hex + phase instead of a bare ok:false (#100 real-device leg).
-    // result.errors carries every phase — shadow-box alone no longer hides
-    // whether box/quad/ground also raised on the real device.
-    result.error = ok ? null : errStr(firstErr);
-    result.errors = frameErrors.map(errStr);
-    // Debug contract (cf. ForwardPlusRenderer.installDebugGlobals):
-    // publish counted main-pass values every frame; shadow pass excluded.
-    window.__lumen = { fps: Math.round(fps), drawCalls: frameDrawCalls,
-      frame: frames, triangles: frameTriangles, ok, shadow: true, csm: CSM_COUNT,
-      error: ok ? null : errStr(firstErr), errors: result.errors,
-      monkey: window.__lumenMonkey ?? null };
-    window.__lumenFps = Math.round(fps);
-    window.__lumenDrawCalls = frameDrawCalls;
-    window.__lumenFrame = frames;
-    window.__lumenTriangles = frameTriangles;
-    if (frames === 30) {
-      window.__lumenDemo__ = result;
-      log('DEMO_JSON ' + JSON.stringify(result));
-      log('PERF_JSON ' + JSON.stringify({ fps: result.fps, drawCalls: frameDrawCalls,
-        triangles: frameTriangles, ok, browser: result.browser,
-        budget: { desktopFps: 60, mobileFps: 30, maxDrawCalls: 100 },
-        device: 'pending Brady manual run (desktop Chrome + iPhone)' }));
-    }
+  if (setupError || !renderer) {
+    window.__lumen = { fps: 0, drawCalls: 0, frame: 0, triangles: 0, ok: false, error: setupError };
+    window.__lumenFps = 0; window.__lumenDrawCalls = 0;
+    window.__lumenFrame = 0; window.__lumenTriangles = 0;
+    log('SETUP_ERROR ' + setupError);
+  } else {
+    log('READY ' + api + '=' + result.webgl2);
     requestAnimationFrame(frame);
   }
-  // Load Suzanne through the glTF loader, then init meshes and start.
-  // A loader failure publishes ok:false instead of starting without
-  // the monkey — the headless gate must see the loader, not a fallback.
-  (async () => {
-    try {
-      monkeyGeo = await loadSuzanneGltf();
-      initMeshes();
-    } catch (e) {
-      setupError = setupError || ('GLTF: ' + (e.message ?? String(e)));
-      log('GLTF_ERROR ' + setupError);
-    }
-    if (setupError) {
-      window.__lumen = { fps: 0, drawCalls: 0, frame: 0, triangles: 0, ok: false, error: setupError };
-      window.__lumenFps = 0; window.__lumenDrawCalls = 0;
-      window.__lumenFrame = 0; window.__lumenTriangles = 0;
-      log('SETUP_ERROR ' + setupError);
-    } else {
-      requestAnimationFrame(frame);
-    }
-  })();
+})();
 
-  // Context loss (#93): preventDefault so the context can be restored,
-  // stop the loop, publish ok:false; restored re-inits meshes (buffers
-  // are deleted with the context) and restarts the loop.
-  const canvas = document.querySelector('#gl');
-  canvas.addEventListener('webglcontextlost', e => {
-    e.preventDefault(); contextLost = true;
-    window.__lumen = { fps: 0, drawCalls: 0, frame: frames, triangles: 0, ok: false, error: 'webglcontextlost' };
-    log('WEBGLCONTEXTLOST');
-  });
-  canvas.addEventListener('webglcontextrestored', () => {
-    contextLost = false; initMeshes();
-    gl.enable(gl.DEPTH_TEST); fitCanvas();
-    log('WEBGLCONTEXTRESTORED — meshes re-initialised');
-    requestAnimationFrame(frame);
-  });
+canvas.addEventListener('webglcontextlost', e => {
+  e.preventDefault(); contextLost = true;
+  window.__lumen = { fps: 0, drawCalls: 0, frame: frames, triangles: 0, ok: false, error: 'webglcontextlost' };
+  log('WEBGLCONTEXTLOST');
+});
+canvas.addEventListener('webglcontextrestored', () => {
+  contextLost = false;
+  log('WEBGLCONTEXTRESTORED');
+  requestAnimationFrame(frame);
+});
 
-  // Input: single-pointer drag orbits, two-pointer pinch dollies,
-  // wheel dollies, arrows orbit, reset button. Pointer Events cover
-  // mouse and touch alike (#79 mobile leg); touch-action:none on the
-  // canvas keeps the browser from stealing gestures.
-  const pointers = new Map();
-  let drag = null, pinchDist = 0;
-  const pinchDistance = () => {
-    const [a, b] = [...pointers.values()];
-    return Math.hypot(a.x - b.x, a.y - b.y);
-  };
-  canvas.addEventListener('pointerdown', e => {
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    canvas.setPointerCapture(e.pointerId);
-    if (pointers.size === 1) drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
-    if (pointers.size === 2) { drag = null; pinchDist = pinchDistance(); }
-  });
-  canvas.addEventListener('pointermove', e => {
-    if (!pointers.has(e.pointerId)) return;
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 2) {
-      const d = pinchDistance();
-      if (pinchDist > 0 && d > 0) {
-        cam.distance = Math.min(100, Math.max(0.5, cam.distance * (pinchDist / d)));
-      }
-      pinchDist = d;
-      return;
-    }
-    if (!drag || e.pointerId !== drag.id) return;
-    cam.azimuth -= (e.clientX - drag.x) * 0.005;
-    cam.polar = Math.min(Math.PI - 1e-3, Math.max(1e-3, cam.polar - (e.clientY - drag.y) * 0.005));
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
-  });
-  const endPointer = e => {
-    pointers.delete(e.pointerId);
-    if (drag?.id === e.pointerId) drag = null;
-    if (pointers.size === 1) {
-      const [p] = [...pointers.values()];
-      drag = { id: [...pointers.keys()][0], x: p.x, y: p.y };
-    }
-  };
-  canvas.addEventListener('pointerup', endPointer);
-  canvas.addEventListener('pointercancel', endPointer);
-  canvas.addEventListener('wheel', e => {
-    e.preventDefault();
-    cam.distance = Math.min(100, Math.max(0.5, cam.distance * (e.deltaY > 0 ? 1.1 : 0.9)));
-  }, { passive: false });
-  addEventListener('keydown', e => {
-    if (e.key === 'ArrowLeft') cam.azimuth += 0.1;
-    if (e.key === 'ArrowRight') cam.azimuth -= 0.1;
-    if (e.key === 'ArrowUp') cam.polar = Math.max(1e-3, cam.polar - 0.1);
-    if (e.key === 'ArrowDown') cam.polar = Math.min(Math.PI - 1e-3, cam.polar + 0.1);
-  });
-  document.querySelector('#reset').addEventListener('click', () => {
-    cam.distance = 5; cam.polar = Math.PI/2; cam.azimuth = 0; });
-  document.querySelector('#tier1').addEventListener('click', async () => {
-    const probe = await window.__lumenWebGPUProbe();
-    result.webgpu = probe.present ? 'present' : 'absent';
-    log('WEBGPU_JSON ' + JSON.stringify(probe));
-  });
-  log('READY webgl2=' + result.webgl2);
-}
+// Input: drag orbit, pinch dolly, wheel, arrows, reset, tier1 probe.
+const pointers = new Map();
+let drag = null, pinchDist = 0;
+const pinchDistance = () => {
+  const [a, b] = [...pointers.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y);
+};
+canvas.addEventListener('pointerdown', e => {
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  canvas.setPointerCapture(e.pointerId);
+  if (pointers.size === 1) drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  if (pointers.size === 2) { drag = null; pinchDist = pinchDistance(); }
+});
+canvas.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const d = pinchDistance();
+    if (pinchDist > 0 && d > 0)
+      cam.distance = Math.min(100, Math.max(0.5, cam.distance * (pinchDist / d)));
+    pinchDist = d;
+    return;
+  }
+  if (!drag || e.pointerId !== drag.id) return;
+  cam.azimuth -= (e.clientX - drag.x) * 0.005;
+  cam.polar = Math.min(Math.PI - 1e-3, Math.max(1e-3, cam.polar - (e.clientY - drag.y) * 0.005));
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+});
+const endPointer = e => {
+  pointers.delete(e.pointerId);
+  if (drag?.id === e.pointerId) drag = null;
+  if (pointers.size === 1) {
+    const [p] = [...pointers.values()];
+    drag = { id: [...pointers.keys()][0], x: p.x, y: p.y };
+  }
+};
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  cam.distance = Math.min(100, Math.max(0.5, cam.distance * (e.deltaY > 0 ? 1.1 : 0.9)));
+}, { passive: false });
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft') cam.azimuth += 0.1;
+  if (e.key === 'ArrowRight') cam.azimuth -= 0.1;
+  if (e.key === 'ArrowUp') cam.polar = Math.max(1e-3, cam.polar - 0.1);
+  if (e.key === 'ArrowDown') cam.polar = Math.min(Math.PI - 1e-3, cam.polar + 0.1);
+});
+document.querySelector('#reset').addEventListener('click', () => {
+  cam.distance = 5; cam.polar = Math.PI/2; cam.azimuth = 0; });
+document.querySelector('#tier1').addEventListener('click', async () => {
+  const probe = await window.__lumenWebGPUProbe();
+  result.webgpu = probe.present ? 'present' : 'absent';
+  log('WEBGPU_JSON ' + JSON.stringify(probe));
+});
 </script>
 <footer class="site-footer">Lumen Engine &mdash; <a href="https://bradylangdale.github.io/lumen-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/lumen-engine">GitHub</a></footer>
 </body></html>

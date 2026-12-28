@@ -25,12 +25,11 @@ export const MIGRATED = [
   'apps/web/m5-demo.html',
   'apps/web/m2-ssao-demo.html',
   'apps/web/m2-demo.html',
-];
-
-// Remaining #204 migration debt (each moves to MIGRATED as it lands).
-export const UNMIGRATED = [
   'apps/web/demo.html',
 ];
+
+// Remaining #204 migration debt: none — all demos migrated.
+export const UNMIGRATED = [];
 
 const RAW_LANE = [
   [/navigator\.gpu/, 'navigator.gpu'],
