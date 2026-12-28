@@ -13,7 +13,7 @@ const SHELL_URLS = [
   'sw.js',
   'docs-theme.css',
   'demos/smoke/index.html',
-  'demos/smoke/shared.js',
+  'demos/smoke/engine.js',
   'demos/smoke/suzanne.gltf',
   'demos/smoke/Suzanne.bin',
   'icons/icon-192.png',
