@@ -10,7 +10,12 @@
 //      killed (page.setOffline) and the start_url demo reloads from the
 //      precache with __lumenTriangles == 3952 and __lumenDrawCalls == 4;
 //   4. shell first paint does not block on Pyodide: no pyodide request
-//      is seen before the demo reports ready.
+//      is seen before the demo reports ready;
+//   5. install leg gated: install() is safe with no prompt, then a synthetic
+//      beforeinstallprompt is captured and install() calls prompt();
+//   6. Pyodide warm load reported: the M0 pyodide demo is run twice and the
+//      second (warm) worker load must be < 2 s;
+//   7. online + offline screenshots saved next to --out (CI artifact).
 //   node scripts/pwa-check.mjs [--site _site] [--out pwa-check.json]
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -97,6 +102,32 @@ try {
   }
   if (pyodideBeforeReady.length) fail(`pyodide requested before ready: ${pyodideBeforeReady.join(', ')}`);
 
+  // --- install leg: headless Chrome never fires a real beforeinstallprompt
+  // (no installable-criteria prompt UI), so gate the capture/call path with
+  // a synthetic event carrying a stub prompt(). No-prompt install() must be
+  // a safe false; after the event, deferredPrompt is set and install()
+  // returns true and calls prompt(). Standalone context itself cannot be
+  // launched headless — manifest display=standalone (checked above) plus
+  // start_url counters online/offline are the standalone proof.
+  const install = await page.evaluate(() => {
+    const initialDeferred = window.__lumenPwa.deferredPrompt != null;
+    const before = initialDeferred ? null : window.__lumenPwa.install();
+    let called = false;
+    const ev = new Event('beforeinstallprompt');
+    ev.prompt = () => { called = true; };
+    window.dispatchEvent(ev);
+    const captured = window.__lumenPwa.deferredPrompt === ev;
+    const ret = window.__lumenPwa.install();
+    return { initialDeferred, noPromptReturned: before, captured, installReturned: ret, promptCalled: called };
+  });
+  if (install.noPromptReturned !== null && install.noPromptReturned !== false) fail(`install() with no prompt returned ${install.noPromptReturned}`);
+  if (!install.captured) fail('beforeinstallprompt not captured into __lumenPwa.deferredPrompt');
+  if (install.installReturned !== true) fail('install() after capture did not return true');
+  if (!install.promptCalled) fail('install() did not call deferredPrompt.prompt()');
+
+  const shotDir = out.includes('/') ? out.slice(0, out.lastIndexOf('/') + 1) : '';
+  await page.screenshot({ path: `${shotDir}pwa-smoke-online.png` }).catch((e) => fail(`online screenshot: ${e.message}`));
+
   // --- offline: kill network after first load, reload the shell ---
   // Wait for the worker to activate and precache before cutting network.
   await page.evaluate(() => navigator.serviceWorker.ready);
@@ -116,8 +147,24 @@ try {
   if (offline.triangles !== online.triangles) fail(`offline triangles=${offline.triangles} != online ${online.triangles}`);
   if (offline.drawCalls !== online.drawCalls) fail(`offline drawCalls=${offline.drawCalls} != online ${online.drawCalls}`);
   await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await page.screenshot({ path: `${shotDir}pwa-smoke-offline.png` }).catch((e) => fail(`offline screenshot: ${e.message}`));
 
-  record.report = { online, offline, manifest: { name: m.name, display: m.display, start_url: m.start_url, icons: sizes } };
+  // --- Pyodide warm load: run the M0 pyodide demo twice in this browser;
+  // the second run is warm (CDN HTTP cache populated by the first). Report
+  // both worker-side loadMs; the warm one must be < 2 s.
+  const pyodideRun = async () => {
+    await page.goto(`${base}/demos/m0/pyodide.html`, { waitUntil: 'domcontentloaded', timeout: 120000 });
+    await page.waitForFunction(() => window.__lumenPyodide__ !== undefined, { timeout: 120000 });
+    return page.evaluate(() => ({ ok: window.__lumenPyodide__.ok, loadMs: window.__lumenPyodide__.loadMs, onePlusOne: window.__lumenPyodide__['1+1'], error: window.__lumenPyodide__.error }));
+  };
+  const pyodideCold = await pyodideRun();
+  const pyodideWarm = await pyodideRun();
+  if (!pyodideCold.ok) fail(`pyodide cold run failed: ${pyodideCold.error}`);
+  if (pyodideCold.onePlusOne !== 2) fail(`pyodide cold 1+1=${pyodideCold.onePlusOne}`);
+  if (!pyodideWarm.ok) fail(`pyodide warm run failed: ${pyodideWarm.error}`);
+  if (pyodideWarm.loadMs == null || pyodideWarm.loadMs >= 2000) fail(`pyodide warm loadMs=${pyodideWarm.loadMs} not < 2000`);
+
+  record.report = { online, offline, install, pyodide: { cold: pyodideCold, warm: pyodideWarm }, manifest: { name: m.name, display: m.display, start_url: m.start_url, icons: sizes, standaloneNote: 'headless: no installed-window launch; display=standalone + start_url counters online/offline' } };
 } catch (e) {
   fail(String(e?.message ?? e));
 } finally {
