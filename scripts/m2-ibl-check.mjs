@@ -134,6 +134,22 @@ function decodePng(buf) {
 // where the surface actually flushes. Same order as runWebGPU:
 // sample() first (unlocks presentation), then wait for presents.
 async function runPresented(browser, rough) {
+  const first = await runPresentedOnce(browser, rough);
+  // A cold SwiftShader enumeration can still miss the first load even
+  // after a warmup that never landed (CI: warmup 32 attempts, then
+  // glossy initError `no adapter`). One fresh page gives the GPU
+  // process a second chance before declaring the leg dead.
+  if (first.failures.some((f) => f.includes('glError=no adapter'))) {
+    console.log(`presented rough=${rough}: retrying once after no-adapter init`);
+    const second = await runPresentedOnce(browser, rough);
+    if (second.ok) return second;
+    second.failures.push(`first attempt: ${first.failures.join('; ')}`);
+    return second;
+  }
+  return first;
+}
+
+async function runPresentedOnce(browser, rough) {
   const page = await browser.newPage();
   await page.setViewport({ width: 1000, height: 1000 });
   const entry = { rough, ok: false, failures: [], presentedMeanLum: null };
@@ -273,7 +289,8 @@ async function warmWebGPU(browser, baseUrl) {
       window.__warm = result;
     });
     const warm = await page.evaluate(() => window.__warm ?? null);
-    console.log(`webgpu warmup: ${JSON.stringify(warm)}`);
+    const ua = await page.evaluate(() => navigator.userAgent).catch(() => null);
+    console.log(`webgpu warmup: ${JSON.stringify(warm)} ua=${ua}`);
     if (!warm?.adapter || !warm?.device) {
       console.log('webgpu warmup: NO adapter/device — glossy leg starts cold');
     }

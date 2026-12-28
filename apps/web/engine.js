@@ -405,10 +405,10 @@ class WebGPURenderer {
         // Cold SwiftShader/Dawn ICD enumeration in CI can return null for
         // several seconds (the m2-ibl presented legs failed with
         // initError/init=adapter while the warmup's 3×500ms budget gave
-        // up). Retry with capped backoff until a 30s deadline instead of
+        // up). Retry with capped backoff until a 60s deadline instead of
         // a fixed 3 attempts — a null adapter is cold start, not "no GPU".
         if (!adapter) {
-            const deadline = Date.now() + 30000;
+            const deadline = Date.now() + 60000;
             let delay = 500;
             while (!adapter && Date.now() < deadline) {
                 try {
