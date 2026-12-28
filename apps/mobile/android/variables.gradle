@@ -1,7 +1,10 @@
 ext {
+    // #196: cap add android generated compileSdk 37, but the SDK repo
+    // publishes no plain platforms;android-37 (only 37.2 / beta /
+    // canary), so pin 36 until a plain 37 ships.
     minSdkVersion = 26
-    compileSdkVersion = 37
-    targetSdkVersion = 37
+    compileSdkVersion = 36
+    targetSdkVersion = 36
     androidxActivityVersion = '1.13.0'
     androidxAppCompatVersion = '1.8.0'
     androidxCoordinatorLayoutVersion = '1.3.0'
