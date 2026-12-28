@@ -272,8 +272,8 @@ def theme_demos(out):
         # plain static hosting resolves nothing, so per-demo special
         # cases silently 404'd the smoke demo (#46) the same way
         # #187 did for physics. Import presence drives the copy.
-        for sibling in ("shared.js", "engine.js"):
-            if re.search(rf"""from\s+['"]\./{re.escape(sibling)}['"]""", text):
+        for sibling in ("shared.js", "engine.js", "physics.js"):
+            if re.search(rf"""['"]\./{re.escape(sibling)}['"]""", text):
                 asset = ROOT / "apps/web" / sibling
                 if asset.exists():
                     shutil.copyfile(asset, dpath.parent / sibling)
@@ -293,7 +293,7 @@ def theme_demos(out):
                 src_py = ROOT / "examples" / py_name
                 if src_py.exists():
                     shutil.copyfile(src_py, dpath.parent / py_name)
-        if src == "apps/web/physics-demo.html":
+        if src == "apps/web/physics-demo.html" or "./physics.js" in text:
             # physics-demo imports './vendor/rapier3d/rapier.js'
             # relative to its own dir — copy the vendor tree alongside
             # the themed copy.

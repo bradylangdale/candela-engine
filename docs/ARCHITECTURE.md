@@ -40,18 +40,34 @@ No full path tracing in v1 — probes + bake is what survives mobile.
 
 ## Physics
 
-- Rapier (`@dimforge/rapier`, WASM) world, fixed-step (60 Hz default)
-  accumulator; render interpolates between steps.
-- Engine-facing: `Body`, `Collider`, `Joint`, `PhysicsWorld`,
-  `CollisionEvent` (subscribe via Python or TS).
-- Broadphase: Rapier BVH; narrowphase: sphere/box/capsule/cylinder
-  colliders, CCD toggle for fast movers.
+- Rapier (`@dimforge/rapier3d`, WASM) world in `packages/physics`,
+  fixed-step (60 Hz default) accumulator; render interpolates
+  position + orientation (slerp) between steps.
+- Full surface (#217): dynamic/fixed/kinematic bodies; box, sphere,
+  capsule, cylinder, cone, rounded variants, convex hull, trimesh,
+  heightfield, segment/triangle/polyline/halfspace shapes; quaternion
+  + euler pose, linear/angular velocity, forces/torques/impulses
+  (incl. at point), gravity scale, damping, CCD, sleep/wake,
+  mass/density/inertia, friction/restitution, sensors, collision
+  groups; impulse + multibody joints (fixed/revolute/prismatic/
+  spherical/rope/spring/generic) with limits and motors; ray/shape
+  casts and point projection; collision/contact-force/sensor events.
+- `apps/web/physics.js` is generated from `packages/physics` by
+  `scripts/build-physics-web.mjs` (sync-checked, like `engine.js`)
+  importing the vendored Rapier build.
 
 ## Python bridge
 
 - Pyodide in a dedicated Web Worker; engine exposes a `lumen` module:
   `scene.spawn("box", ...)`, `obj.position`, `physics.add_body(...)`,
   `input.on(...)`, `animate` callbacks registered as tick handlers.
+- Physics is the real engine (#217): Rapier is co-located in the
+  worker (imports `physics.js` beside the page), injected into
+  Pyodide as a synchronous backend, and the Python prelude delegates
+  every `lumen.physics` call to it. No Python-side sim twin; if the
+  backend is missing, physics calls raise instead of faking it.
+  Synchronous API preserved, no per-call host round-trips, same
+  vendored assets on static hosting/PWA/Tauri/Capacitor.
 - Scripts run on `load`, `tick`, `event` — never block the render
   thread; bridge uses postMessage + typed-array transfer for vectors.
 - Dev: hot-reload `.py` files from `examples/`; production: scripts

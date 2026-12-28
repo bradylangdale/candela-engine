@@ -629,6 +629,62 @@ export function rotationY(angle: any) {
   return m;
 }
 
+/** Column-major rotation about X (radians). */
+export function rotationX(angle: any) {
+  const c = Math.cos(angle),
+    s = Math.sin(angle);
+  const m = new Float32Array(16);
+  m[0] = 1;
+  m[5] = c;
+  m[6] = s;
+  m[9] = -s;
+  m[10] = c;
+  m[15] = 1;
+  return m;
+}
+
+/** Column-major rotation about Z (radians). */
+export function rotationZ(angle: any) {
+  const c = Math.cos(angle),
+    s = Math.sin(angle);
+  const m = new Float32Array(16);
+  m[0] = c;
+  m[1] = s;
+  m[4] = -s;
+  m[5] = c;
+  m[10] = 1;
+  m[15] = 1;
+  return m;
+}
+
+/** Column-major rotation matrix from quaternion [x, y, z, w] (#217). */
+export function rotationFromQuat(q: any) {
+  const [x, y, z, w] = q;
+  const m = new Float32Array(16);
+  m[0] = 1 - 2 * (y * y + z * z);
+  m[1] = 2 * (x * y + z * w);
+  m[2] = 2 * (x * z - y * w);
+  m[4] = 2 * (x * y - z * w);
+  m[5] = 1 - 2 * (x * x + z * z);
+  m[6] = 2 * (y * z + x * w);
+  m[8] = 2 * (x * z + y * w);
+  m[9] = 2 * (y * z - x * w);
+  m[10] = 1 - 2 * (x * x + y * y);
+  m[15] = 1;
+  return m;
+}
+
+/** Model matrix: translation * quaternion rotation * scale (#217). */
+export function modelMatrixQuat(position: any, quat: any, scaleVec: any) {
+  const sv = Array.isArray(scaleVec)
+    ? scaleVec
+    : [scaleVec, scaleVec, scaleVec];
+  return multiply(
+    translation(position[0], position[1], position[2]),
+    multiply(rotationFromQuat(quat), scale(sv[0], sv[1], sv[2])),
+  );
+}
+
 /** Column-major scale matrix. */
 export function scale(x: any, y: any, z: any) {
   const m = new Float32Array(16);

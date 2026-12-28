@@ -88,6 +88,28 @@ const LANES = {
 async function capture(browser, lane) {
   const page = await browser.newPage();
   await page.setViewport(LANES[lane].viewport);
+  // Offline/sandboxed runners: LUMEN_PYODIDE_DIR points at a local
+  // pyodide npm package; CDN requests are served from it (#217).
+  const pyodideDir = process.env.LUMEN_PYODIDE_DIR;
+  if (pyodideDir) {
+    await page.setRequestInterception(true);
+    page.on('request', (req) => {
+      const url = req.url();
+      const prefix = 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full/';
+      if (url.startsWith(prefix)) {
+        const file = join(pyodideDir, url.slice(prefix.length).split(/[?#]/)[0]);
+        if (existsSync(file)) {
+          const type = file.endsWith('.wasm') ? 'application/wasm'
+            : file.endsWith('.json') ? 'application/json'
+            : file.endsWith('.zip') ? 'application/zip'
+            : 'text/javascript';
+          req.respond({ status: 200, contentType: type, headers: { 'Access-Control-Allow-Origin': '*' }, body: readFileSync(file) });
+          return;
+        }
+      }
+      req.continue();
+    });
+  }
   const entry = { name: `m4-${lane}`, lane, viewport: LANES[lane].viewport, ok: false, failures: [], lumen: null };
   try {
     await page.goto(`${base}/apps/web/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });

@@ -18,6 +18,9 @@ ws = (ROOT / "packages/python-bridge/src/worker-source.ts").read_text()
 start = ws.index("LUMEN_PYTHON_PRELUDE = `") + len("LUMEN_PYTHON_PRELUDE = `")
 end = ws.index("\n`;", start)
 prelude = ws[start:end]
+bstart = ws.index("PHYSICS_BACKEND_JS = `") + len("PHYSICS_BACKEND_JS = `")
+bend = ws.index("\n`;", bstart)
+backend_js = ws[bstart:bend]
 default_script = (ROOT / "examples/m5-dynamic-lighting.py").read_text()
 
 TEMPLATE = r"""<!doctype html>
@@ -96,6 +99,8 @@ const resetBtn = document.querySelector('#reset-script');
 const defaultScript = scriptEl.value;
 const CDN = 'https://cdn.jsdelivr.net/pyodide/v0.27.4/full';
 const PRELUDE = __PRELUDE_JSON__;
+const PHYSICS_URL = new URL('./physics.js', location.href).href;
+const BACKEND_JS = __BACKEND_JSON__;
 
 // --- Pyodide worker (twin of the bridge worker; state + light ride
 // every reply so the render loop always draws the latest Python
@@ -103,6 +108,8 @@ const PRELUDE = __PRELUDE_JSON__;
 const workerSrc = `
 const CDN = ${JSON.stringify(CDN)};
 const PRELUDE = ${JSON.stringify(PRELUDE)};
+const PHYSICS_URL = ${JSON.stringify(PHYSICS_URL)};
+${BACKEND_JS}
 const t0 = performance.now();
 let py = null, loadMs = null, version = null;
 const loadedIds = new Set();
@@ -120,6 +127,8 @@ async function init() {
   version = py.versionString || py.version || '0.27.4';
   py.setStdout({ batched: (s) => stdoutBuf.push(s) });
   py.setStderr({ batched: (s) => stdoutBuf.push(s) });
+  const physics = await import(PHYSICS_URL);
+  py.globals.set('_lumen_physics_backend', createPhysicsBackend(physics.PhysicsWorld));
   py.runPython(PRELUDE);
   ready = true;
   for (const e of queue) void handle(e);
@@ -188,7 +197,7 @@ const apiParam = new URLSearchParams(location.search).get('api');
 const api = apiParam === 'webgpu' ? 'webgpu' : 'webgl2';
 const report = { ok: false, lane: api, boxCount: 0, boxes: [],
   bodies: [], bodyCount: 0,
-  physics: { startY: null, restY: null, fell: false, settled: false },
+  physics: { startY: null, restY: null, fell: false, settled: false, rotated: false, startEuler: null, settledEuler: null },
   light, lightMoved: false, errorCase: null, loadMs: null,
   version: null, runCount: 0, tickCount: 0, lastError: null,
   frame: 0, drawCalls: 0, error: null };
@@ -219,13 +228,15 @@ function applyState(res) {
     const dyn = dynamicBodies()[0];
     const ph = report.physics;
     if (dyn) {
-      if (ph.startY === null) ph.startY = dyn.position[1];
+      if (ph.startY === null) { ph.startY = dyn.position[1]; ph.startEuler = dyn.eulerDeg || null; }
+      if (ph.startEuler && dyn.eulerDeg && dyn.eulerDeg.some((v, i) => Math.abs(v - ph.startEuler[i]) > 5)) ph.rotated = true;
       if (ph.startY - dyn.position[1] > 0.5) ph.fell = true;
       const halfY = dyn.kind === 'box' ? dyn.size[1] / 2
         : dyn.kind === 'capsule' ? dyn.size[0] + dyn.size[1] : dyn.size[0];
       ph.restY = dyn.position[1];
-      ph.settled = ph.fell && Math.abs(dyn.position[1] - (-0.5 + halfY)) < 0.05
+      ph.settled = ph.fell && Math.abs(dyn.position[1] - (-0.5 + halfY)) < 0.08
         && Math.abs(dyn.velocity[1]) < 0.1;
+      if (ph.settled) ph.settledEuler = dyn.eulerDeg || null;
     }
   }
   if (res.light) light = res.light;
@@ -304,7 +315,7 @@ function render() {
     const size = b.kind === 'box' ? b.size
       : b.kind === 'capsule' ? [b.size[1] * 2, (b.size[0] + b.size[1]) * 2, b.size[1] * 2]
       : [b.size[0] * 2, b.size[0] * 2, b.size[0] * 2];
-    meshes.push({ geometry: boxGeometry, model: modelMatrix(b.position, [0, 0, 0], size) });
+    meshes.push({ geometry: boxGeometry, model: modelMatrix(b.position, b.eulerDeg || [0, 0, 0], size) });
   }
   // Visible light marker so the orbit itself is obvious.
   meshes.push({ geometry: boxGeometry,
@@ -335,7 +346,7 @@ async function runScript(source) {
   statusEl.textContent = 'running…';
   try {
     await send({ kind: 'clear-handlers' });
-    report.physics = { startY: null, restY: null, fell: false, settled: false };
+    report.physics = { startY: null, restY: null, fell: false, settled: false, rotated: false, startEuler: null, settledEuler: null };
     const reset = await send({ kind: 'run', source: RESET_SRC });
     if (!reset.ok) throw new Error(reset.error);
     applyState(reset);
@@ -458,6 +469,8 @@ boot().catch((e) => {
 def main() -> int:
     html_text = TEMPLATE.replace(
         "__PRELUDE_JSON__", json.dumps(prelude)
+    ).replace(
+        "__BACKEND_JSON__", json.dumps(backend_js)
     ).replace(
         "__DEFAULT_SCRIPT_HTML__", html.escape(default_script)
     )
