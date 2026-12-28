@@ -40,9 +40,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install puppeteer-core
         run: npm install --no-save --no-package-lock puppeteer-core
-      # frontendDist is staged by the package scripts (dev/build) and by
-      # beforeDevCommand/beforeBuildCommand in tauri.conf.json, so a fresh
-      # clone needs no manual `node scripts/stage-tauri-dist.mjs` step.
+      # Local dev/build stage frontendDist via the package scripts and
+      # beforeDevCommand/beforeBuildCommand in tauri.conf.json, but those
+      # only fire through the tauri CLI — a bare `cargo check` below still
+      # expands generate_context!() against ../dist, so stage explicitly
+      # first or it panics "frontendDist ../dist doesn't exist".
+      - name: Stage frontendDist tree (apps/web + sibling assets)
+        run: node scripts/stage-tauri-dist.mjs
       - name: Shell type-checks
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Build Windows bundle
