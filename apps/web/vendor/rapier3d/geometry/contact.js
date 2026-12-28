@@ -1,4 +1,4 @@
-import { VectorOps, scratchBuffer } from "../math";
+import { VectorOps, scratchBuffer } from "../math.js";
 /**
  * The contact info between two shapes.
  */

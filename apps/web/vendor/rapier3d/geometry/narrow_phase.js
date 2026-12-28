@@ -1,5 +1,5 @@
-import { RawNarrowPhase } from "../raw";
-import { VectorOps, scratchBuffer } from "../math";
+import { RawNarrowPhase } from "../raw.js";
+import { VectorOps, scratchBuffer } from "../math.js";
 /**
  * The narrow-phase used for precise collision-detection.
  *

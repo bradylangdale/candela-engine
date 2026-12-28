@@ -1,8 +1,8 @@
-import { RawImpulseJointSet } from "../raw";
-import { Coarena } from "../coarena";
+import { RawImpulseJointSet } from "../raw.js";
+import { Coarena } from "../coarena.js";
 import { ImpulseJoint,
 // #endif
- } from "./impulse_joint";
+ } from "./impulse_joint.js";
 /**
  * A set of joints.
  *

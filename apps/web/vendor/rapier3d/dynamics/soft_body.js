@@ -1,6 +1,6 @@
-import { RawSoftBodyBuilder, RawSoftBodyMaterial, RawSoftRecoverySettings, } from "../raw";
-import { RotationOps, VectorOps, scratchBuffer } from "../math";
-import { ColliderDesc } from "../geometry";
+import { RawSoftBodyBuilder, RawSoftBodyMaterial, RawSoftRecoverySettings, } from "../raw.js";
+import { RotationOps, VectorOps, scratchBuffer } from "../math.js";
+import { ColliderDesc } from "../geometry/index.js";
 /**
  * The constitutive model of a soft body's cells (triangles in 2D, tetrahedra in 3D).
  */

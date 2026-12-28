@@ -1,4 +1,4 @@
-import { RawJointAxis, RawJointType, } from "../raw";
+import { RawJointAxis, RawJointType, } from "../raw.js";
 export class MultibodyJoint {
     constructor(rawSet, handle) {
         this.rawSet = rawSet;

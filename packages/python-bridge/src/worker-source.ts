@@ -242,6 +242,33 @@ class _LumenInput:
         """Drop all input handlers (dev hot reload, #178)."""
         self._handlers.clear()
 
+class _LumenLight:
+    """Key-light state backing lumen.light (M4-4 light playground).
+    Scripts drive intensity/color/position; animate handlers may
+    animate the state every tick. state() is the readback shape."""
+    def __init__(self):
+        self._intensity = 1.0
+        self._color = [1.0, 1.0, 1.0]
+        self._pos = [0.0, 2.0, 0.0]
+    def set_intensity(self, value):
+        v = float(value)
+        if v < 0.0 or v > 10.0:
+            raise ValueError("intensity must be in [0, 10]")
+        self._intensity = v
+    def set_color(self, rgb):
+        vals = [float(v) for v in rgb]
+        if len(vals) != 3 or any(v < 0.0 or v > 1.0 for v in vals):
+            raise ValueError("color must be 3 components in [0, 1]")
+        self._color = vals
+    def set_position(self, position):
+        vals = [float(v) for v in position]
+        if len(vals) != 3:
+            raise ValueError("position must have exactly 3 components")
+        self._pos = vals
+    def state(self):
+        return {"intensity": self._intensity, "color": list(self._color),
+                "position": list(self._pos)}
+
 _tick_handlers = []
 def _register_animate(handler):
     """Register an animate tick handler (called every lumen tick)."""
@@ -276,6 +303,7 @@ lumen = _types.SimpleNamespace(
     scene=_LumenScene(),
     physics=_physics,
     input=_LumenInput(),
+    light=_LumenLight(),
     animate=_register_animate,
     _tick=_run_tick_counted,
     _clear_handlers=_clear_handlers,

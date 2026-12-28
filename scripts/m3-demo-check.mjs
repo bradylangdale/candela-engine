@@ -17,13 +17,14 @@ const minFrames = 30, timeoutMs = 30000, webgpuTimeoutMs = 120000;
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
 const server = createServer((req, res) => {
+  // Strict static hosting, GitHub Pages parity: serve only exact
+  // files, no extensionless `.js`/`/index.js` resolution (#187 —
+  // the old fallback masked vendored Rapier's extensionless imports
+  // in CI while Pages 404'd them).
   let path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
   if (existsSync(path) && statSync(path).isDirectory()) {
-    if (!req.url.endsWith('/')) { res.writeHead(302, { Location: req.url + '/' }); res.end(); return; }
-    path = join(path, 'index.js');
-  } else if (!path.includes('.')) {
-    if (existsSync(path + '.js')) path = path + '.js';
-    else if (existsSync(path + '/index.js')) path = path + '/index.js';
+    const idx = join(path, 'index.html');
+    if (existsSync(idx)) path = idx;
   }
   if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
   res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
