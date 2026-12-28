@@ -116,9 +116,11 @@ export interface EngineRenderer {
   /** Frames successfully presented to the canvas (WebGPU: swapchain present() calls; WebGL2: renders). */
   readonly presentCount: number;
   /** Submit one frame; returns draw calls + triangles submitted, and whether it was presented. */
-  render(
-    scene: SubmissionScene,
-  ): { drawCalls: number; triangles: number; presented: boolean };
+  render(scene: SubmissionScene): {
+    drawCalls: number;
+    triangles: number;
+    presented: boolean;
+  };
   /** Read back the last rendered scene's pixels. */
   sample(): Promise<SubmissionSample>;
   /** Last backend error string, or null. */
@@ -331,7 +333,7 @@ class WebGL2Renderer implements EngineRenderer {
     tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
     chain.forEach((level, lvl) => {
-      const size = Math.sqrt(level[0]!.length / 4);
+      const size = Math.sqrt(level[0]?.length / 4);
       level.forEach((face, f) => {
         gl.texImage2D(
           gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
@@ -424,9 +426,11 @@ class WebGL2Renderer implements EngineRenderer {
     return entry;
   }
 
-  render(
-    scene: SubmissionScene,
-  ): { drawCalls: number; triangles: number; presented: boolean } {
+  render(scene: SubmissionScene): {
+    drawCalls: number;
+    triangles: number;
+    presented: boolean;
+  } {
     const gl = this.gl;
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -714,7 +718,7 @@ class WebGPURenderer implements EngineRenderer {
     if (!chain) return this.dummyEnv;
     let tex = this.envTextures.get(chain);
     if (tex) return tex;
-    const base = Math.sqrt(chain[0]![0]!.length / 4);
+    const base = Math.sqrt(chain[0]?.[0]?.length / 4);
     tex = this.device.createTexture({
       size: [base, base, 6],
       mipLevelCount: chain.length,
@@ -722,7 +726,7 @@ class WebGPURenderer implements EngineRenderer {
       usage: 0x04 | 0x02,
     });
     chain.forEach((level, lvl) => {
-      const size = Math.sqrt(level[0]!.length / 4);
+      const size = Math.sqrt(level[0]?.length / 4);
       level.forEach((face, f) => {
         this.device.queue.writeTexture(
           { texture: tex, mipLevel: lvl, origin: [0, 0, f] },
@@ -790,9 +794,11 @@ class WebGPURenderer implements EngineRenderer {
     return { encoder, triangles };
   }
 
-  render(
-    scene: SubmissionScene,
-  ): { drawCalls: number; triangles: number; presented: boolean } {
+  render(scene: SubmissionScene): {
+    drawCalls: number;
+    triangles: number;
+    presented: boolean;
+  } {
     this.lastScene = scene;
     if (this.sampling) return { drawCalls: 0, triangles: 0, presented: false };
     // Draw to the offscreen frameTex first — never draw directly to

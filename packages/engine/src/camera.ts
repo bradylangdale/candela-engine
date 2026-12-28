@@ -326,8 +326,8 @@ export class OrbitInput {
     if (this.pointers.size === 2) {
       const values = [...this.pointers.values()];
       this.lastPinchDistance = Math.hypot(
-        values[0]!.x - values[1]!.x,
-        values[0]!.y - values[1]!.y,
+        values[0]?.x - values[1]?.x,
+        values[0]?.y - values[1]?.y,
       );
     }
   }
@@ -346,8 +346,8 @@ export class OrbitInput {
     } else if (this.pointers.size === 2) {
       const values = [...this.pointers.values()];
       const dist = Math.hypot(
-        values[0]!.x - values[1]!.x,
-        values[0]!.y - values[1]!.y,
+        values[0]?.x - values[1]?.x,
+        values[0]?.y - values[1]?.y,
       );
       if (this.lastPinchDistance > 0 && dist > 0) {
         this.callbacks.onDolly?.(this.lastPinchDistance / dist);

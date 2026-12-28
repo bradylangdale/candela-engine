@@ -8,7 +8,6 @@ import {
   PROBE_CAP,
   ProbeSet,
   sampleSH2,
-  sh2Basis,
   toHalfFloat,
 } from "./probes";
 import { glslPbrFor, wgslPbrFor } from "./shaders";
@@ -44,7 +43,7 @@ describe("M2-2 probes (#143) — SH2 reference", () => {
   });
 
   it("half-float roundtrip keeps probe precision", () => {
-    for (const v of [0, 1, -1, 0.5, 3.14159, 11.14, -0.031]) {
+    for (const v of [0, 1, -1, 0.5, Math.PI, 11.14, -0.031]) {
       expect(fromHalfFloat(toHalfFloat(v))).toBeCloseTo(v, 1);
     }
     expect(PROBE_BYTES).toBe(54);
@@ -85,9 +84,9 @@ describe("M2-2 probes (#143) — SH2 reference", () => {
       JSON.parse(JSON.stringify(set.toJSON())),
     );
     expect(restored.size).toBe(1);
-    expect(restored.probes[0]!.position).toEqual([1, 2, 3]);
-    const a = sampleSH2(set.probes[0]!.coefficients, [0, 1, 0]);
-    const b = sampleSH2(restored.probes[0]!.coefficients, [0, 1, 0]);
+    expect(restored.probes[0]?.position).toEqual([1, 2, 3]);
+    const a = sampleSH2(set.probes[0]?.coefficients, [0, 1, 0]);
+    const b = sampleSH2(restored.probes[0]?.coefficients, [0, 1, 0]);
     for (let c = 0; c < 3; c++) expect(b[c]!).toBeCloseTo(a[c]!, 3);
   });
 

@@ -162,7 +162,11 @@ function asVec3(
   fallback: [number, number, number],
 ): [number, number, number] {
   if (!values || values.length < 3) return [...fallback];
-  return [values[0] ?? fallback[0], values[1] ?? fallback[1], values[2] ?? fallback[2]];
+  return [
+    values[0] ?? fallback[0],
+    values[1] ?? fallback[1],
+    values[2] ?? fallback[2],
+  ];
 }
 
 function asQuat(
@@ -203,8 +207,8 @@ function resolveBuffers(
 ): ArrayBuffer[] {
   const out: ArrayBuffer[] = [];
   for (let i = 0; i < (doc.buffers?.length ?? 0); i++) {
-    const buf = doc.buffers![i]!;
-    if (buf.uri !== undefined && buf.uri.startsWith("data:")) {
+    const buf = doc.buffers?.[i]!;
+    if (buf.uri?.startsWith("data:")) {
       out.push(decodeBase64Uri(buf.uri));
     } else if (externalBuffers[i] !== undefined) {
       out.push(externalBuffers[i]!);
@@ -453,7 +457,7 @@ export function importGltf(
     fail(`mesh ${meshIndex} has no primitives`);
   }
   const primitive = mesh.primitives[0]!;
-  const positionAccessor = primitive.attributes["POSITION"];
+  const positionAccessor = primitive.attributes.POSITION;
   if (positionAccessor === undefined)
     fail("primitive has no POSITION attribute");
   const positions = readFloatVec3(doc, buffers, positionAccessor);
@@ -478,7 +482,7 @@ export function importGltf(
   }
 
   let normals: Float32Array;
-  const normalAccessor = primitive.attributes["NORMAL"];
+  const normalAccessor = primitive.attributes.NORMAL;
   if (normalAccessor !== undefined) {
     normals = readFloatVec3(doc, buffers, normalAccessor);
     if (normals.length !== positions.length) {
@@ -488,7 +492,7 @@ export function importGltf(
     normals = computeFlatNormals(positions, indices);
   }
 
-  const uvAccessor = primitive.attributes["TEXCOORD_0"];
+  const uvAccessor = primitive.attributes.TEXCOORD_0;
   const uvs =
     uvAccessor !== undefined
       ? readFloatVec2(doc, buffers, uvAccessor)
