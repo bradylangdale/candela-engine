@@ -82,4 +82,35 @@ describe("Python typed API (prelude, python3 headless)", () => {
     expect(typeof report.tick.overheadMs).toBe("number");
     expect(report.tick.overheadMs).toBeGreaterThanOrEqual(0);
   });
+
+  it("add_body with angvel rotates; euler helper + state readback (#217)", () => {
+    const ROT_SCENARIO = `
+import json
+report = {}
+q0 = lumen.physics.rotation_from_euler_degrees(0, 0, 0)
+box = lumen.physics.add_body("box", [1, 1, 1], position=(0, 10, 0),
+                             rotation=q0, angvel=(0, 0, 2))
+report["initial_rotation"] = list(box.rotation)
+report["initial_angvel"] = list(box.angvel)
+for _ in range(30):
+    lumen.physics.step(1/60)
+report["rotation_after"] = list(box.rotation)
+report["state"] = lumen.physics.state()
+print(json.dumps(report))
+`;
+    const out = execFileSync(
+      "python3",
+      ["-c", LUMEN_PYTHON_PRELUDE + ROT_SCENARIO],
+      { encoding: "utf8" },
+    );
+    const report = JSON.parse(out.trim());
+    expect(report.initial_rotation).toEqual([0, 0, 0, 1]);
+    expect(report.initial_angvel).toEqual([0, 0, 2]);
+    // 0.5s at 2 rad/s about Z: z-component ~ sin(0.5) ~= 0.479, w ~ cos(0.5)
+    expect(report.rotation_after[2]).toBeCloseTo(Math.sin(0.5), 2);
+    expect(report.rotation_after[3]).toBeCloseTo(Math.cos(0.5), 2);
+    expect(Math.hypot(...report.rotation_after)).toBeCloseTo(1, 6);
+    expect(report.state[0].rotation).toEqual(report.rotation_after);
+    expect(report.state[0].angvel).toEqual([0, 0, 2]);
+  });
 });

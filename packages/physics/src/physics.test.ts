@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PhysicsWorld } from "./physics";
+import { PhysicsWorld, quatFromEulerDegrees } from "./physics";
 
 const FIXED = 1 / 60;
 
@@ -150,6 +150,85 @@ describe("PhysicsWorld bodies and queries", () => {
     expect(() => new PhysicsWorld({ gravity: [0, Number.NaN, 0] })).toThrow(
       RangeError,
     );
+  });
+});
+
+describe("PhysicsWorld rotation (#217)", () => {
+  it("spawns with orientation and angular velocity, then rotates", () => {
+    const world = new PhysicsWorld({ gravity: [0, 0, 0] });
+    const q0 = quatFromEulerDegrees(0, 0, 0);
+    const id = world.addBody("box", [1, 1, 1], {
+      position: [0, 0, 0],
+      rotation: q0,
+      angvel: [0, 0, 2],
+    });
+    expect(world.getRotation(id)).toEqual([0, 0, 0, 1]);
+    expect(world.getAngvel(id)).toEqual([0, 0, 2]);
+    for (let i = 0; i < 30; i++) world.advance(FIXED);
+    const q = world.getRotation(id);
+    // 0.5s at 2 rad/s about Z: w should drop below 1, z-component grow.
+    expect(Math.hypot(q[0], q[1], q[2], q[3])).toBeCloseTo(1, 6);
+    expect(q[3]).toBeLessThan(0.999);
+    expect(Math.abs(q[2])).toBeGreaterThan(0.1);
+    world.free();
+  });
+
+  it("setRotation / setAngvel / setLinvel take effect and validate", () => {
+    const world = new PhysicsWorld({ gravity: [0, 0, 0] });
+    const id = world.addBody("sphere", [0.5], { position: [0, 0, 0] });
+    world.setRotation(id, quatFromEulerDegrees(0, 90, 0));
+    const q = world.getRotation(id);
+    expect(q[1]).toBeCloseTo(Math.SQRT1_2, 4);
+    expect(q[3]).toBeCloseTo(Math.SQRT1_2, 4);
+    world.setAngvel(id, [0, 1, 0]);
+    expect(world.getAngvel(id)).toEqual([0, 1, 0]);
+    world.setLinvel(id, [1, 2, 3]);
+    expect(world.getVelocity(id)).toEqual([1, 2, 3]);
+    expect(() => world.setRotation(id, [0, 0, 0, 0])).toThrow(RangeError);
+    expect(() =>
+      world.addBody("box", [1, 1, 1], { rotation: [0, Number.NaN, 0, 1] }),
+    ).toThrow(RangeError);
+    world.free();
+  });
+
+  it("torque impulse spins a free body; impulse moves it", () => {
+    const world = new PhysicsWorld({ gravity: [0, 0, 0] });
+    const id = world.addBody("box", [1, 1, 1], { position: [0, 0, 0] });
+    world.applyTorqueImpulse(id, [0, 0, 1]);
+    world.applyImpulse(id, [1, 0, 0]);
+    expect(world.getAngvel(id)[2]).toBeGreaterThan(0);
+    expect(world.getVelocity(id)[0]).toBeGreaterThan(0);
+    world.free();
+  });
+
+  it("kinematic-position body can be driven via next-kinematic pose", () => {
+    const world = new PhysicsWorld({ gravity: [0, 0, 0] });
+    const id = world.addBody("box", [1, 1, 1], {
+      position: [0, 0, 0],
+      kinematic: "position",
+    });
+    expect(world.getPose(id)).toEqual([0, 0, 0]);
+    // Kinematic bodies don't integrate gravity; stepping is safe.
+    world.advance(FIXED);
+    expect(world.getPose(id)).toEqual([0, 0, 0]);
+    world.free();
+  });
+
+  it("interpolated rotation slerps between prev and current", () => {
+    const world = new PhysicsWorld({ gravity: [0, 0, 0] });
+    const id = world.addBody("box", [1, 1, 1], {
+      position: [0, 0, 0],
+      angvel: [0, 0, 4],
+    });
+    world.advance(FIXED);
+    const after = world.getRotation(id);
+    world.advance(FIXED / 2); // alpha 0.5
+    const interp = world.getInterpolatedRotation(id);
+    expect(Math.hypot(...interp)).toBeCloseTo(1, 6);
+    // Halfway in angle: closer to identity than to the stepped pose.
+    expect(Math.abs(interp[2])).toBeLessThan(Math.abs(after[2]));
+    expect(Math.abs(interp[2])).toBeGreaterThan(0);
+    world.free();
   });
 });
 

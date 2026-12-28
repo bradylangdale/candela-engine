@@ -6,6 +6,8 @@ import RAPIER from "@dimforge/rapier3d/rapier.js";
 
 /** 3D vector as a readonly [x, y, z] tuple. */
 export type Vec3 = readonly [number, number, number];
+/** Quaternion as a readonly [x, y, z, w] tuple. */
+export type Quat = readonly [number, number, number, number];
 /** Supported collider/body shape kinds. */
 export type BodyKind = "box" | "sphere" | "capsule";
 
@@ -13,10 +15,50 @@ export type BodyKind = "box" | "sphere" | "capsule";
 export interface AddBodyOptions {
   /** World-space spawn position. Default [0, 0, 0]. */
   position?: Vec3;
+  /** Initial orientation as a quaternion [x, y, z, w]. Default identity. */
+  rotation?: Quat;
   /** Initial linear velocity. Default [0, 0, 0]. */
   linvel?: Vec3;
+  /** Initial angular velocity [x, y, z] rad/s. Default [0, 0, 0]. */
+  angvel?: Vec3;
   /** Fixed (non-dynamic) body, e.g. a floor. Default false. */
   fixed?: boolean;
+  /** Kinematic body: "position" (position-based) or "velocity". */
+  kinematic?: "position" | "velocity";
+}
+
+/**
+ * Build a quaternion [x, y, z, w] from Euler angles in degrees,
+ * applied in X→Y→Z order (extrinsic ZYX-free: q = qz * qy * qx).
+ */
+export function quatFromEulerDegrees(
+  xDeg: number,
+  yDeg: number,
+  zDeg: number,
+): Quat {
+  const deg = Math.PI / 180;
+  const hx = (xDeg * deg) / 2;
+  const hy = (yDeg * deg) / 2;
+  const hz = (zDeg * deg) / 2;
+  const cx = Math.cos(hx);
+  const sx = Math.sin(hx);
+  const cy = Math.cos(hy);
+  const sy = Math.sin(hy);
+  const cz = Math.cos(hz);
+  const sz = Math.sin(hz);
+  // qx ⊗ qy ⊗ qz composition in X→Y→Z application order:
+  // result = qz * qy * qx (Hamilton product, w last).
+  const qx = { x: sx, y: 0, z: 0, w: cx };
+  const qy = { x: 0, y: sy, z: 0, w: cy };
+  const qz = { x: 0, y: 0, z: sz, w: cz };
+  const mul = (a: typeof qx, b: typeof qx) => ({
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  });
+  const q = mul(mul(qz, qy), qx);
+  return [q.x, q.y, q.z, q.w];
 }
 
 /** Snapshot of accumulator, interpolation, and step counters. */
@@ -94,6 +136,7 @@ export interface PhysicsWorldOptions {
 interface BodyRecord {
   rapier: RAPIER.RigidBody;
   prev: [number, number, number];
+  prevQuat: [number, number, number, number];
   colliderHandle: number;
 }
 
@@ -105,6 +148,46 @@ interface JointRecord {
 
 const DEFAULT_FIXED_STEP = 1 / 60;
 const DEFAULT_MAX_STEPS = 5;
+
+function requireQuat(v: Quat, name: string): [number, number, number, number] {
+  if (!Array.isArray(v) || v.length !== 4 || v.some((n) => !Number.isFinite(n))) {
+    throw new RangeError(`${name} must be a finite [x, y, z, w] quaternion`);
+  }
+  const norm = Math.hypot(v[0], v[1], v[2], v[3]);
+  if (norm === 0) throw new RangeError(`${name} must be a non-zero quaternion`);
+  return [v[0] / norm, v[1] / norm, v[2] / norm, v[3] / norm];
+}
+
+/** Spherical linear interpolation of quaternions, shortest path. */
+function slerpQuat(
+  a: readonly [number, number, number, number],
+  b: readonly [number, number, number, number],
+  t: number,
+): [number, number, number, number] {
+  let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+  const sign = dot < 0 ? -1 : 1;
+  if (dot < 0) dot = -dot;
+  if (dot > 0.9995) {
+    const q: [number, number, number, number] = [
+      a[0] + sign * (b[0] - sign * a[0]) * t,
+      a[1] + sign * (b[1] - sign * a[1]) * t,
+      a[2] + sign * (b[2] - sign * a[2]) * t,
+      a[3] + sign * (b[3] - sign * a[3]) * t,
+    ];
+    const n = Math.hypot(...q);
+    return [q[0] / n, q[1] / n, q[2] / n, q[3] / n];
+  }
+  const theta = Math.acos(Math.min(1, dot));
+  const sinTheta = Math.sin(theta);
+  const wa = Math.sin((1 - t) * theta) / sinTheta;
+  const wb = Math.sin(t * theta) / sinTheta;
+  return [
+    wa * a[0] + wb * sign * b[0],
+    wa * a[1] + wb * sign * b[1],
+    wa * a[2] + wb * sign * b[2],
+    wa * a[3] + wb * sign * b[3],
+  ];
+}
 
 function requireFiniteVec3(v: Vec3, name: string): [number, number, number] {
   if (
@@ -222,20 +305,39 @@ export class PhysicsWorld {
       options.position ?? [0, 0, 0],
       "position",
     );
-    const bodyDesc = options.fixed
-      ? RAPIER.RigidBodyDesc.fixed()
-      : RAPIER.RigidBodyDesc.dynamic();
+    const bodyDesc =
+      options.fixed && options.kinematic
+        ? RAPIER.RigidBodyDesc.fixed()
+        : options.kinematic === "position"
+          ? RAPIER.RigidBodyDesc.kinematicPositionBased()
+          : options.kinematic === "velocity"
+            ? RAPIER.RigidBodyDesc.kinematicVelocityBased()
+            : options.fixed
+              ? RAPIER.RigidBodyDesc.fixed()
+              : RAPIER.RigidBodyDesc.dynamic();
     bodyDesc.setTranslation(position[0], position[1], position[2]);
+    if (options.rotation) {
+      const q = requireQuat(options.rotation, "rotation");
+      bodyDesc.setRotation({ x: q[0], y: q[1], z: q[2], w: q[3] });
+    }
     if (options.linvel) {
       const linvel = requireFiniteVec3(options.linvel, "linvel");
       bodyDesc.setLinvel(linvel[0], linvel[1], linvel[2]);
     }
+    if (options.angvel) {
+      const angvel = requireFiniteVec3(options.angvel, "angvel");
+      bodyDesc.setAngvel({ x: angvel[0], y: angvel[1], z: angvel[2] });
+    }
     const body = this.world.createRigidBody(bodyDesc);
     const collider = this.world.createCollider(desc, body);
     const id = `body-${this.nextId++}`;
+    const initialQuat = options.rotation
+      ? requireQuat(options.rotation, "rotation")
+      : ([0, 0, 0, 1] as [number, number, number, number]);
     this.bodies.set(id, {
       rapier: body,
       prev: [position[0], position[1], position[2]],
+      prevQuat: initialQuat,
       colliderHandle: collider.handle,
     });
     this.colliderToBody.set(collider.handle, id);
@@ -262,6 +364,68 @@ export class PhysicsWorld {
   getVelocity(id: string): [number, number, number] {
     const v = this.requireBody(id).rapier.linvel();
     return [v.x, v.y, v.z];
+  }
+
+  /** Set linear velocity. */
+  setLinvel(id: string, linvel: Vec3): void {
+    const v = requireFiniteVec3(linvel, "linvel");
+    this.requireBody(id).rapier.setLinvel({ x: v[0], y: v[1], z: v[2] }, true);
+  }
+
+  /** Current orientation as a quaternion [x, y, z, w]. */
+  getRotation(id: string): [number, number, number, number] {
+    const r = this.requireBody(id).rapier.rotation();
+    return [r.x, r.y, r.z, r.w];
+  }
+
+  /** Set orientation from a quaternion [x, y, z, w] (normalized). */
+  setRotation(id: string, rotation: Quat): void {
+    const q = requireQuat(rotation, "rotation");
+    this.requireBody(id).rapier.setRotation(
+      { x: q[0], y: q[1], z: q[2], w: q[3] },
+      true,
+    );
+  }
+
+  /** Current angular velocity [x, y, z] rad/s. */
+  getAngvel(id: string): [number, number, number] {
+    const v = this.requireBody(id).rapier.angvel();
+    return [v.x, v.y, v.z];
+  }
+
+  /** Set angular velocity [x, y, z] rad/s. */
+  setAngvel(id: string, angvel: Vec3): void {
+    const v = requireFiniteVec3(angvel, "angvel");
+    this.requireBody(id).rapier.setAngvel({ x: v[0], y: v[1], z: v[2] }, true);
+  }
+
+  /** Apply a linear impulse. */
+  applyImpulse(id: string, impulse: Vec3): void {
+    const v = requireFiniteVec3(impulse, "impulse");
+    this.requireBody(id).rapier.applyImpulse(
+      { x: v[0], y: v[1], z: v[2] },
+      true,
+    );
+  }
+
+  /** Apply a torque impulse. */
+  applyTorqueImpulse(id: string, torqueImpulse: Vec3): void {
+    const v = requireFiniteVec3(torqueImpulse, "torqueImpulse");
+    this.requireBody(id).rapier.applyTorqueImpulse(
+      { x: v[0], y: v[1], z: v[2] },
+      true,
+    );
+  }
+
+  /** Apply an impulse at a world-space point. */
+  applyImpulseAtPoint(id: string, impulse: Vec3, point: Vec3): void {
+    const v = requireFiniteVec3(impulse, "impulse");
+    const p = requireFiniteVec3(point, "point");
+    this.requireBody(id).rapier.applyImpulseAtPoint(
+      { x: v[0], y: v[1], z: v[2] },
+      { x: p[0], y: p[1], z: p[2] },
+      true,
+    );
   }
 
   /**
@@ -452,6 +616,8 @@ export class PhysicsWorld {
       for (const record of this.bodies.values()) {
         const t = record.rapier.translation();
         record.prev = [t.x, t.y, t.z];
+        const r = record.rapier.rotation();
+        record.prevQuat = [r.x, r.y, r.z, r.w];
       }
       this.world.step(this.eventQueue);
       this.drainEvents();
@@ -494,6 +660,19 @@ export class PhysicsWorld {
       record.prev[1] + (current[1] - record.prev[1]) * alpha,
       record.prev[2] + (current[2] - record.prev[2]) * alpha,
     ];
+  }
+
+  /**
+   * Orientation interpolated between the previous and current physics
+   * state with the accumulator alpha (slerp). Pairs with
+   * `getInterpolatedPose` for render-time pose.
+   */
+  getInterpolatedRotation(
+    id: string,
+  ): [number, number, number, number] {
+    const record = this.requireBody(id);
+    const current = this.getRotation(id);
+    return slerpQuat(record.prevQuat, current, this.alpha());
   }
 
   /** Cast a ray; returns the hit body id (or `collider:<handle>`), else null. */

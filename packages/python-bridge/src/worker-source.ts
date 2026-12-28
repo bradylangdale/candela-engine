@@ -66,15 +66,72 @@ class _LumenScene:
                  "position": list(o._pos), "rotation": list(o._rot)}
                 for o in self._objects.values()]
 
+def _quat_normalize(q):
+    n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]) ** 0.5
+    if n == 0.0:
+        raise ValueError("quaternion must be non-zero")
+    return [v / n for v in q]
+
+def _quat_mul(a, b):
+    """Hamilton product a ⊗ b for [x, y, z, w] quaternions."""
+    return [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+            a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+            a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+            a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
+
+def _quat_from_euler_degrees(x_deg, y_deg, z_deg):
+    """Quaternion from Euler angles in degrees, X→Y→Z order."""
+    import math as _math
+    hx, hy, hz = (_math.radians(d) / 2.0 for d in (x_deg, y_deg, z_deg))
+    qx = [_math.sin(hx), 0.0, 0.0, _math.cos(hx)]
+    qy = [0.0, _math.sin(hy), 0.0, _math.cos(hy)]
+    qz = [0.0, 0.0, _math.sin(hz), _math.cos(hz)]
+    return _quat_mul(_quat_mul(qz, qy), qx)
+
+def _integrate_rotation(quat, angvel, dt):
+    """Advance a quaternion by world-frame angular velocity over dt."""
+    import math as _math
+    mag = (angvel[0] ** 2 + angvel[1] ** 2 + angvel[2] ** 2) ** 0.5
+    if mag == 0.0 or dt == 0.0:
+        return quat
+    half = mag * dt / 2.0
+    s = _math.sin(half) / mag
+    dq = [angvel[0] * s, angvel[1] * s, angvel[2] * s, _math.cos(half)]
+    return _quat_normalize(_quat_mul(dq, quat))
+
 class _LumenBody:
     """Rigid body handle returned by lumen.physics.add_body."""
-    def __init__(self, hid, kind, size, position, linvel, fixed):
+    def __init__(self, hid, kind, size, position, linvel, fixed,
+                 rotation=None, angvel=None):
         self.id = hid
         self.kind = kind
         self.size = list(size)
         self.fixed = fixed
         self._pos = [float(v) for v in position]
         self._vel = [float(v) for v in linvel]
+        self._quat = _quat_normalize(
+            [float(v) for v in rotation] if rotation is not None
+            else [0.0, 0.0, 0.0, 1.0])
+        self._angvel = ([float(v) for v in angvel] if angvel is not None
+                        else [0.0, 0.0, 0.0])
+    @property
+    def rotation(self):
+        return tuple(self._quat)
+    @rotation.setter
+    def rotation(self, value):
+        vals = [float(v) for v in value]
+        if len(vals) != 4:
+            raise ValueError("rotation must have exactly 4 components")
+        self._quat = _quat_normalize(vals)
+    @property
+    def angvel(self):
+        return tuple(self._angvel)
+    @angvel.setter
+    def angvel(self, value):
+        vals = [float(v) for v in value]
+        if len(vals) != 3:
+            raise ValueError("angvel must have exactly 3 components")
+        self._angvel = vals
     @property
     def position(self):
         return tuple(self._pos)
@@ -136,7 +193,8 @@ class _LumenPhysics:
         self._force_handlers = []
         self._accumulator = 0.0
         self.step_count = 0
-    def add_body(self, kind, size, position=None, linvel=None, fixed=False):
+    def add_body(self, kind, size, position=None, linvel=None, fixed=False,
+                 rotation=None, angvel=None):
         if kind not in ("box", "sphere", "capsule"):
             raise ValueError("unknown kind: %r" % (kind,))
         size = [float(v) for v in size]
@@ -148,7 +206,8 @@ class _LumenPhysics:
         self._next += 1
         body = _LumenBody("body-%d" % self._next, kind, size,
                           position or (0.0, 0.0, 0.0),
-                          linvel or (0.0, 0.0, 0.0), bool(fixed))
+                          linvel or (0.0, 0.0, 0.0), bool(fixed),
+                          rotation=rotation, angvel=angvel)
         self._bodies[body.id] = body
         return body
     def get_position(self, body_id):
@@ -157,6 +216,16 @@ class _LumenPhysics:
         return self._bodies[body_id].velocity
     def set_velocity(self, body_id, velocity):
         self._bodies[body_id].velocity = velocity
+    def get_rotation(self, body_id):
+        return self._bodies[body_id].rotation
+    def set_rotation(self, body_id, rotation):
+        self._bodies[body_id].rotation = rotation
+    def get_angvel(self, body_id):
+        return self._bodies[body_id].angvel
+    def set_angvel(self, body_id, angvel):
+        self._bodies[body_id].angvel = angvel
+    def rotation_from_euler_degrees(self, x_deg, y_deg, z_deg):
+        return tuple(_quat_from_euler_degrees(x_deg, y_deg, z_deg))
     def on_event(self, event, handler):
         if event == "collision":
             self._collision_handlers.append(handler)
@@ -179,6 +248,7 @@ class _LumenPhysics:
     def state(self):
         return [{"id": b.id, "kind": b.kind, "size": list(b.size),
                  "position": list(b._pos), "velocity": list(b._vel),
+                 "rotation": list(b._quat), "angvel": list(b._angvel),
                  "fixed": b.fixed} for b in self._bodies.values()]
     def step(self, dt):
         """Advance by dt seconds in whole 1/60 fixed steps (max 5)."""
@@ -203,6 +273,7 @@ class _LumenPhysics:
             b._vel[1] += self.GRAVITY[1] * h
             for i in range(3):
                 b._pos[i] += b._vel[i] * h
+            b._quat = _integrate_rotation(b._quat, b._angvel, h)
         bodies = list(self._bodies.values())
         for i in range(len(bodies)):
             for j in range(i + 1, len(bodies)):
