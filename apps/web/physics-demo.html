@@ -190,7 +190,7 @@ window.__lumen = { frame: 0, drawCalls: 0, segments: 0, stepCount: 0, bodyCount,
 async function start() {
   let renderer;
   try {
-    renderer = await createEngineRenderer(glCanvas, { api });
+    renderer = await createEngineRenderer(glCanvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   } catch (e) {
     window.__lumen.initError = String(e?.message ?? e);
     window.__lumen.ok = false;
