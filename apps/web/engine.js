@@ -702,9 +702,15 @@ export async function createEngineRenderer(canvas, options = {}) {
     // has a WebGPU context it can never vend a WebGL2 one, so fallback
     // must be decided before getContext('webgpu').
     const nav = globalThis.navigator;
-    const adapter = nav?.gpu
-        ? await nav.gpu.requestAdapter().catch(() => null)
-        : null;
+    // Cold SwiftShader GPU process can return null on first probe
+    // (the m4 webgpu-vulkan lane fell back to WebGL2 in CI); retry
+    // like WebGPURenderer.create does before deciding fallback.
+    let adapter = null;
+    for (let attempt = 1; attempt <= 3 && nav?.gpu && !adapter; attempt++) {
+        adapter = await nav.gpu.requestAdapter().catch(() => null);
+        if (!adapter && attempt < 3)
+            await new Promise((r) => setTimeout(r, 500));
+    }
     if (!adapter)
         return new WebGL2Renderer(canvas);
     return WebGPURenderer.create(canvas, adapter, options.present ?? true);
