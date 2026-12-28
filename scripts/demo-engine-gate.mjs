@@ -18,6 +18,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const MIGRATED = [
   'apps/web/m2-probes-demo.html',
   'apps/web/m2-bake-demo.html',
+  'apps/web/physics-demo.html',
+  'apps/web/python-bridge.html',
 ];
 
 // Remaining #204 migration debt (each moves to MIGRATED as it lands).
@@ -26,8 +28,6 @@ export const UNMIGRATED = [
   'apps/web/m2-demo.html',
   'apps/web/m2-ibl-demo.html',
   'apps/web/m2-ssao-demo.html',
-  'apps/web/physics-demo.html',
-  'apps/web/python-bridge.html',
   'apps/web/m4-demo.html',
 ];
 
