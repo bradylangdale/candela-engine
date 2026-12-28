@@ -36,10 +36,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install puppeteer-core
         run: npm install --no-save --no-package-lock puppeteer-core
-      - name: Shell type-checks
-        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Stage frontendDist tree (apps/web + sibling assets)
         run: node scripts/stage-tauri-dist.mjs
+      - name: Shell type-checks
+        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Build Windows bundle
         run: pnpm --filter @lumen/desktop build
       - name: Record shell size + startup
