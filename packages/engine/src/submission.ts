@@ -1606,6 +1606,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
 
   render(scene: SubmissionScene) {
     this.lastScene = scene;
+
     if (this.sampling)
       return {
         drawCalls: 0,
@@ -1614,6 +1615,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
         mainTriangles: 0,
         presented: false,
       };
+
     // Present to the swapchain from the first frame by default.
     // Only when deferPresentUntilSample is set (sample gates) draw
     // to the offscreen frameTex until the first sample() completes:
@@ -1746,6 +1748,7 @@ export async function createEngineRenderer(
     options.present ?? true,
     options.deferPresentUntilSample ?? false,
   );
+
 }
 
 /**
@@ -2376,4 +2379,5 @@ export async function webgpuShadowProof(): Promise<any> {
     } catch (_) {}
     return { present: true, device: true, error: String(e), errors };
   }
+
 }
