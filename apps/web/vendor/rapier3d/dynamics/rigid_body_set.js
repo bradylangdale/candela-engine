@@ -1,7 +1,7 @@
-import { RawRigidBodySet } from "../raw";
-import { Coarena } from "../coarena";
-import { VectorOps, RotationOps } from "../math";
-import { RigidBody, } from "./rigid_body";
+import { RawRigidBodySet } from "../raw.js";
+import { Coarena } from "../coarena.js";
+import { VectorOps, RotationOps } from "../math.js";
+import { RigidBody, } from "./rigid_body.js";
 /**
  * A set of rigid bodies that can be handled by a physics pipeline.
  *

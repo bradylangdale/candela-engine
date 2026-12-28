@@ -1,5 +1,5 @@
-import { VectorOps, RotationOps, scratchBuffer } from "../math";
-import { RawGenericJoint, RawJointAxis, RawJointType, } from "../raw";
+import { VectorOps, RotationOps, scratchBuffer } from "../math.js";
+import { RawGenericJoint, RawJointAxis, RawJointType, } from "../raw.js";
 /**
  * An enum grouping all possible types of joints:
  *

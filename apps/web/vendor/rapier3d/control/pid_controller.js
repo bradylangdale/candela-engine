@@ -1,5 +1,5 @@
-import { RawPidController } from "../raw";
-import { RotationOps, scratchBuffer, VectorOps } from "../math";
+import { RawPidController } from "../raw.js";
+import { RotationOps, scratchBuffer, VectorOps } from "../math.js";
 // TODO: unify with the JointAxesMask
 /**
  * An enum representing the possible joint axes controlled by a PidController.

@@ -1,6 +1,6 @@
-import { RawEventQueue, } from "../raw";
-import { SoftBodyTearEvent } from "../dynamics";
-import { VectorOps, scratchBuffer } from "../math";
+import { RawEventQueue, } from "../raw.js";
+import { SoftBodyTearEvent } from "../dynamics/index.js";
+import { VectorOps, scratchBuffer } from "../math.js";
 /**
  * Flags indicating what events are enabled for colliders.
  */

@@ -1,6 +1,6 @@
-import { RawSoftBodySet } from "../raw";
-import { Coarena } from "../coarena";
-import { SoftBody, SoftBodyTearEvent, } from "./soft_body";
+import { RawSoftBodySet } from "../raw.js";
+import { Coarena } from "../coarena.js";
+import { SoftBody, SoftBodyTearEvent, } from "./soft_body.js";
 /**
  * A set of soft bodies that can be handled by a physics pipeline.
  *
