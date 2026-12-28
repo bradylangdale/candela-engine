@@ -1,0 +1,114 @@
+name: Capacitor Android gate
+# #196 (M5-3): one apps/web build wrapped in Capacitor 9 for Android
+# (ADR-006). Per-PR proof: stage the exact www tree, generate/sync the
+# Android project, build a debug APK, run the phone-lane headless
+# proof (scripts/capacitor-check.mjs — 390x844 DPR 2 touch, __lumen
+# counters + touch + __lumenPython), then boot an emulator, install
+# the APK, and assert frames via gfxinfo. Emulator is availability +
+# regression (SwiftShader), not a perf gate — same stance as
+# android-nightly.yml.
+on:
+  pull_request:
+    paths:
+      - 'apps/mobile/**'
+      - 'apps/web/demo.html'
+      - 'apps/web/m4-demo.html'
+      - 'apps/web/shared.js'
+      - 'scripts/capacitor-check.mjs'
+      - 'scripts/stage-capacitor-dist.mjs'
+      - 'scripts/build-m4-demo.py'
+      - '.github/workflows/capacitor.yml'
+  workflow_dispatch:
+
+jobs:
+  capacitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: android-actions/setup-android@v3
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          npm install --no-save --no-package-lock puppeteer-core
+      - name: Stage www tree + sync Android project
+        run: |
+          node scripts/stage-capacitor-dist.mjs
+          if [ ! -d apps/mobile/android ]; then
+            (cd apps/mobile && ./node_modules/.bin/cap add android)
+          fi
+          (cd apps/mobile && ./node_modules/.bin/cap sync android)
+          test -f apps/mobile/android/app/src/main/assets/capacitor.config.json
+      - name: Build debug APK
+        run: |
+          cd apps/mobile/android && ./gradlew assembleDebug --no-daemon
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          echo "apk_bytes=$(stat -c%s "$APK")" >> $GITHUB_STEP_SUMMARY
+          ls -lh "$APK"
+      - name: Phone-lane exact-tree proof (headless Chrome)
+        run: |
+          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+          node scripts/capacitor-check.mjs --out capacitor-check.json
+          cat capacitor-check.json
+      - name: Enable KVM
+        run: |
+          sudo modprobe kvm || true
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match='kvm' || true
+          ls -l /dev/kvm || true
+      - name: Emulator — install APK, launch, capture frames
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
+        with:
+          api-level: 37
+          arch: x86_64
+          target: google_apis
+          profile: pixel
+          disable-animations: true
+          emulator-options: "-no-window -gpu swiftshader -no-audio -no-boot-anim"
+          script: |
+            set -eux; adb wait-for-device
+            adb install -r apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+            adb shell am start -n com.lumen.engine/com.lumen.engine.MainActivity || true
+            adb shell dumpsys gfxinfo --reset com.lumen.engine || true
+            sleep 25
+            adb shell dumpsys gfxinfo com.lumen.engine > capacitor-gfxinfo.txt || true
+            adb shell screencap -p > capacitor-emulator.png
+            adb logcat -d > capacitor-logcat.txt || true
+            test -s capacitor-emulator.png
+      - name: Assert emulator frames from gfxinfo
+        run: |
+          python3 scripts/nightly-assert.py \
+            --probe capacitor-gfxinfo.txt --demo capacitor-gfxinfo.txt \
+            --out capacitor-fps-drawcalls.log
+          cat capacitor-fps-drawcalls.log
+      - name: Upload capacitor artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capacitor
+          path: |
+            capacitor-check.json
+            capacitor-phone.png
+            capacitor-emulator.png
+            capacitor-gfxinfo.txt
+            capacitor-fps-drawcalls.log
+            capacitor-logcat.txt
+            apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: warn
+          retention-days: 14
