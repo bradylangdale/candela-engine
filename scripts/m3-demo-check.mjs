@@ -37,7 +37,7 @@ async function runLane(browser, api, timeout) {
   const entry = { api, ok: false, failures: [], lumen: null, sample: null };
   const page = await browser.newPage();
   try {
-    await page.goto(`${base}/apps/web/physics-demo.html${api === 'webgpu' ? '?api=webgpu' : ''}`, { waitUntil: 'domcontentloaded', timeout });
+    await page.goto(`${base}/apps/web/physics-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__lumen?.frame ?? 0) >= n && (window.__lumen?.eventCount ?? 0) > 0, { timeout }, minFrames);
     entry.lumen = await page.evaluate(() => window.__lumen);
     const L = entry.lumen || {};

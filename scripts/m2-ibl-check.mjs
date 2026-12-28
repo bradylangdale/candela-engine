@@ -132,7 +132,7 @@ function decodePng(buf) {
 // --disable-vulkan-surface, so its compositor canvas is solid
 // white regardless of rendering — the presented check must run
 // where the surface actually flushes. Same order as runWebGPU:
-// sample() first (unlocks presentation), then wait for presents.
+// No sample() unlock — this leg proves the visitor path presents.
 async function runPresented(browser, rough) {
   const first = await runPresentedOnce(browser, rough);
   // A cold SwiftShader enumeration can still miss the first load even
@@ -159,12 +159,13 @@ async function runPresentedOnce(browser, rough) {
     const L = await page.evaluate(() => window.__lumen);
     if (L?.initError) entry.failures.push(`initError: ${L.initError} glError=${L.glError ?? null} init=${L.init ?? 'adapter'} api=${L.api ?? 'webgpu'}`);
     else {
-      await page.evaluate(() => window.__lumenSample());
+      // No __lumenSample() unlock: presentation must flow from the
+      // first frame on the visitor path (no ?sample=1 deferral).
       try {
         await page.waitForFunction(() => (window.__lumen?.presentCount ?? 0) >= 5, { timeout: 10000 });
-      } catch { entry.failures.push('presentCount never reached 5 after sample()'); }
+      } catch { entry.failures.push('presentCount never reached 5 without sample()'); }
       const L2 = await page.evaluate(() => window.__lumen);
-      if (L2?.presented !== true) entry.failures.push(`presented=${L2?.presented} after sample()`);
+      if (L2?.presented !== true) entry.failures.push(`presented=${L2?.presented} without sample()`);
       const rect = await page.evaluate(() => {
         const r = document.querySelector('#gl').getBoundingClientRect();
         return { x: r.x, y: r.y, width: r.width, height: r.height };
@@ -192,7 +193,7 @@ async function runWebGPU(browser, rough) {
   await page.setViewport({ width: 1000, height: 1000 });
   const entry = { rough, ok: false, failures: [], lumen: null, meanLum: null, presentedMeanLum: null };
   try {
-    await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&sample=1&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     // Fail fast on a dead lane: demo sets __lumen.initError instead of
     // ever incrementing __lumenFrame when async init throws. Cold
     // first-load init gets the longer WebGPU budget.
