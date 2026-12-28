@@ -35,7 +35,8 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-const record = { url: `${base}/apps/web/m4-demo.html`, profile, ok: false, failures: [], report: null };
+async function runOnce() {
+  const record = { url: `${base}/apps/web/m4-demo.html`, profile, ok: false, failures: [], report: null };
 const fail = (msg) => record.failures.push(msg);
 
 const browser = await puppeteer.launch(launchOptions(profile));
@@ -123,9 +124,31 @@ try {
   if (!(typeof r.fps === 'number' && r.fps > 0)) fail(`fps=${r.fps}`);
 } finally {
   await browser.close();
-  server.close();
 }
-record.ok = record.failures.length === 0;
+  record.ok = record.failures.length === 0;
+  return record;
+}
+
+// Main-push CI flakes (2026-12-28, runs 52387934863 / 52397412683
+// attempt 1): m4-demo fails in ~8s on push, passes on rerun and on
+// the PR head with an identical tree. The only assertions that can
+// flip that fast are the wall-clock budgets (warm load, per-tick
+// overhead, fps) on a contended runner. Retry ONCE when every
+// failure is timing-only; budgets are unchanged and must pass on
+// the retry, and both attempts are recorded in the artifact. Any
+// functional failure (physics/light/reload/pixels/lane/errors)
+// fails immediately with no retry.
+const TIMING_FAILURE = /^(warmLoadMs=.*budget|tickOverheadMs=.*budget|fps=)/;
+let record = await runOnce();
+if (!record.ok && record.failures.length > 0
+    && record.failures.every((f) => TIMING_FAILURE.test(f))) {
+  const firstAttempt = { failures: record.failures, report: record.report };
+  record = await runOnce();
+  record.firstAttempt = firstAttempt;
+  record.retried = true;
+}
+
 writeFileSync(out, JSON.stringify(record, null, 2));
-console.log(JSON.stringify({ ok: record.ok, failures: record.failures, canvasNonBgPixels: record.canvasNonBgPixels }));
+console.log(JSON.stringify({ ok: record.ok, failures: record.failures, canvasNonBgPixels: record.canvasNonBgPixels, retried: record.retried ?? false }));
+if (!record.ok) console.log(`::error::m4-demo-check failures: ${record.failures.join('; ')}`);
 process.exit(record.ok ? 0 : 1);
