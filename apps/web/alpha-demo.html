@@ -15,7 +15,7 @@
 <canvas id="scene" width="480" height="270"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
-import { createEngineRenderer, multiply, perspective, lookAt } from './engine.js';
+import { createEngineRenderer, multiply, perspective, lookAt, ortho } from './engine.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 
@@ -38,7 +38,8 @@ const geometry = {
 
 const canvas = document.querySelector('#scene');
 const report = { ok: false, lane: 'none', error: null, maskBright: 0, opaqueBright: 0, ratio: null, maskLeftClear: false,
-  sweep: {}, sweepMonotonic: false, behindCulledBright: 0, behindDoubleSidedBright: 0, behindOk: false };
+  sweep: {}, sweepMonotonic: false, behindCulledBright: 0, behindDoubleSidedBright: 0, behindOk: false,
+  shadow: null, shadowOk: false };
 try {
   const renderer = await createEngineRenderer(canvas, {});
   report.lane = renderer.backend;
@@ -91,8 +92,87 @@ try {
   report.behindDoubleSidedBright = (await brightCount(baseScene('OPAQUE', undefined, { eye: behindEye, doubleSided: true }))).bright;
   report.behindOk = report.behindDoubleSidedBright > 0
     && report.behindCulledBright < report.behindDoubleSidedBright * 0.1;
+  // Shadow leg (#261): a horizontal MASK caster above a floor under a
+  // CSM key light. The depth pass must discard below cutoff, so the
+  // floor under the kept (right) half of the caster is shadowed while
+  // the floor under the discarded (left) half stays lit. Control
+  // renders: OPAQUE caster shadows both sides; no caster lights both.
+  // Key light [3,6,3]; a caster point at (xc, 1.2, 0) projects to the
+  // floor (y=-1) at (1.458*xc - 1.375, -1, -1.375) along the light
+  // ray, so the kept half (xc in 0..1) shadows floor x in about
+  // [-1.38, -0.92] and the discarded half would shadow x in
+  // [-2.83, -1.38] if it wrote depth.
+  const ground = { data: new Float32Array([
+    -6, -1, -6, 0, 1, 0, 1, 1, 1,  6, -1, -6, 0, 1, 0, 1, 1, 1,
+     6, -1,  6, 0, 1, 0, 1, 1, 1,  -6, -1,  6, 0, 1, 0, 1, 1, 1,
+  ]), indices: new Uint16Array([0, 2, 1, 0, 3, 2]) };
+  const casterData = new Float32Array(4 * 9);
+  // XZ quad at y=1.2, normal +Y; uv u runs along x.
+  [[-1, 1.2, -1, 0, 0], [1, 1.2, -1, 1, 0], [1, 1.2, 1, 1, 1], [-1, 1.2, 1, 0, 1]]
+    .forEach(([x, y, z, u, v], i) => casterData.set([x, y, z, 0, 1, 0, 1, 1, 1], i * 9));
+  const casterGeometry = { data: casterData, indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
+    uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]) };
+  const KEY = [3, 6, 3];
+  const splits = [0.1];
+  for (let i = 1; i < 6; i++) { const t = i / 6; splits.push((0.1 * (30 / 0.1) ** t + (0.1 + (30 - 0.1) * t)) / 2); }
+  splits.push(30);
+  const shadowView = lookAt(KEY, [0, 0, 0], [0, 1, 0]);
+  const cascadeVPs = [];
+  for (let ci = 0; ci < 6; ci++)
+    cascadeVPs.push(multiply(ortho(-5, 5, -5, 5, splits[0], splits[ci + 1]), shadowView));
+  const shadowEye = [0, 2.6, 4.2];
+  const shadowVp = multiply(perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 100),
+    lookAt(shadowEye, [0, -0.2, 0], [0, 1, 0]));
+  const shadowScene = (casterMode) => {
+    const meshes = [{ geometry: ground, color: [0.55, 0.55, 0.55],
+      material: { metalness: 0, roughness: 0.95 } }];
+    if (casterMode) meshes.push({ geometry: casterGeometry, color: [1, 1, 1],
+      material: { metalness: 0, roughness: 1, alphaMode: casterMode, alphaCutoff: 0.5,
+        doubleSided: true, textures: { baseColor: alphaRamp() } } });
+    return { meshes, viewProj: shadowVp, cameraPosition: shadowEye, clearColor: [0.02, 0.02, 0.02, 1],
+      shading: 'pbr',
+      csm: { keyPosition: KEY, keyColor: [2, 1.9, 1.7], shadowView, splits, cascadeVPs,
+        cascadeBias: [0.003, 0.003, 0.003, 0.003, 0.003, 0.003], resolution: 512, texel: 1 / 512 },
+      pbr: { pointLights: [], lightRadius: 1,
+        envRadiance: [0.05, 0.05, 0.05], fillPosition: [-4, -6, -4], fillColor: [0.05, 0.05, 0.05] } };
+  };
+  // Project a world point through shadowVp to a sample luminance
+  // (5x5 mean of (r+g+b)/3), or -1 when off-screen.
+  const floorLuminance = async (scene, world) => {
+    for (let i = 0; i < 3; i++) renderer.render(scene);
+    const sample = await renderer.sample();
+    const m = shadowVp;
+    const x = m[0] * world[0] + m[4] * world[1] + m[8] * world[2] + m[12];
+    const y = m[1] * world[0] + m[5] * world[1] + m[9] * world[2] + m[13];
+    const w = m[3] * world[0] + m[7] * world[1] + m[11] * world[2] + m[15];
+    if (w === 0) return -1;
+    const px = Math.round((x / w * 0.5 + 0.5) * sample.w), py = Math.round((1 - (y / w * 0.5 + 0.5)) * sample.h);
+    let acc = 0, n = 0;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const sx = px + dx, sy = py + dy;
+      if (sx < 0 || sy < 0 || sx >= sample.w || sy >= sample.h) continue;
+      const i = (sy * sample.w + sx) * 4;
+      acc += (sample.px[i] + sample.px[i + 1] + sample.px[i + 2]) / 3; n++;
+    }
+    return n ? Math.round(acc / n * 10) / 10 : -1;
+  };
+  // Measured shadow edges (floor, z=-1.38): MASK edge ~x=-1.15,
+  // OPAQUE edge ~x=-2.1 (PCF/bias shift the geometric edge slightly).
+  // Lit sample x=-1.6 sits in MASK's discarded half and outside
+  // OPAQUE's shadow start only for MASK; shadowed sample x=-0.9 is
+  // inside both casters' kept coverage.
+  const shadowMask = { lit: await floorLuminance(shadowScene('MASK'), [-1.6, -1, -1.38]),
+    shadowed: await floorLuminance(shadowScene('MASK'), [-0.9, -1, -1.38]) };
+  const shadowOpaque = { lit: await floorLuminance(shadowScene('OPAQUE'), [-1.6, -1, -1.38]),
+    shadowed: await floorLuminance(shadowScene('OPAQUE'), [-0.9, -1, -1.38]) };
+  const shadowNone = { lit: await floorLuminance(shadowScene(null), [-1.6, -1, -1.38]),
+    shadowed: await floorLuminance(shadowScene(null), [-0.9, -1, -1.38]) };
+  report.shadow = { mask: shadowMask, opaque: shadowOpaque, none: shadowNone };
+  report.shadowOk = shadowMask.lit > shadowMask.shadowed * 1.4 && shadowMask.lit - shadowMask.shadowed >= 8
+    && shadowOpaque.lit < shadowMask.lit * 0.8 && shadowNone.lit >= shadowMask.lit * 0.8
+    && shadowNone.shadowed >= shadowMask.lit * 0.8;
   report.ok = report.ratio !== null && report.ratio > 0.3 && report.ratio < 0.7 && report.maskLeftClear && mask.bright > 0
-    && report.sweepMonotonic && report.behindOk;
+    && report.sweepMonotonic && report.behindOk && report.shadowOk;
   log(`lane=${report.lane} MASK bright=${mask.bright} OPAQUE bright=${opaque.bright} ratio=${report.ratio?.toFixed(3)} leftClear=${report.maskLeftClear} sweep=${JSON.stringify(report.sweep)} behindCulled=${report.behindCulledBright} behindDouble=${report.behindDoubleSidedBright} ok=${report.ok}`);
 } catch (e) {
   report.error = String(e?.message ?? e);

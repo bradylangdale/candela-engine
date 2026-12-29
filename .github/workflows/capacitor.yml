@@ -43,7 +43,12 @@ jobs:
       - name: Install dependencies
         run: |
           pnpm install --frozen-lockfile
-          npm install --no-save --no-package-lock puppeteer-core
+          # npm 11 (Node 24) crashes in pruneDedupable on the pnpm
+          # .pnpm tree ('Cannot read properties of null (reading
+          # 'matches')'); install puppeteer-core via pnpm instead,
+          # then restore the manifest/lockfile (node_modules keeps it).
+          pnpm add -w --save-dev puppeteer-core
+          git checkout -- package.json pnpm-lock.yaml || true
       - name: Stage www tree + sync Android project
         run: |
           node scripts/stage-capacitor-dist.mjs

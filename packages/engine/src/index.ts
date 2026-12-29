@@ -23,6 +23,7 @@ export * from "./node";
 export * from "./pbr";
 export * from "./primitives";
 export * from "./probes";
+export * from "./proxies";
 export * from "./renderer";
 // scene-helpers.ts is the demo-artifact surface (apps/web/engine.js);
 // not re-exported here — several names intentionally shadow the typed

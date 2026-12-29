@@ -35,7 +35,6 @@ import {
   packPBRUniforms,
   packSubmissionUniforms,
   resolveAlphaMode,
-  resolvePointShadow,
 } from "./submission-uniforms";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
 
@@ -44,9 +43,7 @@ export {
   packCSMUniforms,
   packPBRUniforms,
   packSubmissionUniforms,
-  type ResolvedPointShadow,
   resolveAlphaMode,
-  resolvePointShadow,
   SUBMISSION_UNIFORM_FLOATS,
 } from "./submission-uniforms";
 export { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
@@ -81,17 +78,6 @@ export interface SubmissionMesh {
   emissive?: readonly [number, number, number];
   /** Draw as line segments instead of triangles. */
   lines?: boolean;
-  /**
-   * Cast into the point-light shadow map (#250). Default true for
-   * triangle meshes; `lines` meshes never cast. Set false for
-   * light markers / emissive props that sit at the light.
-   */
-  castShadow?: boolean;
-  /**
-   * Receive point-light shadows (#250). Default true; set false
-   * for debug overlays that must stay readable in shadow.
-   */
-  receiveShadow?: boolean;
   /** Geometry contents change every frame (debug lines); re-upload. */
   dynamic?: boolean;
   /** PBR material factors for `pbr` shading. */
@@ -131,7 +117,7 @@ export interface SubmissionMaterial {
   doubleSided?: boolean;
 }
 
-/** Point light for the `lit` and `gi` shading modes. */
+/** Point light for the `lit` shading mode. */
 export interface SubmissionLight {
   /** World-space light position. */
   position: readonly [number, number, number];
@@ -139,60 +125,11 @@ export interface SubmissionLight {
   color: readonly [number, number, number];
   /** Light intensity multiplier. */
   intensity: number;
-  /**
-   * Point-light shadow mapping (#250): `true` for defaults, or an
-   * options object. Opt-in — scenes without it render exactly as
-   * before (no shadow passes, no extra draw calls). Applies to
-   * the direct term of `lit` and `gi` (the GI probe term and
-   * ambient stay unshadowed: probes already integrate occlusion).
-   */
-  shadow?: boolean | SubmissionPointShadow;
-}
-
-/**
- * Point-light cube shadow map options (#250).
- *
- * Design choice — cube map, not dual-paraboloid: the CSM path
- * already owns exactly the infrastructure a cube map needs (a
- * 6-layer depth array on WebGPU / six depth textures on WebGL2,
- * a depth-only pipeline, PCF4 sampling), and the modes are
- * disjoint (`combined`/`pbr` use CSM, `lit`/`gi` use the point
- * light), so the six cube faces reuse the CSM layers, bindings
- * and sampler units verbatim — zero new lane surface, identical
- * behaviour on both lanes. Dual-paraboloid would halve the depth
- * passes (2 vs 6) but needs vertex-distortion shaders, has seam
- * and tessellation artefacts on large triangles (demo floors /
- * Cornell walls are single quads — the worst case), and would be
- * a second shadow system to keep in parity. At demo scale
- * (<= ~10 casters) six depth passes are a handful of extra draw
- * calls; `mapSize` is the knob if fill ever matters.
- */
-export interface SubmissionPointShadow {
-  /** Cube face resolution; 512 when omitted. */
-  mapSize?: number;
-  /**
-   * Depth bias in shadow-map depth units (0..1), subtracted from
-   * the receiver depth before comparison. 0.0015 when omitted.
-   */
-  bias?: number;
-  /**
-   * Normal bias in world units: the receiver position is pushed
-   * along its normal before projecting into the shadow map,
-   * which kills acne on grazing surfaces without peter-panning
-   * contact shadows. 0.02 when omitted.
-   */
-  normalBias?: number;
-  /** Shadow camera near plane; 0.05 when omitted. Keep as large
-   *  as the scene allows — depth precision lives near the light. */
-  near?: number;
-  /** Shadow camera far plane; 30 when omitted. Receivers beyond
-   *  it are lit (no shadow), never clamped into shadow. */
-  far?: number;
 }
 
 /** Shading mode for a scene. */
 export type SubmissionShading =
-  "lit" | "unlit" | "sh2" | "ibl" | "combined" | "pbr" | "gi";
+  "lit" | "unlit" | "sh2" | "ibl" | "combined" | "pbr" | "gi" | "merged";
 
 /** Everything needed to submit one frame. */
 export interface SubmissionScene {
@@ -206,7 +143,7 @@ export interface SubmissionScene {
   clearColor?: readonly [number, number, number, number];
   /** Shading mode; `lit` when omitted. */
   shading?: SubmissionShading;
-  /** Point light for `lit`/`gi` modes (shadow opt-in, #250). */
+  /** Point light for `lit` mode. */
   light?: SubmissionLight;
   /** Ambient term for `lit` mode. */
   ambient?: number;
@@ -392,783 +329,7 @@ export interface EngineRenderer {
 /** Sentinel key for the shared 1x1 fallback texture in WebGPU caches. */
 const FALLBACK_TEX_KEY = { fallback: true };
 
-const WGSL = /* wgsl */ `
-struct Uniforms {
-  viewProj: mat4x4f, model: mat4x4f,
-  cameraPos: vec3f, mode: f32,
-  lightPos: vec3f, ambient: f32,
-  lightColor: vec3f, intensity: f32,
-  color: vec3f, pad0: f32,
-  emissive: vec3f, pad1: f32,
-  sh: array<vec4f, 9>,
-  metalness: f32, useFace: f32, texFlags: f32, normalScale: f32,
-  giOrigin: vec3f, giIntensity: f32,
-  giSpacing: vec3f, giPad: f32,
-  giDims: vec3f, occlusionStrength: f32,
-  alphaMode: f32, alphaCutoff: f32, receiveShadow: f32, pad2: f32,
-  shadowParams: vec4f, shadowParams2: vec4f,
-}
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var envTex: texture_cube<f32>;
-@group(0) @binding(2) var envSamp: sampler;
-struct CSMUniforms {
-  shadowView: mat4x4f, cascadeVP: array<mat4x4f, 6>,
-  splits: array<vec4f, 2>, cascadeBias: array<vec4f, 2>,
-  keyPos: vec3f, texel: f32, keyColor: vec3f, pad: f32,
-}
-fn splitAt(i: i32) -> f32 { return csm.splits[i / 4][i % 4]; }
-fn biasAt(i: i32) -> f32 { return csm.cascadeBias[i / 4][i % 4]; }
-struct PBRUniforms {
-  lightPos: array<vec4f, 8>, lightColor: array<vec4f, 8>,
-  envRadiance: vec3f, lightRadius: f32,
-  fillPos: vec3f, pad: f32, fillColor: vec3f, pad2: f32,
-}
-@group(0) @binding(6) var<uniform> pbr: PBRUniforms;
-@group(0) @binding(7) var giTex: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> csm: CSMUniforms;
-@group(0) @binding(4) var shadowTex: texture_depth_2d_array;
-@group(0) @binding(5) var shadowSamp: sampler;
-struct VertexOut {
-  @location(0) worldPos: vec3f, @location(1) normal: vec3f,
-  @location(2) color: vec3f, @builtin(position) position: vec4f,
-  @location(3) uv: vec2f, @location(4) tangent: vec4f,
-}
-@vertex fn vs(@location(0) position: vec3f, @location(1) normal: vec3f,
-              @location(2) color: vec3f) -> VertexOut {
-  var o: VertexOut;
-  let world = u.model * vec4f(position, 1.0);
-  o.worldPos = world.xyz;
-  o.normal = normalize((u.model * vec4f(normal, 0.0)).xyz);
-  o.color = color;
-  o.position = u.viewProj * world;
-  o.uv = vec2f(0.0);
-  o.tangent = vec4f(0.0);
-  return o;
-}
-// Textured entry (#260): same output, plus UV + tangent attributes.
-@vertex fn vsTex(@location(0) position: vec3f, @location(1) normal: vec3f,
-              @location(2) color: vec3f, @location(3) uvIn: vec2f,
-              @location(4) tangentIn: vec4f) -> VertexOut {
-  var o: VertexOut;
-  let world = u.model * vec4f(position, 1.0);
-  o.worldPos = world.xyz;
-  o.normal = normalize((u.model * vec4f(normal, 0.0)).xyz);
-  o.color = color;
-  o.position = u.viewProj * world;
-  o.uv = uvIn;
-  o.tangent = tangentIn;
-  return o;
-}
-// Per-material textures (#260): bindings 0-9 = baseColor, metallicRoughness,
-// normal, emissive, occlusion (texture, sampler each). Unit map is
-// documented in the PR; group(0) stays env/CSM/PBR/GI as before.
-@group(1) @binding(0) var baseColorTex: texture_2d<f32>;
-@group(1) @binding(1) var baseColorSamp: sampler;
-@group(1) @binding(2) var mrTex: texture_2d<f32>;
-@group(1) @binding(3) var mrSamp: sampler;
-@group(1) @binding(4) var normalTex: texture_2d<f32>;
-@group(1) @binding(5) var normalSamp: sampler;
-@group(1) @binding(6) var emissiveTex: texture_2d<f32>;
-@group(1) @binding(7) var emissiveSamp: sampler;
-@group(1) @binding(8) var occlusionTex: texture_2d<f32>;
-@group(1) @binding(9) var occlusionSamp: sampler;
-fn hasTex(flag: f32) -> bool { return (i32(u.texFlags) & i32(flag)) != 0; }
-fn perturbNormal(nIn: vec3f, tangentIn: vec4f, uvIn: vec2f) -> vec3f {
-  let n = normalize(nIn);
-  let map = textureSample(normalTex, normalSamp, uvIn).rgb * 2.0 - 1.0;
-  let xy = map.xy * u.normalScale;
-  var t: vec3f;
-  if (hasTex(32.0)) {
-    t = normalize(tangentIn.xyz - n * dot(tangentIn.xyz, n));
-  } else {
-    // No tangent attribute: pick any vector perpendicular to n.
-    let a = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0),
-      abs(n.x) > 0.9);
-    t = normalize(a - n * dot(a, n));
-  }
-  let b = normalize(cross(n, t) * select(1.0, -1.0, hasTex(32.0) && tangentIn.w < 0.0));
-  return normalize(t * xy.x + b * xy.y + n * map.z);
-}
-fn shIrradiance(nIn: vec3f) -> vec3f {
-  let n = normalize(nIn);
-  let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
-    0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
-    2.31765*n.z*n.x, 2.31765*n.y*n.z, 0.15769568*(3.0*n.z*n.z - 1.0));
-  var irr = vec3f(0.0);
-  for (var i: i32 = 0; i < 9; i = i + 1) { irr += u.sh[i].xyz * basis[i]; }
-  return irr;
-}
-fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
-  // Trilinear SH2 probe-grid interpolation (#234); mirrors
-  // sampleGIProbeGrid in gi.ts. Texture: width 9 (coefficient),
-  // height probeCount, x-fastest probe order.
-  let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
-    vec3f(0.0), u.giDims - vec3f(1.0));
-  let base = min(floor(g), u.giDims - vec3f(2.0));
-  let frac = g - base;
-  let n = normalize(nIn);
-  let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
-    0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
-    2.31765*n.z*n.x, 2.31765*n.y*n.z, 0.15769568*(3.0*n.z*n.z - 1.0));
-  var irr = vec3f(0.0);
-  for (var cz = 0; cz < 2; cz = cz + 1) {
-    for (var cy = 0; cy < 2; cy = cy + 1) {
-      for (var cx = 0; cx < 2; cx = cx + 1) {
-        let w = select(1.0 - frac.x, frac.x, cx == 1)
-          * select(1.0 - frac.y, frac.y, cy == 1)
-          * select(1.0 - frac.z, frac.z, cz == 1);
-        let probe = i32(base.x) + cx
-          + i32(u.giDims.x) * (i32(base.y) + cy
-            + i32(u.giDims.y) * (i32(base.z) + cz));
-        for (var k = 0; k < 9; k = k + 1) {
-          irr += w * basis[k]
-            * textureLoad(giTex, vec2i(k, probe), 0).rgb;
-        }
-      }
-    }
-  }
-  return max(irr, vec3f(0.0));
-}
-fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
-  // Cube shadow map (#250): six faces in the CSM depth array,
-  // face picked by dominant axis of (receiver - light); the face
-  // VPs ride in csm.cascadeVP. PCF4 diagonal taps like CSM.
-  // shadowParams = (enabled, bias, normalBias, texel);
-  // shadowParams2 = (near, far, -, -). Face VPs carry the
-  // [0,1] clip-z remap on this lane, so receiver depth is
-  // sClip.z / sClip.w directly; v flips because WebGPU texture
-  // v=0 is the top row while clip y is up.
-  if (u.shadowParams.x < 0.5 || u.receiveShadow < 0.5) { return 1.0; }
-  let pos = worldPos + n * u.shadowParams.z;
-  let dir = pos - u.lightPos;
-  let ad = abs(dir);
-  var face = 0;
-  if (ad.x >= ad.y && ad.x >= ad.z) { face = select(1, 0, dir.x > 0.0); }
-  else if (ad.y >= ad.z) { face = select(3, 2, dir.y > 0.0); }
-  else { face = select(5, 4, dir.z > 0.0); }
-  let sClip = csm.cascadeVP[face] * vec4f(pos, 1.0);
-  if (sClip.w <= 0.0) { return 1.0; }
-  let ndc = sClip.xyz / sClip.w;
-  if (ndc.z <= 0.0 || ndc.z >= 1.0) { return 1.0; }
-  let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-  let d = ndc.z;
-  let texel = u.shadowParams.w;
-  let bias = u.shadowParams.y;
-  var lit = 0.0;
-  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, -texel), face, 0));
-  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, -texel), face, 0));
-  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, texel), face, 0));
-  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, texel), face, 0));
-  return lit * 0.25;
-}
-@fragment fn fs(in: VertexOut) -> @location(0) vec4f {
-  // #261 alpha: MASK discards below cutoff (textured baseColor only);
-  // BLEND passes texture alpha through to the framebuffer alpha.
-  var outAlpha = 1.0;
-  if (hasTex(1.0)) {
-    let a = textureSample(baseColorTex, baseColorSamp, in.uv).a;
-    if (u.alphaMode > 0.5 && u.alphaMode < 1.5 && a < u.alphaCutoff) { discard; }
-    if (u.alphaMode > 1.5) { outAlpha = a; }
-  }
-  let base = in.color * u.color;
-  var rgb = base;
-  if (u.mode < 0.5) {
-    let n = normalize(in.normal);
-    let toLight = u.lightPos - in.worldPos;
-    let dist = length(toLight);
-    let l = toLight / max(dist, 0.0001);
-    let diff = max(dot(n, l), 0.0);
-    let atten = u.intensity / (1.0 + 0.12 * dist * dist);
-    let v = normalize(u.cameraPos - in.worldPos);
-    let h = normalize(l + v);
-    let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    let shadow = pointShadow(in.worldPos, n);
-    rgb = base * (u.ambient + u.lightColor * diff * atten * shadow)
-        + u.lightColor * spec * atten * shadow;
-  } else if (u.mode > 4.5 && u.mode < 5.5) {
-    // Textured material (#260): flags select which slots sample.
-    // Factor-only meshes (flags 0) take the exact pre-#260 path.
-    var n = normalize(in.normal);
-    var metal = u.metalness;
-    var rough = u.pad0;
-    var albedo = select(base, in.color, u.useFace > 0.5);
-    var occ = 1.0;
-    if (hasTex(1.0)) { albedo = textureSample(baseColorTex, baseColorSamp, in.uv).rgb * u.color; }
-    if (hasTex(2.0)) {
-      let mr = textureSample(mrTex, mrSamp, in.uv);
-      metal = u.metalness * mr.b;
-      rough = u.pad0 * mr.g;
-    }
-    if (hasTex(4.0)) { n = perturbNormal(in.normal, in.tangent, in.uv); }
-    if (hasTex(16.0)) { occ = mix(1.0, textureSample(occlusionTex, occlusionSamp, in.uv).r, u.occlusionStrength); }
-    var radiance = vec3f(0.0);
-    for (var i: i32 = 0; i < 8; i = i + 1) {
-      let toLight = pbr.lightPos[i].xyz - in.worldPos;
-      let dist = length(toLight);
-      if (dist < pbr.lightRadius && dist > 0.0001) {
-        let l = toLight / dist;
-        let atten = pow(1.0 - dist / pbr.lightRadius, 2.0);
-        let ndl = max(dot(n, l), 0.0);
-        let h = normalize(l + vec3f(0.0, 0.0, -1.0));
-        let spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, rough)) * metal;
-        radiance += albedo * occ * pbr.lightColor[i].xyz * ndl * atten
-          + pbr.lightColor[i].xyz * spec * atten;
-      }
-    }
-    let lPos = csm.shadowView * vec4f(in.worldPos, 1.0);
-    var ci = 5;
-    for (var i: i32 = 0; i < 6; i = i + 1) {
-      if (-lPos.z < splitAt(i + 1)) { ci = i; break; } }
-    var shadow = 1.0;
-    let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
-    if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
-      let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
-      let bias = biasAt(ci);
-      var lit = 0.0;
-      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, -texel), ci, 0));
-      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, -texel), ci, 0));
-      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, texel), ci, 0));
-      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, texel), ci, 0));
-      shadow = lit * 0.25; }
-    let keyDir = normalize(csm.keyPos - in.worldPos);
-    let keyNdl = max(dot(n, keyDir), 0.0);
-    let kh = normalize(keyDir + vec3f(0.0, 0.0, -1.0));
-    let keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * csm.keyColor * keyNdl * shadow
-      + csm.keyColor * keySpec * shadow;
-    let fillDir = normalize(pbr.fillPos - in.worldPos);
-    let fillNdl = max(dot(n, fillDir), 0.0);
-    let fh = normalize(fillDir + vec3f(0.0, 0.0, -1.0));
-    let fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * pbr.fillColor * fillNdl + pbr.fillColor * fillSpec;
-    let f0 = mix(vec3f(0.04), albedo, metal);
-    radiance += albedo * occ * pbr.envRadiance * (1.0 - metal)
-      + f0 * pbr.envRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    let x = max(radiance, vec3f(0.0));
-    let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
-      vec3f(0.0), vec3f(1.0));
-    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
-      step(vec3f(0.0031308), aces));
-  } else if (u.mode > 3.5 && u.mode < 4.5) {
-    let n = normalize(in.normal);
-    let viewDir = normalize(in.worldPos - u.cameraPos);
-    let refl = reflect(viewDir, n);
-    let spec = textureSampleLevel(envTex, envSamp, refl,
-      clamp(u.pad0, 0.0, 1.0) * u.pad1).rgb;
-    let diff = textureSampleLevel(envTex, envSamp, n, u.pad1).rgb;
-    let probe = shIrradiance(in.normal);
-    let lPos = csm.shadowView * vec4f(in.worldPos, 1.0);
-    var ci = 5;
-    for (var i: i32 = 0; i < 6; i = i + 1) {
-      if (-lPos.z < splitAt(i + 1)) { ci = i; break; } }
-    var shadow = 1.0;
-    let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
-    if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
-      let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
-      let bias = biasAt(ci);
-      var lit = 0.0;
-      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, -texel), ci, 0));
-      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, -texel), ci, 0));
-      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, texel), ci, 0));
-      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, texel), ci, 0));
-      shadow = lit * 0.25; }
-    let keyDir = normalize(csm.keyPos - in.worldPos);
-    let key = max(dot(n, keyDir), 0.0) * shadow;
-    rgb = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
-        + csm.keyColor * key);
-  } else if (u.mode > 2.5 && u.mode < 3.5) {
-    let n = normalize(in.normal);
-    let viewDir = normalize(in.worldPos - u.cameraPos);
-    let refl = reflect(viewDir, n);
-    let spec = textureSampleLevel(envTex, envSamp, refl,
-      clamp(u.pad0, 0.0, 1.0) * u.pad1).rgb;
-    let diff = textureSampleLevel(envTex, envSamp, n, u.pad1).rgb;
-    rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
-  } else if (u.mode > 5.5) {
-    // GI (#234): direct point light + baked probe-grid irradiance.
-    let n = normalize(in.normal);
-    let toLight = u.lightPos - in.worldPos;
-    let dist = length(toLight);
-    let l = toLight / max(dist, 0.0001);
-    let diff = max(dot(n, l), 0.0);
-    let atten = u.intensity / (1.0 + 0.12 * dist * dist);
-    let v = normalize(u.cameraPos - in.worldPos);
-    let h = normalize(l + v);
-    let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
-    // Direct term shadowed (#250); GI probe term unshadowed.
-    let shadow = pointShadow(in.worldPos, n);
-    rgb = base * (u.ambient + u.lightColor * diff * atten * shadow
-        + u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265)
-        + u.lightColor * spec * atten * shadow;
-  } else if (u.mode > 1.5 && u.mode < 2.5) {
-    rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
-  }
-  // Interleaved-gradient-noise dither (+/-0.5/255): smooth gradients
-  // (point-light falloff) otherwise quantize to visible 8-bit contour
-  // bands on the rgba8 canvas (Brady, 2026-12-28).
-  let ign = fract(52.9829189 * fract(dot(in.position.xy,
-    vec2f(0.06711056, 0.00583715))));
-  let emissive = select(u.emissive, u.emissive * textureSample(emissiveTex, emissiveSamp, in.uv).rgb, hasTex(8.0));
-  return vec4f(rgb + emissive + (ign - 0.5) / 255.0, outAlpha);
-}`;
-
-const AO_WGSL = /* wgsl */ `
-struct AOUniforms { invVP: mat4x4f, proj: mat4x4f, upView: vec3f, resolution: vec2f, radius: f32, bias: f32, intensity: f32 }
-@group(0) @binding(0) var<uniform> ao: AOUniforms;
-@group(0) @binding(1) var<uniform> kernel: array<vec3f, 32>;
-@group(0) @binding(2) var depthTex: texture_depth_2d;
-@group(0) @binding(3) var depthSampler: sampler;
-@group(0) @binding(4) var colorTex: texture_2d<f32>;
-@group(0) @binding(5) var colorSampler: sampler;
-@vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
-  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-  return vec4f(p[idx], 0.0, 1.0); }
-@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let uv = position.xy / ao.resolution;
-  let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
-  let ndc = vec3(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0), depth * 2.0 - 1.0);
-  var viewPos = ao.invVP * vec4f(ndc, 1.0);
-  viewPos /= viewPos.w;
-  var hits = 0;
-  for (var i: i32 = 0; i < 32; i = i + 1) {
-    let samplePos = viewPos.xyz + kernel[i] * ao.radius;
-    let clip = ao.proj * vec4f(samplePos, 1.0);
-    if (clip.w <= 0.0001) { continue; }
-    let suvNdc = clip.xy / clip.w * 0.5 + 0.5;
-    let suv = vec2(suvNdc.x, 1.0 - suvNdc.y);
-    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
-    let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
-    let depthAtSample = (clip.z / clip.w + 1.0) * 0.5;
-    if (sampled < depthAtSample - ao.bias) { hits = hits + 1; } }
-  let occlusion = 1.0 - f32(hits) / 32.0;
-  let factor = 1.0 - (1.0 - occlusion * occlusion) * ao.intensity;
-  let ign = fract(52.9829189 * fract(dot(position.xy,
-    vec2f(0.06711056, 0.00583715))));
-  return vec4f(textureSampleLevel(colorTex, colorSampler, uv, 0).rgb * factor
-    + (ign - 0.5) / 255.0, 1.0); }`;
-
-const GLSL_VERT = `#version 300 es
-layout(location=0) in vec3 position;
-layout(location=1) in vec3 normal;
-layout(location=2) in vec3 color;
-layout(location=3) in vec2 uvIn;
-layout(location=4) in vec4 tangentIn;
-uniform mat4 uViewProj; uniform mat4 uModel;
-out vec3 vWorld; out vec3 vNormal; out vec3 vColor;
-out vec2 vUv; out vec4 vTangent;
-void main() {
-  vec4 world = uModel * vec4(position, 1.0);
-  vWorld = world.xyz;
-  vNormal = normalize(mat3(uModel) * normal);
-  vColor = color;
-  vUv = uvIn;
-  vTangent = tangentIn;
-  gl_Position = uViewProj * world;
-}`;
-
-const GLSL_FRAG = `#version 300 es
-precision highp float;
-in vec3 vWorld; in vec3 vNormal; in vec3 vColor;
-in vec2 vUv; in vec4 vTangent;
-uniform vec3 uCameraPos; uniform float uMode;
-uniform vec3 uLightPos; uniform float uAmbient;
-uniform vec3 uLightColor; uniform float uIntensity;
-uniform vec3 uColor; uniform vec3 uEmissive;
-uniform vec3 uSh[9];
-uniform sampler2D uBaseColorTex; uniform sampler2D uMrTex;
-uniform sampler2D uNormalTex; uniform sampler2D uEmissiveTex;
-uniform sampler2D uOcclusionTex;
-uniform samplerCube uEnvTex; uniform float uRoughness; uniform float uMaxLevel;
-uniform sampler2D uShadowMaps[6]; uniform mat4 uShadowVPs[6];
-uniform mat4 uShadowView; uniform float uSplits[7]; uniform float uCascadeBias[6];
-uniform vec3 uKeyPos; uniform vec3 uKeyColor; uniform float uTexel;
-uniform float uMetalness; uniform float uUseFace;
-uniform float uTexFlags; uniform float uNormalScale; uniform float uOcclusionStrength;
-uniform float uAlphaMode; uniform float uAlphaCutoff;
-uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
-uniform float uLightRadius; uniform vec3 uEnvRadiance;
-uniform vec3 uFillPos; uniform vec3 uFillColor;
-uniform sampler2D uGiTex;
-uniform vec4 uShadowParams; uniform float uReceiveShadow;
-uniform vec3 uGiOrigin; uniform float uGiIntensity;
-uniform vec3 uGiSpacing; uniform vec3 uGiDims;
-out vec4 fragColor;
-vec3 shIrradiance(vec3 nIn) {
-  vec3 n = normalize(nIn);
-  float basis[9];
-  basis[0] = 0.28209479; basis[1] = 0.48860252*n.y; basis[2] = 0.48860252*n.z;
-  basis[3] = 0.48860252*n.x; basis[4] = 1.158825*(n.x*n.x - n.y*n.y);
-  basis[5] = 2.31765*n.x*n.y; basis[6] = 2.31765*n.z*n.x;
-  basis[7] = 2.31765*n.y*n.z; basis[8] = 0.15769568*(3.0*n.z*n.z - 1.0);
-  vec3 irr = vec3(0.0);
-  for (int i = 0; i < 9; i++) irr += uSh[i] * basis[i];
-  return irr;
-}
-vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
-  // Trilinear SH2 probe-grid interpolation (#234), GLSL mirror of
-  // the WGSL giIrradiance / gi.ts sampleGIProbeGrid.
-  vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
-    vec3(0.0), uGiDims - vec3(1.0));
-  vec3 base = min(floor(g), uGiDims - vec3(2.0));
-  vec3 frac = g - base;
-  vec3 n = normalize(nIn);
-  float basis[9];
-  basis[0] = 0.28209479; basis[1] = 0.48860252*n.y; basis[2] = 0.48860252*n.z;
-  basis[3] = 0.48860252*n.x; basis[4] = 1.158825*(n.x*n.x - n.y*n.y);
-  basis[5] = 2.31765*n.x*n.y; basis[6] = 2.31765*n.z*n.x;
-  basis[7] = 2.31765*n.y*n.z; basis[8] = 0.15769568*(3.0*n.z*n.z - 1.0);
-  vec3 irr = vec3(0.0);
-  for (int cz = 0; cz < 2; cz++)
-    for (int cy = 0; cy < 2; cy++)
-      for (int cx = 0; cx < 2; cx++) {
-        float w = (cx == 1 ? frac.x : 1.0 - frac.x)
-          * (cy == 1 ? frac.y : 1.0 - frac.y)
-          * (cz == 1 ? frac.z : 1.0 - frac.z);
-        int probe = int(base.x) + cx
-          + int(uGiDims.x) * (int(base.y) + cy
-            + int(uGiDims.y) * (int(base.z) + cz));
-        for (int k = 0; k < 9; k++)
-          irr += w * basis[k] * texelFetch(uGiTex, ivec2(k, probe), 0).rgb;
-      }
-  return max(irr, vec3(0.0));
-}
-float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias);
-float pointShadow(vec3 worldPos, vec3 n) {
-  // Cube shadow map (#250), GLSL mirror of the WGSL pointShadow:
-  // six faces in the CSM shadow-map units, face by dominant axis,
-  // face VPs in uShadowVPs. GL clip space, so receiver depth is
-  // ndc.z * 0.5 + 0.5 and v needs no flip.
-  // uShadowParams = (enabled, bias, normalBias, texel).
-  if (uShadowParams.x < 0.5 || uReceiveShadow < 0.5) return 1.0;
-  vec3 pos = worldPos + n * uShadowParams.z;
-  vec3 dir = pos - uLightPos;
-  vec3 ad = abs(dir);
-  int face = 0;
-  if (ad.x >= ad.y && ad.x >= ad.z) face = dir.x > 0.0 ? 0 : 1;
-  else if (ad.y >= ad.z) face = dir.y > 0.0 ? 2 : 3;
-  else face = dir.z > 0.0 ? 4 : 5;
-  vec4 sClip = vec4(0.0);
-  if (face == 0) sClip = uShadowVPs[0] * vec4(pos, 1.0);
-  if (face == 1) sClip = uShadowVPs[1] * vec4(pos, 1.0);
-  if (face == 2) sClip = uShadowVPs[2] * vec4(pos, 1.0);
-  if (face == 3) sClip = uShadowVPs[3] * vec4(pos, 1.0);
-  if (face == 4) sClip = uShadowVPs[4] * vec4(pos, 1.0);
-  if (face == 5) sClip = uShadowVPs[5] * vec4(pos, 1.0);
-  if (sClip.w <= 0.0) return 1.0;
-  vec3 ndc = sClip.xyz / sClip.w;
-  if (ndc.z <= -1.0 || ndc.z >= 1.0) return 1.0;
-  vec2 suv = ndc.xy * 0.5 + 0.5;
-  float d = ndc.z * 0.5 + 0.5;
-  float texel = uShadowParams.w;
-  float bias = uShadowParams.y;
-  float lit = 0.0;
-  if (face == 0) lit = pcf4(uShadowMaps[0], suv, d, texel, bias) * 4.0;
-  if (face == 1) lit = pcf4(uShadowMaps[1], suv, d, texel, bias) * 4.0;
-  if (face == 2) lit = pcf4(uShadowMaps[2], suv, d, texel, bias) * 4.0;
-  if (face == 3) lit = pcf4(uShadowMaps[3], suv, d, texel, bias) * 4.0;
-  if (face == 4) lit = pcf4(uShadowMaps[4], suv, d, texel, bias) * 4.0;
-  if (face == 5) lit = pcf4(uShadowMaps[5], suv, d, texel, bias) * 4.0;
-  return lit * 0.25;
-}
-float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
-  float lit = 0.0;
-  lit += step(d - bias, texture(depthMap, uv + vec2(-texel, -texel)).r);
-  lit += step(d - bias, texture(depthMap, uv + vec2(texel, -texel)).r);
-  lit += step(d - bias, texture(depthMap, uv + vec2(-texel, texel)).r);
-  lit += step(d - bias, texture(depthMap, uv + vec2(texel, texel)).r);
-  return lit * 0.25;
-}
-bool hasTex(float flag) { return (int(uTexFlags) & int(flag)) != 0; }
-vec3 perturbNormal(vec3 nIn, vec4 tangentIn, vec2 uvIn) {
-  vec3 n = normalize(nIn);
-  vec3 map = textureLod(uNormalTex, uvIn, 0.0).rgb * 2.0 - 1.0;
-  vec2 xy = map.xy * uNormalScale;
-  vec3 t;
-  if (hasTex(32.0)) {
-    t = normalize(tangentIn.xyz - n * dot(tangentIn.xyz, n));
-  } else {
-    vec3 a = abs(n.x) > 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    t = normalize(a - n * dot(a, n));
-  }
-  vec3 b = normalize(cross(n, t) * ((hasTex(32.0) && tangentIn.w < 0.0) ? -1.0 : 1.0));
-  return normalize(t * xy.x + b * xy.y + n * map.z);
-}
-void main() {
-  // #261 alpha: MASK discards below cutoff (textured baseColor only);
-  // BLEND passes texture alpha through to the framebuffer alpha.
-  float outAlpha = 1.0;
-  if (hasTex(1.0)) {
-    float a = textureLod(uBaseColorTex, vUv, 0.0).a;
-    if (uAlphaMode > 0.5 && uAlphaMode < 1.5 && a < uAlphaCutoff) discard;
-    if (uAlphaMode > 1.5) outAlpha = a;
-  }
-  vec3 base = vColor * uColor;
-  vec3 rgb = base;
-  if (uMode < 0.5) {
-    vec3 n = normalize(vNormal);
-    vec3 toLight = uLightPos - vWorld;
-    float dist = length(toLight);
-    vec3 l = toLight / max(dist, 0.0001);
-    float diff = max(dot(n, l), 0.0);
-    float atten = uIntensity / (1.0 + 0.12 * dist * dist);
-    vec3 v = normalize(uCameraPos - vWorld);
-    vec3 h = normalize(l + v);
-    float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    float shadow = pointShadow(vWorld, n);
-    rgb = base * (uAmbient + uLightColor * diff * atten * shadow)
-        + uLightColor * spec * atten * shadow;
-  } else if (uMode > 3.5 && uMode < 4.5) {
-    vec3 n = normalize(vNormal);
-    vec3 viewDir = normalize(vWorld - uCameraPos);
-    vec3 refl = reflect(viewDir, n);
-    vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
-    vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
-    vec3 probe = shIrradiance(vNormal);
-    vec4 lPos = uShadowView * vec4(vWorld, 1.0);
-    int ci = 5;
-    for (int i = 0; i < 6; i++) { if (-lPos.z < uSplits[i + 1]) { ci = i; break; } }
-    float shadow = 1.0;
-    vec4 sClip = vec4(0.0);
-    if (ci == 0) sClip = uShadowVPs[0] * vec4(vWorld, 1.0);
-    if (ci == 1) sClip = uShadowVPs[1] * vec4(vWorld, 1.0);
-    if (ci == 2) sClip = uShadowVPs[2] * vec4(vWorld, 1.0);
-    if (ci == 3) sClip = uShadowVPs[3] * vec4(vWorld, 1.0);
-    if (ci == 4) sClip = uShadowVPs[4] * vec4(vWorld, 1.0);
-    if (ci == 5) sClip = uShadowVPs[5] * vec4(vWorld, 1.0);
-    if (all(lessThan(abs(sClip.xy), vec2(1.0)))) {
-      vec2 suv = sClip.xy * 0.5 + 0.5;
-      float d = sClip.z * 0.5 + 0.5;
-      float texel = uTexel > 0.0 ? uTexel : 1.0 / 1024.0;
-      if (ci == 0) shadow = pcf4(uShadowMaps[0], suv, d, texel, uCascadeBias[0]);
-      if (ci == 1) shadow = pcf4(uShadowMaps[1], suv, d, texel, uCascadeBias[1]);
-      if (ci == 2) shadow = pcf4(uShadowMaps[2], suv, d, texel, uCascadeBias[2]);
-      if (ci == 3) shadow = pcf4(uShadowMaps[3], suv, d, texel, uCascadeBias[3]);
-      if (ci == 4) shadow = pcf4(uShadowMaps[4], suv, d, texel, uCascadeBias[4]);
-      if (ci == 5) shadow = pcf4(uShadowMaps[5], suv, d, texel, uCascadeBias[5]);
-    }
-    vec3 keyDir = normalize(uKeyPos - vWorld);
-    float key = max(dot(n, keyDir), 0.0) * shadow;
-    rgb = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
-        + uKeyColor * key);
-  } else if (uMode > 4.5 && uMode < 5.5) {
-    // Textured material (#260): flags select which slots sample.
-    vec3 n = normalize(vNormal);
-    float metal = uMetalness;
-    float rough = uRoughness;
-    vec3 albedo = uUseFace > 0.5 ? vColor : base;
-    float occ = 1.0;
-    if (hasTex(1.0)) albedo = textureLod(uBaseColorTex, vUv, 0.0).rgb * uColor;
-    if (hasTex(2.0)) {
-      vec4 mr = textureLod(uMrTex, vUv, 0.0);
-      metal = uMetalness * mr.b;
-      rough = uRoughness * mr.g;
-    }
-    if (hasTex(4.0)) n = perturbNormal(vNormal, vTangent, vUv);
-    if (hasTex(16.0)) occ = mix(1.0, textureLod(uOcclusionTex, vUv, 0.0).r, uOcclusionStrength);
-    vec3 radiance = vec3(0.0);
-    for (int i = 0; i < 8; i++) {
-      vec3 toLight = uLightPos8[i] - vWorld;
-      float dist = length(toLight);
-      if (dist < uLightRadius && dist > 0.0001) {
-        vec3 l = toLight / dist;
-        float atten = pow(1.0 - dist / uLightRadius, 2.0);
-        float ndl = max(dot(n, l), 0.0);
-        vec3 h = normalize(l + vec3(0.0, 0.0, -1.0));
-        float spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, rough)) * metal;
-        radiance += albedo * occ * uLightColor8[i] * ndl * atten
-          + uLightColor8[i] * spec * atten;
-      }
-    }
-    vec4 lPos = uShadowView * vec4(vWorld, 1.0);
-    int ci = 5;
-    for (int i = 0; i < 6; i++) { if (-lPos.z < uSplits[i + 1]) { ci = i; break; } }
-    float shadow = 1.0;
-    vec4 sClip = vec4(0.0);
-    if (ci == 0) sClip = uShadowVPs[0] * vec4(vWorld, 1.0);
-    if (ci == 1) sClip = uShadowVPs[1] * vec4(vWorld, 1.0);
-    if (ci == 2) sClip = uShadowVPs[2] * vec4(vWorld, 1.0);
-    if (ci == 3) sClip = uShadowVPs[3] * vec4(vWorld, 1.0);
-    if (ci == 4) sClip = uShadowVPs[4] * vec4(vWorld, 1.0);
-    if (ci == 5) sClip = uShadowVPs[5] * vec4(vWorld, 1.0);
-    if (all(lessThan(abs(sClip.xy), vec2(1.0)))) {
-      vec2 suv = sClip.xy * 0.5 + 0.5;
-      float d = sClip.z * 0.5 + 0.5;
-      float texel = uTexel > 0.0 ? uTexel : 1.0 / 1024.0;
-      if (ci == 0) shadow = pcf4(uShadowMaps[0], suv, d, texel, uCascadeBias[0]);
-      if (ci == 1) shadow = pcf4(uShadowMaps[1], suv, d, texel, uCascadeBias[1]);
-      if (ci == 2) shadow = pcf4(uShadowMaps[2], suv, d, texel, uCascadeBias[2]);
-      if (ci == 3) shadow = pcf4(uShadowMaps[3], suv, d, texel, uCascadeBias[3]);
-      if (ci == 4) shadow = pcf4(uShadowMaps[4], suv, d, texel, uCascadeBias[4]);
-      if (ci == 5) shadow = pcf4(uShadowMaps[5], suv, d, texel, uCascadeBias[5]);
-    }
-    vec3 keyDir = normalize(uKeyPos - vWorld);
-    float keyNdl = max(dot(n, keyDir), 0.0);
-    vec3 kh = normalize(keyDir + vec3(0.0, 0.0, -1.0));
-    float keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * uKeyColor * keyNdl * shadow + uKeyColor * keySpec * shadow;
-    vec3 fillDir = normalize(uFillPos - vWorld);
-    float fillNdl = max(dot(n, fillDir), 0.0);
-    vec3 fh = normalize(fillDir + vec3(0.0, 0.0, -1.0));
-    float fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * uFillColor * fillNdl + uFillColor * fillSpec;
-    vec3 f0 = mix(vec3(0.04), albedo, metal);
-    radiance += albedo * occ * uEnvRadiance * (1.0 - metal)
-      + f0 * uEnvRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    vec3 x = max(radiance, vec3(0.0));
-    vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
-      step(vec3(0.0031308), aces));
-  } else if (uMode > 2.5 && uMode < 3.5) {
-    vec3 n = normalize(vNormal);
-    vec3 viewDir = normalize(vWorld - uCameraPos);
-    vec3 refl = reflect(viewDir, n);
-    vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
-    vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
-    rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
-  } else if (uMode > 5.5) {
-    vec3 n = normalize(vNormal);
-    vec3 toLight = uLightPos - vWorld;
-    float dist = length(toLight);
-    vec3 l = toLight / max(dist, 0.0001);
-    float diff = max(dot(n, l), 0.0);
-    float atten = uIntensity / (1.0 + 0.12 * dist * dist);
-    vec3 v = normalize(uCameraPos - vWorld);
-    vec3 h = normalize(l + v);
-    float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
-    float shadow = pointShadow(vWorld, n);
-    rgb = base * (uAmbient + uLightColor * diff * atten * shadow
-        + uGiIntensity * giIrradiance(vWorld, n) / 3.14159265)
-        + uLightColor * spec * atten * shadow;
-  } else if (uMode > 1.5 && uMode < 2.5) {
-    rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
-  }
-  // IGN dither, matching the WebGPU lane (see WGSL fs).
-  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
-    vec2(0.06711056, 0.00583715))));
-  vec3 emissive = hasTex(8.0) ? uEmissive * textureLod(uEmissiveTex, vUv, 0.0).rgb : uEmissive;
-  fragColor = vec4(rgb + emissive + (ign - 0.5) / 255.0, outAlpha);
-}`;
-
-/** Cube face forward/up axes, index order +X,-X,+Y,-Y,+Z,-Z. The
- *  fragment shaders pick the face by dominant axis of
- *  (receiver - light), which must match this order. */
-export const POINT_SHADOW_FACES: readonly {
-  dir: readonly [number, number, number];
-  up: readonly [number, number, number];
-}[] = [
-  { dir: [1, 0, 0], up: [0, 1, 0] },
-  { dir: [-1, 0, 0], up: [0, 1, 0] },
-  { dir: [0, 1, 0], up: [0, 0, -1] },
-  { dir: [0, -1, 0], up: [0, 0, 1] },
-  { dir: [0, 0, 1], up: [0, 1, 0] },
-  { dir: [0, 0, -1], up: [0, 1, 0] },
-];
-
-/**
- * Six 90-degree perspective view-projections from the light, one
- * per cube face (#250). `remapDepth` bakes the GL [-1,1] -> [0,1]
- * clip-z remap into the matrix for the WebGPU lane (whose clip
- * z is [0,w] and whose depth texture stores z/w directly); the
- * WebGL2 lane keeps GL clip space and its shader remaps. Either
- * way the stored depth and the shader's receiver depth agree,
- * and receivers closer than `near` / beyond `far` compare lit.
- */
-export function pointShadowFaceVPs(
-  position: readonly [number, number, number],
-  near: number,
-  far: number,
-  remapDepth: boolean,
-): Float32Array[] {
-  const proj = matPerspective(Math.PI / 2, 1, near, far);
-  if (remapDepth) {
-    // z' = 0.5*z + 0.5*w (row 2 of the projection).
-    proj[10] = proj[10] * 0.5 + proj[11] * 0.5;
-    proj[14] = proj[14] * 0.5 + proj[15] * 0.5;
-  }
-  return POINT_SHADOW_FACES.map(({ dir, up }) =>
-    matMul(
-      proj,
-      matLookAt(
-        [position[0], position[1], position[2]],
-        [position[0] + dir[0], position[1] + dir[1], position[2] + dir[2]],
-        [up[0], up[1], up[2]],
-      ),
-    ),
-  );
-}
-
-/**
- * Pack point-shadow face VPs into the CSM uniform layout (136
- * floats): the fragment shaders read `cascadeVP[face]` exactly
- * like a cascade, so no new binding is needed on either lane.
- */
-export function packPointShadowUniforms(
-  scene: SubmissionScene,
-  remapDepth: boolean,
-): Float32Array {
-  const u = new Float32Array(136);
-  const shadow = resolvePointShadow(scene);
-  if (!shadow || !scene.light) return u;
-  const vps = pointShadowFaceVPs(
-    scene.light.position,
-    shadow.near,
-    shadow.far,
-    remapDepth,
-  );
-  for (let i = 0; i < 6; i++) u.set(vps[i]!.subarray(0, 16), 16 + i * 16);
-  u[131] = 1 / shadow.mapSize;
-  return u;
-}
-
-/** Meshes that cast into a shadow map (CSM and point, #250).
- *  Triangles by default, lines never, BLEND never (writes no
- *  depth, #261), opt-out per mesh.
- */
-export function shadowCasters(scene: SubmissionScene): SubmissionMesh[] {
-  return scene.meshes.filter(
-    (m) =>
-      !m.lines && m.castShadow !== false && !resolveAlphaMode(m.material).blend,
-  );
-}
-
-/**
- * The six depth passes a scene needs this frame, whichever shadow
- * system owns the layers: CSM cascades (`combined`/`pbr`) or
- * point-light cube faces (`lit`/`gi`, #250). Null = no shadow
- * passes. Recomputed per frame, so a moving light's shadow map
- * tracks it with no invalidation bookkeeping.
- */
-export function shadowPlan(
-  scene: SubmissionScene,
-  remapDepth: boolean,
-): {
-  vps: Float32Array[];
-  resolution: number;
-  casters: SubmissionMesh[];
-} | null {
-  if (scene.csm)
-    return {
-      vps: scene.csm.cascadeVPs,
-      resolution: scene.csm.resolution ?? 512,
-      casters: shadowCasters(scene),
-    };
-  const shadow = resolvePointShadow(scene);
-  if (!shadow || !scene.light) return null;
-  return {
-    vps: pointShadowFaceVPs(
-      scene.light.position,
-      shadow.near,
-      shadow.far,
-      remapDepth,
-    ),
-    resolution: shadow.mapSize,
-    casters: shadowCasters(scene),
-  };
-}
+import { AO_WGSL, GLSL_FRAG, GLSL_VERT, WGSL } from "./submission-shaders";
 
 class WebGL2Renderer implements EngineRenderer {
   readonly backend: SubmissionBackend = "webgl2";
@@ -1358,8 +519,6 @@ class WebGL2Renderer implements EngineRenderer {
       "uOcclusionStrength",
       "uAlphaMode",
       "uAlphaCutoff",
-      "uShadowParams",
-      "uReceiveShadow",
     ])
       this.uniforms.set(name, gl.getUniformLocation(prog, name));
     for (let i = 0; i < 6; i++) {
@@ -1627,9 +786,8 @@ void main() {
     const gl = this.gl;
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     let shadowTriangles = 0;
-    const plan = shadowPlan(scene, false);
-    if (plan) {
-      const res = plan.resolution;
+    if (scene.csm) {
+      const res = scene.csm.resolution ?? 512;
       this.ensureShadowMaps(res);
       gl.useProgram(this.depthProgram);
       gl.enable(gl.DEPTH_TEST);
@@ -1640,12 +798,14 @@ void main() {
         gl.uniformMatrix4fv(
           this.depthUniforms.get("uShadowVP"),
           false,
-          plan.vps[ci]!,
+          scene.csm.cascadeVPs[ci]!,
         );
-        for (const mesh of plan.casters) {
-          // #261: MASK uses the same cull state as the main pass
-          // (BLEND/lines/castShadow:false already out via casters).
+        for (const mesh of scene.meshes) {
+          if (mesh.lines) continue;
+          // #261: BLEND writes no depth; MASK uses the same cull
+          // state as the main pass.
           const alpha = resolveAlphaMode(mesh.material);
+          if (alpha.blend) continue;
           if (alpha.cull === "none") gl.disable(gl.CULL_FACE);
           else {
             gl.enable(gl.CULL_FACE);
@@ -1708,13 +868,7 @@ void main() {
     // immediate, so there are no buffers to pool — this only avoids
     // redundant packing).
     const framePbr = scene.pbr ? packPBRUniforms(scene.pbr) : null;
-    // CSM cascades or point-shadow cube faces (#250) share the
-    // six layers and this uniform block; pack whichever owns them.
-    const frameShadow = plan
-      ? scene.csm
-        ? packCSMUniforms(scene.csm)
-        : packPointShadowUniforms(scene, false)
-      : null;
+    const frameCsm = scene.csm ? packCSMUniforms(scene.csm) : null;
     let triangles = 0;
     // #261: opaque/MASK first, BLEND second (no depth write, alpha
     // blend) — stable scene order within each pass.
@@ -1752,8 +906,6 @@ void main() {
       gl.uniform3fv(loc("uEmissive"), u.subarray(48, 51));
       gl.uniform1f(loc("uMetalness"), u[88]);
       gl.uniform1f(loc("uUseFace"), u[89]);
-      gl.uniform4fv(loc("uShadowParams"), u.subarray(108, 112));
-      gl.uniform1f(loc("uReceiveShadow"), u[106]);
       if (scene.pbr && framePbr) {
         const pb = framePbr;
         for (let i = 0; i < 8; i++) {
@@ -1789,8 +941,8 @@ void main() {
       // when the scene has no CSM puts sampler2D and samplerCube on the
       // same unit -> GL_INVALID_OPERATION on every draw. Always assign.
       for (let i = 0; i < 6; i++) gl.uniform1i(loc(`uShadowMaps[${i}]`), 1 + i);
-      if (plan && frameShadow) {
-        const c = frameShadow;
+      if (scene.csm && frameCsm) {
+        const c = frameCsm;
         gl.uniformMatrix4fv(loc("uShadowView"), false, c.subarray(0, 16));
         for (let i = 0; i < 6; i++) {
           gl.uniformMatrix4fv(
@@ -1921,7 +1073,7 @@ void main() {
     this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
     this.presentCount++;
     return {
-      drawCalls: scene.meshes.length + (plan ? 6 : 0),
+      drawCalls: scene.meshes.length + (scene.csm ? 6 : 0),
       triangles: triangles + shadowTriangles,
       mainDrawCalls: scene.meshes.length,
       mainTriangles: triangles,
@@ -2019,10 +1171,6 @@ class WebGPURenderer implements EngineRenderer {
   private depthTexGroup1Layout: any;
   private shadowTex: any;
   private shadowRes = 0;
-  // Bumped when shadowTex is recreated (resolution change): pooled
-  // bind groups hold a view of the old texture, so the bind key
-  // must change or receivers sample stale depth (#250/#257).
-  private shadowTexGen = 0;
   private dummyShadow: any;
   private aoLayout: any;
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
@@ -2646,12 +1794,10 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     const encoder = this.device.createCommandEncoder();
     let shadowTriangles = 0;
-    const plan = shadowPlan(scene, true);
-    if (plan) {
-      const res = plan.resolution;
+    if (scene.csm) {
+      const res = scene.csm.resolution ?? 512;
       if (this.shadowRes !== res || !this.shadowTex) {
         this.shadowRes = res;
-        this.shadowTexGen++;
         this.shadowTex = this.device.createTexture({
           size: [res, res, 6],
           format: "depth24plus",
@@ -2673,17 +1819,16 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
           },
         });
         pass.setPipeline(this.depthPipeline);
-        for (const mesh of plan.casters) {
-          // #261: MASK with UVs uses the tex depth pipeline
-          // (discard below cutoff); BLEND/lines/castShadow:false
-          // are already out via casters. plan.vps is CSM cascades
-          // or point-shadow cube faces (#250), whichever owns the
-          // layers — scene.csm is undefined in the point case.
+        for (const mesh of scene.meshes) {
+          if (mesh.lines) continue;
+          // #261: BLEND writes no depth; MASK with UVs uses the tex
+          // depth pipeline (discard below cutoff).
           const alpha = resolveAlphaMode(mesh.material);
+          if (alpha.blend) continue;
           const { vbo, ibo, uvb } = this.bufferFor(mesh.geometry, mesh.dynamic);
           const useTex = !!(uvb && mesh.material?.textures?.baseColor);
           const data = new Float32Array(36);
-          data.set(plan.vps[ci]!.subarray(0, 16), 0);
+          data.set(scene.csm.cascadeVPs[ci]!.subarray(0, 16), 0);
           data.set((mesh.model ?? IDENTITY).subarray(0, 16), 16);
           data[32] = alpha.mode === "MASK" ? 1 : 0;
           data[33] = alpha.cutoff;
@@ -2765,12 +1910,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     // Scene-level resources are computed once per frame, not per
     // draw (#257): CSM/PBR blocks are identical for every mesh, and
     // env/GI/shadow views + the shadow sampler are frame constants.
-    // Binding 3 carries CSM cascades or point-shadow cube faces
-    // (#250) in the same 136-float layout; hashing the packed
-    // block keys the pool, so a moving point light re-keys it.
-    const csmData = scene.csm
-      ? packCSMUniforms(scene.csm)
-      : packPointShadowUniforms(scene, true);
+    const csmData = packCSMUniforms(scene.csm);
     const pbrData = packPBRUniforms(scene.pbr);
     const csmHash = csmData ? hashFloats(csmData) : "none";
     const pbrHash = pbrData ? hashFloats(pbrData) : "none";
@@ -2779,7 +1919,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     });
     const giView = this.giTexture(scene.gi).createView();
     const shadowView = (
-      plan && this.shadowTex ? this.shadowTex : this.dummyShadow
+      scene.csm && this.shadowTex ? this.shadowTex : this.dummyShadow
     ).createView({ dimension: "2d-array" });
     const shadowSampler = this.device.createSampler({});
     this.frameAllocations++; // one shared shadow sampler per frame
@@ -2810,7 +1950,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     for (const mesh of orderedMeshes) {
       const uniforms = packSubmissionUniforms(scene, mesh);
       const mainHash = hashFloats(uniforms);
-      const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|${this.shadowTexGen}`;
+      const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}`;
       let bindGroup = this.bindGroupPool.get(bindKey);
       if (!bindGroup) {
         let uniformBuffer = this.uniformPool.get(`main:${mainHash}`);
@@ -2919,7 +2059,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       aoPass.end();
       triangles += 1;
     }
-    return { encoder, triangles: triangles + shadowTriangles, plan };
+    return { encoder, triangles: triangles + shadowTriangles };
   }
 
   render(scene: SubmissionScene) {
@@ -2982,7 +2122,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         this.lastError = String(e instanceof Error ? e.message : e);
       }
     }
-    const { encoder, triangles, plan } = this.draw(
+    const { encoder, triangles } = this.draw(
       scene,
       presentTarget ?? this.frameTex,
     );
@@ -3009,16 +2149,16 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     }
     if (presentTarget) this.presentCount++;
     return {
-      drawCalls: scene.meshes.length + (plan ? 6 : 0) + (scene.ssao ? 1 : 0),
+      drawCalls:
+        scene.meshes.length + (scene.csm ? 6 : 0) + (scene.ssao ? 1 : 0),
       triangles,
       mainDrawCalls: scene.meshes.length,
       mainTriangles:
         triangles -
         (scene.ssao ? 1 : 0) -
-        (plan
-          ? plan.casters.reduce(
-              (a: number, m: SubmissionMesh) =>
-                a + m.geometry.indices.length / 3,
+        (scene.csm
+          ? scene.meshes.reduce(
+              (a, m) => a + (m.lines ? 0 : m.geometry.indices.length / 3),
               0,
             ) * 6
           : 0),

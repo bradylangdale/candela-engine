@@ -11,6 +11,7 @@ on:
       - 'apps/web/shared.js'
       - 'scripts/build-docs.py'
       - 'scripts/pwa-check.mjs'
+      - 'scripts/harness.mjs'
       - 'scripts/gen-pwa-icons.py'
       - '.github/workflows/pwa.yml'
   workflow_dispatch:

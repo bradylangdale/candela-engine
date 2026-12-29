@@ -35,7 +35,9 @@ function modeOf(scene: SubmissionScene): number {
             ? 5
             : scene.shading === "gi"
               ? 6
-              : 0;
+              : scene.shading === "merged"
+                ? 7
+                : 0;
 }
 
 /** Uniform block layout shared by both lanes (float offsets).
