@@ -117,8 +117,18 @@ try {
     return { shadowPx, drawCallsOn, drawCallsOff,
       centroid: shadowPx ? [cx / shadowPx, cy / shadowPx] : null };
   });
+  const light0 = (await state()).light.position;
   const shadow1 = await shadowPair();
-  await sleep(3000);
+  // State wait (#244 S6), not a fixed sleep: the light orbits on
+  // wall-clock time (0.9 rad/s, radius 3.2), so wait until it has
+  // swung to roughly the opposite side (horizontal displacement
+  // > 5.8 of the 6.4 diameter, ~2.6s) before the second pair.
+  try {
+    await page.waitForFunction(([x0, z0]) => {
+      const p = window.__candelaTumbling?.light?.position;
+      return p && Math.hypot(p[0] - x0, p[2] - z0) > 5.8;
+    }, { timeout: 20000, polling: 100 }, [light0[0], light0[2]]);
+  } catch { /* centroid assertion below reports observed values */ }
   const shadow2 = await shadowPair();
   record.legs.pointShadow = { first: shadow1, second: shadow2 };
   if (!(shadow1.shadowPx > 2000 && shadow2.shadowPx > 2000))
