@@ -1,0 +1,214 @@
+<!doctype html>
+<!-- Cornell box GI demo (#234 demo slice): the engine's scene-capture
+     probe-grid bake (packages/engine/src/gi.ts bakeGIProbeGrid, landed
+     in #235) rendered through the engine submission layer
+     (apps/web/engine.js, gi shading mode) in both lanes. The room,
+     blocks, and ceiling light panel are the same AABB scene the bake
+     raycasts — red left wall, green right wall, white back/floor/
+     ceiling, tall white block + short white cube — so the red/green
+     colour bleeding on the white floor and block faces comes from
+     engine geometry, never hand-tinted materials. GI on/off toggles
+     the baked probe-grid irradiance (direct point light only when
+     off); GI-intensity and light-intensity sliders drive the bake
+     (light slider re-bakes on release). Drag to orbit.
+     Contract: window.__lumen = { frame, drawCalls: 8, triangles: 96,
+     ok, glError, api, gi, lightIntensity, giIntensity } after each
+     frame; window.__lumenCornell = { bakeMs, nearRed, nearGreen,
+     centre, ... } from sampleGIProbeGrid on the live grid;
+     window.__lumenSample() pixel readback.
+     Headless proof: scripts/cornell-box-check.mjs -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen — Cornell box GI demo (#234)</title>
+<style>
+body{font:14px/1.5 system-ui;margin:0;background:#0d1117;color:#e6edf3}
+main{max-width:1000px;margin:0 auto;padding:1rem}
+#scene{width:100%;height:auto;aspect-ratio:16/9;display:block;background:#000;border:1px solid #30363d;border-radius:8px;touch-action:none}
+.controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.75rem 0}
+button{font:600 15px system-ui;padding:.7rem 1.2rem;border-radius:8px;border:1px solid #30363d;background:#21262d;color:#e6edf3;cursor:pointer;min-height:44px}
+button[aria-pressed="true"]{background:#1f6feb;color:#fff}
+.sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.5rem 1rem;margin:.75rem 0}
+.sliders label{display:flex;flex-direction:column;gap:.25rem;font-weight:600}
+.sliders input[type=range]{width:100%;min-height:32px}
+pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}
+.site-header,.site-footer{border:1px solid #30363d;border-radius:8px;padding:.6rem 1rem;margin:1rem 0;background:#161b22}
+.site-header a,.site-footer a{color:#58a6ff}
+</style></head>
+<body>
+<main>
+<header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Lumen Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a></header>
+<h1>Lumen — Cornell box: global illumination</h1>
+<p>A Cornell box rendered by the engine submission layer (<code>engine.js</code>) in
+<code>gi</code> shading mode, WebGPU-preferred with WebGL2 fallback
+(<code>?api=webgpu</code> / <code>?api=webgl2</code>). The red left wall and green right
+wall bleed colour onto the white floor and block faces because
+<code>bakeGIProbeGrid</code> raycasts this exact box scene into an SH2 probe grid
+at load — no hand-tinted gradients. Flip <strong>GI</strong> off and the bleed
+vanishes (direct point light only); drag to orbit.</p>
+<p><strong>Limits, plainly:</strong> static bake (the blocks don't contribute
+until a re-bake — the light slider re-bakes), box-shaped capture geometry,
+SH2 angular blur, no probe visibility term. Tier 2 compute GI is post-v1.</p>
+<canvas id="scene" width="960" height="540"></canvas>
+<div class="controls">
+<button id="giToggle" type="button" aria-pressed="true">GI: on</button>
+</div>
+<div class="sliders">
+<label>GI intensity <span id="gi-val">1.00</span>
+<input id="giIntensity" type="range" min="0" max="2" step="0.05" value="1"></label>
+<label>Light intensity <span id="light-val">1.00</span>
+<input id="lightIntensity" type="range" min="0" max="5" step="0.1" value="1"></label>
+</div>
+<pre id="out">running…</pre>
+<footer class="site-footer"><a href="https://bradylangdale.github.io/lumen-engine/demos/">All demos</a></footer>
+</main>
+<script type="module">
+import { createEngineRenderer, lookAt, perspective, multiply, bakeGIProbeGrid, sampleGIProbeGrid } from './engine.js';
+
+const out = document.querySelector('#out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+const params = new URLSearchParams(location.search);
+const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
+const canvas = document.querySelector('#scene');
+
+// The capture scene (#234 gi.test.ts geometry): T = 0.1 wall thickness.
+const T = 0.1;
+const white = [0.85, 0.85, 0.85];
+const CAPTURE_BOXES = [
+  { min: [-2 - T, -T, -2], max: [2 + T, 0, 2], albedo: white }, // floor
+  { min: [-2 - T, 3, -2], max: [2 + T, 3 + T, 2], albedo: white }, // ceiling
+  { min: [-2 - T, 0, -2 - T], max: [2 + T, 3, -2], albedo: white }, // back
+  { min: [-2 - T, 0, -2], max: [-2, 3, 2], albedo: [0.75, 0.06, 0.06] }, // red
+  { min: [2, 0, -2], max: [2 + T, 3, 2], albedo: [0.06, 0.65, 0.08] }, // green
+  { min: [-1.25, 0, -1.1], max: [-0.45, 1.7, -0.3], albedo: white }, // tall block
+  { min: [0.45, 0, -0.55], max: [1.25, 0.8, 0.25], albedo: white }, // short cube
+  { min: [-0.55, 2.94, -0.55], max: [0.55, 3, 0.55], albedo: white, emissive: [1.6, 1.6, 1.6] }, // ceiling panel
+];
+
+// Interleaved box geometry (pos/normal/colour, same winding as
+// cubeGeometry in scene-helpers) with a uniform vertex colour.
+function boxGeometry(min, max, color) {
+  const faces = [
+    [[0, 1, 2], [[min[0], min[1], max[2]], [max[0], min[1], max[2]], [max[0], max[1], max[2]], [min[0], max[1], max[2]]]],
+    [[0, -1, 0], [[max[0], min[1], min[2]], [min[0], min[1], min[2]], [min[0], max[1], min[2]], [max[0], max[1], min[2]]]],
+    [[1, 0, 0], [[max[0], min[1], max[2]], [max[0], min[1], min[2]], [max[0], max[1], min[2]], [max[0], max[1], max[2]]]],
+    [[-1, 0, 0], [[min[0], min[1], min[2]], [min[0], min[1], max[2]], [min[0], max[1], max[2]], [min[0], max[1], min[2]]]],
+    [[0, 1, 0], [[min[0], max[1], max[2]], [max[0], max[1], max[2]], [max[0], max[1], min[2]], [min[0], max[1], min[2]]]],
+    [[0, -1, 0], [[max[0], min[1], min[2]], [max[0], min[1], max[2]], [min[0], min[1], max[2]], [min[0], min[1], min[2]]]],
+  ];
+  const pos = [], nor = [], col = [], idx = [];
+  for (const [n, corners] of faces) {
+    const base = pos.length / 3;
+    for (const c of corners) { pos.push(...c); nor.push(...n); col.push(...color); }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  const interleaved = new Float32Array((pos.length / 3) * 9);
+  for (let v = 0; v < pos.length / 3; v++)
+    interleaved.set([...pos.slice(v * 3, v * 3 + 3), ...nor.slice(v * 3, v * 3 + 3), ...col.slice(v * 3, v * 3 + 3)], v * 9);
+  return { data: interleaved, indices: new Uint16Array(idx) };
+}
+
+const meshes = CAPTURE_BOXES.map((b) => ({
+  geometry: boxGeometry(b.min, b.max, b.albedo),
+  ...(b.emissive ? { emissive: [1.0, 1.0, 1.0] } : {}),
+}));
+
+let lightIntensity = 1.0;
+let giOn = params.get('gi') !== '0';
+let giIntensity = 1;
+
+function bake(lightIntensity) {
+  const t0 = performance.now();
+  const grid = bakeGIProbeGrid({
+    boxes: CAPTURE_BOXES,
+    light: { position: [0, 2.85, 0], color: [1, 1, 1], intensity: lightIntensity },
+    origin: [-1.75, 0.25, -1.75], spacing: [0.5, 0.5, 0.5], dims: [8, 6, 8],
+    bounces: 3, samples: 256,
+  });
+  const bakeMs = Math.round(performance.now() - t0);
+  window.__lumenCornell = {
+    bakeMs,
+    nearRed: sampleGIProbeGrid(grid, [-1.7, 0.02, 0.6], [0, 1, 0]).map(v => +v.toFixed(4)),
+    nearGreen: sampleGIProbeGrid(grid, [1.7, 0.02, 0.6], [0, 1, 0]).map(v => +v.toFixed(4)),
+    centre: sampleGIProbeGrid(grid, [0, 0.02, 0.6], [0, 1, 0]).map(v => +v.toFixed(4)),
+    lightIntensity, giIntensity, giOn, samples: 256, bounces: 3, dims: [8, 6, 8],
+  };
+  return grid;
+}
+
+try {
+  window.__lumenInit = 'adapter';
+  const renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: params.has('sample') });
+  window.__lumenInit = 'ready';
+  let grid = bake(lightIntensity);
+
+  const scene = {
+    meshes, cameraPosition: [0, 0, 0], shading: 'gi',
+    light: { position: [0, 2.85, 0], color: [1, 1, 1], intensity: lightIntensity },
+    gi: { origin: grid.origin, spacing: grid.spacing, dims: grid.dims, coefficients: grid.coefficients, intensity: giOn ? giIntensity : 0 },
+  };
+
+  // Orbit camera: drag on the canvas. Default view looks into the
+  // open front (+z) from slightly above, floor + blocks in frame.
+  const target = [0, 0.9, -0.8];
+  let azimuth = 0, elevation = 25, distance = 4.2;
+  let dragging = false, lastX = 0, lastY = 0;
+  canvas.addEventListener('pointerdown', (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    azimuth += (e.clientX - lastX) * 0.005; elevation += (e.clientY - lastY) * 0.005;
+    elevation = Math.min(60, Math.max(-10, elevation)); lastX = e.clientX; lastY = e.clientY;
+  });
+  canvas.addEventListener('pointerup', () => { dragging = false; });
+
+  function viewProj() {
+    const el = elevation * Math.PI / 180;
+    const eye = [target[0] + distance * Math.cos(el) * Math.sin(azimuth),
+      target[1] + distance * Math.sin(el),
+      target[2] + distance * Math.cos(el) * Math.cos(azimuth)];
+    scene.cameraPosition = eye;
+    return multiply(perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 100), lookAt(eye, target, [0, 1, 0]));
+  }
+
+  const giToggle = document.querySelector('#giToggle');
+  const giSlider = document.querySelector('#giIntensity');
+  const lightSlider = document.querySelector('#lightIntensity');
+  const syncGi = () => {
+    scene.gi.intensity = giOn ? giIntensity : 0;
+    giToggle.setAttribute('aria-pressed', String(giOn));
+    giToggle.textContent = `GI: ${giOn ? 'on' : 'off'}`;
+  };
+  giToggle.addEventListener('click', () => { giOn = !giOn; syncGi(); });
+  giSlider.addEventListener('input', () => {
+    giIntensity = Number(giSlider.value);
+    document.querySelector('#gi-val').textContent = giIntensity.toFixed(2);
+    if (giOn) scene.gi.intensity = giIntensity;
+  });
+  lightSlider.addEventListener('input', () => {
+    lightIntensity = Number(lightSlider.value);
+    document.querySelector('#light-val').textContent = lightIntensity.toFixed(2);
+    scene.light.intensity = lightIntensity; // direct term live; bake on release
+  });
+  lightSlider.addEventListener('change', () => { grid = bake(lightIntensity); scene.gi = { origin: grid.origin, spacing: grid.spacing, dims: grid.dims, coefficients: grid.coefficients, intensity: giOn ? giIntensity : 0 }; });
+  if (!giOn) { giSlider.value = '0'; document.querySelector('#gi-val').textContent = '0.00'; }
+  syncGi();
+
+  let frame = 0;
+  const render = () => {
+    scene.viewProj = viewProj();
+    const stats = renderer.render(scene);
+    frame++;
+    window.__lumenFrame = frame;
+    window.__lumen = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
+      presented: stats.presented, presentCount: renderer.presentCount,
+      ok: renderer.error() === null, glError: renderer.error(), api, gi: true,
+      lightIntensity, giIntensity: scene.gi.intensity, giOn };
+    requestAnimationFrame(render);
+  };
+  window.__lumenSample = () => renderer.sample();
+  render();
+  log('READY cornell-box gi=' + (giOn ? 'on' : 'off') + ' api=' + api);
+} catch (e) {
+  window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
+    glError: String(e?.message ?? e), api, gi: true, initError: true, init: window.__lumenInit ?? 'adapter' };
+  log('FAILED: ' + (e?.message ?? e));
+}
+</script>
+</body></html>
