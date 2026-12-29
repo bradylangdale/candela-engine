@@ -16,6 +16,7 @@ export * from "./counts";
 export * from "./csm";
 export * from "./device";
 export * from "./env";
+export * from "./gi";
 export * from "./gltf";
 export * from "./math";
 export * from "./node";
