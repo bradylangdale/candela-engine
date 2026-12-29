@@ -429,7 +429,7 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
       vec3f(0.0), vec3f(1.0));
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
       step(vec3f(0.0031308), aces));
-  } else if (u.mode > 3.5) {
+  } else if (u.mode > 3.5 && u.mode < 4.5) {
     let n = normalize(in.normal);
     let viewDir = normalize(in.worldPos - u.cameraPos);
     let refl = reflect(viewDir, n);
@@ -458,7 +458,7 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     let key = max(dot(n, keyDir), 0.0) * shadow;
     rgb = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
         + csm.keyColor * key);
-  } else if (u.mode > 2.5) {
+  } else if (u.mode > 2.5 && u.mode < 3.5) {
     let n = normalize(in.normal);
     let viewDir = normalize(in.worldPos - u.cameraPos);
     let refl = reflect(viewDir, n);
@@ -480,7 +480,7 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     rgb = base * (u.ambient + u.lightColor * diff * atten
         + u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265)
         + u.lightColor * spec * atten;
-  } else if (u.mode > 1.5) {
+  } else if (u.mode > 1.5 && u.mode < 2.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
   // Interleaved-gradient-noise dither (+/-0.5/255): smooth gradients
@@ -678,7 +678,7 @@ void main() {
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
       step(vec3(0.0031308), aces));
-  } else if (uMode > 3.5) {
+  } else if (uMode > 3.5 && uMode < 4.5) {
     vec3 n = normalize(vNormal);
     vec3 viewDir = normalize(vWorld - uCameraPos);
     vec3 refl = reflect(viewDir, n);
@@ -711,7 +711,7 @@ void main() {
     float key = max(dot(n, keyDir), 0.0) * shadow;
     rgb = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
         + uKeyColor * key);
-  } else if (uMode > 2.5) {
+  } else if (uMode > 2.5 && uMode < 3.5) {
     vec3 n = normalize(vNormal);
     vec3 viewDir = normalize(vWorld - uCameraPos);
     vec3 refl = reflect(viewDir, n);
@@ -731,7 +731,7 @@ void main() {
     rgb = base * (uAmbient + uLightColor * diff * atten
         + uGiIntensity * giIrradiance(vWorld, n) / 3.14159265)
         + uLightColor * spec * atten;
-  } else if (uMode > 1.5) {
+  } else if (uMode > 1.5 && uMode < 2.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
   // IGN dither, matching the WebGPU lane (see WGSL fs).
