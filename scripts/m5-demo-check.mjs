@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // M5 demo proof (#202): drives apps/web/m5-demo.html on the
 // WebGL2/SwiftShader launch profile (scripts/harness.mjs) and
-// asserts the __lumenM5 contract plus the real UI flow Brady
+// asserts the __candelaM5 contract plus the real UI flow Brady
 // asked for: default script drops a physics box that falls and
 // settles on the ground, the Python-driven light
 // animates, editing the script + Re-run changes the scene without
@@ -37,10 +37,10 @@ try {
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(String(e.message || e)));
-  // Offline/sandboxed runners: LUMEN_PYODIDE_DIR points at a local
+  // Offline/sandboxed runners: CANDELA_PYODIDE_DIR points at a local
   // pyodide@0.27.4 npm package; CDN requests are served from it
   // (identical files/version). Unset in CI — real CDN there.
-  const pyodideDir = process.env.LUMEN_PYODIDE_DIR;
+  const pyodideDir = process.env.CANDELA_PYODIDE_DIR;
   if (pyodideDir) {
     record.pyodideSource = 'local-dir';
     await page.setRequestInterception(true);
@@ -62,8 +62,8 @@ try {
     });
   }
   await page.goto(record.url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-  await page.waitForFunction(() => window.__lumenM5 !== undefined, { timeout: timeoutMs });
-  record.report = await page.evaluate(() => window.__lumenM5);
+  await page.waitForFunction(() => window.__candelaM5 !== undefined, { timeout: timeoutMs });
+  record.report = await page.evaluate(() => window.__candelaM5);
   const r = record.report ?? {};
   if (r.ok !== true) fail(`ok=${r.ok} error=${r.error}`);
   if (r.lane !== 'webgl2') fail(`lane=${r.lane} != webgl2`);
@@ -83,8 +83,8 @@ try {
 
   // Pixels: ground + lit box + marker must actually draw.
   const pixels = await page.evaluate(async () => {
-    if (!window.__lumenSample) return null;
-    const { px } = await window.__lumenSample();
+    if (!window.__candelaSample) return null;
+    const { px } = await window.__candelaSample();
     let nonBg = 0;
     for (let i = 0; i < px.length; i += 4)
       if (px[i] > 25 || px[i + 1] > 25 || px[i + 2] > 35) nonBg++;
@@ -96,39 +96,39 @@ try {
 
   // UI leg 1: edit the script to two boxes, click Re-run.
   const twoBoxes = [
-    'lumen.scene.spawn("box", position=(-1.4, 0.0, 0.0))',
-    'lumen.scene.spawn("box", position=(1.4, 0.5, 0.0))',
-    'lumen.light.set_color((0.4, 0.7, 1.0))',
-    'lumen.light.set_position((0.0, 3.0, 2.0))',
-    'lumen.light.set_intensity(2.5)',
+    'candela.scene.spawn("box", position=(-1.4, 0.0, 0.0))',
+    'candela.scene.spawn("box", position=(1.4, 0.5, 0.0))',
+    'candela.light.set_color((0.4, 0.7, 1.0))',
+    'candela.light.set_position((0.0, 3.0, 2.0))',
+    'candela.light.set_intensity(2.5)',
     'print("two boxes now")',
   ].join('\n');
-  const runCountBefore = await page.evaluate(() => window.__lumenM5.runCount);
+  const runCountBefore = await page.evaluate(() => window.__candelaM5.runCount);
   await page.evaluate((src) => { document.querySelector('#script').value = src; }, twoBoxes);
   await page.click('#run');
   await page.waitForFunction(
-    (n) => window.__lumenM5.runCount > n && window.__lumenM5.boxCount === 2,
+    (n) => window.__candelaM5.runCount > n && window.__candelaM5.boxCount === 2,
     { timeout: 30000 }, runCountBefore);
   record.ui.afterEdit = await page.evaluate(() => ({
-    boxCount: window.__lumenM5.boxCount,
-    positions: window.__lumenM5.boxes.map((b) => b.position),
+    boxCount: window.__candelaM5.boxCount,
+    positions: window.__candelaM5.boxes.map((b) => b.position),
     status: document.querySelector('#status').textContent,
     output: document.querySelector('#pyout').textContent,
   }));
   if (JSON.stringify(record.ui.afterEdit.positions) !== '[[-1.4,0,0],[1.4,0.5,0]]')
     fail(`edited positions=${JSON.stringify(record.ui.afterEdit.positions)}`);
-  const afterEditBodies = await page.evaluate(() => window.__lumenM5.bodyCount);
+  const afterEditBodies = await page.evaluate(() => window.__candelaM5.bodyCount);
   if (afterEditBodies !== 0)
     fail(`edit run left physics bodies behind: bodyCount=${afterEditBodies} != 0`);
   if (!record.ui.afterEdit.output.includes('two boxes now'))
     fail(`print output not shown: ${record.ui.afterEdit.output}`);
 
   // UI leg 2: re-run the same script — no stacking.
-  const runCount2 = await page.evaluate(() => window.__lumenM5.runCount);
+  const runCount2 = await page.evaluate(() => window.__candelaM5.runCount);
   await page.click('#run');
   await page.waitForFunction(
-    (n) => window.__lumenM5.runCount > n, { timeout: 30000 }, runCount2);
-  record.ui.afterRerunBoxCount = await page.evaluate(() => window.__lumenM5.boxCount);
+    (n) => window.__candelaM5.runCount > n, { timeout: 30000 }, runCount2);
+  record.ui.afterRerunBoxCount = await page.evaluate(() => window.__candelaM5.boxCount);
   if (record.ui.afterRerunBoxCount !== 2)
     fail(`re-run stacked boxes: boxCount=${record.ui.afterRerunBoxCount} != 2`);
 
@@ -142,22 +142,22 @@ try {
     { timeout: 30000 });
   record.ui.errorShown = await page.evaluate(() => ({
     status: document.querySelector('#status').textContent,
-    lastError: window.__lumenM5.lastError,
-    frame: window.__lumenM5.frame,
+    lastError: window.__candelaM5.lastError,
+    frame: window.__candelaM5.frame,
   }));
   if (!String(record.ui.errorShown.lastError).includes('ui boom'))
     fail(`lastError=${record.ui.errorShown.lastError}`);
 
   // UI leg 4: Reset restores the default script; its physics box
   // drops and settles again (bodies cleared, not stacked).
-  const runCount4 = await page.evaluate(() => window.__lumenM5.runCount);
+  const runCount4 = await page.evaluate(() => window.__candelaM5.runCount);
   await page.click('#reset-script');
   await page.waitForFunction(
-    (n) => window.__lumenM5.runCount > n && window.__lumenM5.boxCount === 1
-      && window.__lumenM5.bodyCount === 2 && window.__lumenM5.physics.settled
-      && window.__lumenM5.lastError === null,
+    (n) => window.__candelaM5.runCount > n && window.__candelaM5.boxCount === 1
+      && window.__candelaM5.bodyCount === 2 && window.__candelaM5.physics.settled
+      && window.__candelaM5.lastError === null,
     { timeout: 30000 }, runCount4);
-  record.ui.afterResetBoxCount = await page.evaluate(() => window.__lumenM5.boxCount);
+  record.ui.afterResetBoxCount = await page.evaluate(() => window.__candelaM5.boxCount);
 
   if (pageErrors.length) fail(`pageerror: ${pageErrors.join(' | ')}`);
 } finally {

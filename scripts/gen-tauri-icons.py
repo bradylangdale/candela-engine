@@ -16,7 +16,7 @@ OUT = ROOT / "apps" / "desktop" / "src-tauri" / "icons"
 def draw(size: int) -> Image.Image:
     img = Image.new("RGBA", (size, size), (10, 16, 48, 255))
     d = ImageDraw.Draw(img)
-    # Lumen mark: violet diamond on the shell background.
+    # Candela mark: violet diamond on the shell background.
     cx = cy = size / 2
     r = size * 0.30
     d.polygon(

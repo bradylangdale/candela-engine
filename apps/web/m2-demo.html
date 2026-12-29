@@ -5,16 +5,16 @@
      probe (data/m2-bake.json, checksum-validated), prefiltered IBL
      env chain, and a 6-cascade CSM key light (engine shadow
      passes + PCF4); WebGPU adds the engine SSAO post pass.
-     Contract: window.__lumen = { frame, drawCalls, triangles, ok,
+     Contract: window.__candela = { frame, drawCalls, triangles, ok,
      glError, ibl, probe, csm, ssao, bake, api } — counts are
      counted by the engine: 2 scene + 6 cascade draws (+1 AO on
-     WebGPU), triangles 14 + 6*14 (+1 AO). window.__lumenBake from
-     the bake decode; __lumenSample() readback; __lumenSetCamera.
+     WebGPU), triangles 14 + 6*14 (+1 AO). window.__candelaBake from
+     the bake decode; __candelaSample() readback; __candelaSetCamera.
      ?api=webgpu forces WebGPU; ?rough= sets IBL roughness;
      ?canvas=WxH resizes backing store. Drag/wheel/arrows orbit. -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen M2 — combined demo (#154)</title></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Candela M2 — combined demo (#154)</title></head>
 <body>
-<h1>Lumen M2 — combined demo (IBL + probes + CSM + SSAO + bake)</h1>
+<h1>Candela M2 — combined demo (IBL + probes + CSM + SSAO + bake)</h1>
 <p>One cube on a ground plane lit by the offline bake probe, the prefiltered IBL cube texture, and a 6-cascade CSM key light — rendered by the engine. <code>?api=webgpu</code> adds the SSAO pass. <code>?rough=0.05</code> vs <code>?rough=0.9</code> changes the IBL specular mip. Drag to orbit, wheel to dolly, arrow keys orbit.</p>
 <style>body{margin:0}</style>
 <canvas id="gl" width="480" height="480"></canvas>
@@ -58,7 +58,7 @@ function cameraMatrices() {
   const proj = perspective(Math.PI/3, canvas.width / canvas.height, 0.1, 100);
   return { eye, view, proj, vp: multiply(proj, view) };
 }
-window.__lumenSetCamera = (azimuth, polar, distance = 5) => {
+window.__candelaSetCamera = (azimuth, polar, distance = 5) => {
   cam.azimuth = azimuth;
   cam.polar = Math.min(Math.PI - 1e-3, Math.max(1e-3, polar));
   cam.distance = Math.min(20, Math.max(1, distance));
@@ -86,23 +86,23 @@ let bakeData = null;
 try {
   bakeData = await loadBake();
   const upIrr = sampleSH2(bakeData.coefficients, [0, 1, 0]), downIrr = sampleSH2(bakeData.coefficients, [0, -1, 0]);
-  window.__lumenBake = { version: bakeData.manifest.version, probeCount: bakeData.manifest.probeCount,
+  window.__candelaBake = { version: bakeData.manifest.version, probeCount: bakeData.manifest.probeCount,
     cascadeCount: bakeData.manifest.cascadeCount, checksumOk: true,
     upIrradiance: upIrr.map(v => +v.toFixed(4)), downIrradiance: downIrr.map(v => +v.toFixed(4)) };
   log('BAKE ok up=' + JSON.stringify(upIrr.map(v => +v.toFixed(3))) + ' down=' + JSON.stringify(downIrr.map(v => +v.toFixed(3))));
 } catch (e) {
-  window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'bake: ' + e.message, ...FLAGS, api, initError: true, init: 'bake' };
+  window.__candela = { frame: 0, drawCalls: 0, triangles: 0, ok: false, glError: 'bake: ' + e.message, ...FLAGS, api, initError: true, init: 'bake' };
   log('BAKE FAIL', e.message);
 }
 const probeCoeffs = bakeData?.coefficients ?? new Float32Array(27);
 
 try {
-  window.__lumenInit = 'adapter';
+  window.__candelaInit = 'adapter';
   const renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
-  window.__lumenInit = 'ready';
+  window.__candelaInit = 'ready';
   const envChain = buildEnvChain();
   const meshes = [{ geometry: cubeGeometry(0.5) }, { geometry: groundGeometry() }];
-  window.__lumenSample = () => renderer.sample();
+  window.__candelaSample = () => renderer.sample();
   let frame = 0;
   const render = () => {
     const { eye, view, proj, vp } = cameraMatrices();
@@ -117,17 +117,17 @@ try {
         proj, upView, radius: SSAO_RADIUS, bias: SSAO_BIAS, intensity: SSAO_INTENSITY },
     });
     frame++;
-    window.__lumenFrame = frame;
-    window.__lumen = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
+    window.__candelaFrame = frame;
+    window.__candela = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
       ok: renderer.error() === null, glError: renderer.error(), ...FLAGS, api };
     requestAnimationFrame(render);
   };
   render();
   log('READY combined api=' + api + ' (CSM 6 + IBL + probe' + (api === 'webgpu' ? ' + SSAO' : ', no AO pass') + ')');
 } catch (e) {
-  window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
+  window.__candela = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
     glError: String(e?.message ?? e), ...FLAGS, api, initError: true,
-    init: window.__lumenInit ?? 'adapter' };
+    init: window.__candelaInit ?? 'adapter' };
   log('FAILED: ' + (e?.message ?? e));
 }
 </script>

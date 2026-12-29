@@ -87,12 +87,12 @@ describe("protocol helpers", () => {
 });
 
 describe("worker source", () => {
-  it("pins Pyodide v0.27.4 and injects the lumen module", () => {
+  it("pins Pyodide v0.27.4 and injects the candela module", () => {
     const source = buildWorkerSource();
     expect(PYODIDE_VERSION).toBe("v0.27.4");
     expect(source).toContain("https://cdn.jsdelivr.net/pyodide/v0.27.4/full");
     expect(source).toContain("loadPyodide");
-    expect(source).toContain("lumen = _types.SimpleNamespace");
+    expect(source).toContain("candela = _types.ModuleType(");
     expect(source).toContain("def spawn");
     expect(source).toContain("Float32Array");
   });
@@ -101,12 +101,12 @@ describe("worker source", () => {
     const source = buildWorkerSource();
     expect(source).toContain("def add_body");
     expect(source).toContain("def on_event");
-    expect(source).toContain("_LumenInput");
+    expect(source).toContain("_CandelaInput");
     expect(source).toContain("_register_animate");
     expect(source).toContain("_run_tick_counted");
     // #217: real Rapier backend injected, no fake sim.
     expect(source).toContain("createPhysicsBackend");
-    expect(source).toContain("_lumen_physics_backend");
+    expect(source).toContain("_candela_physics_backend");
     expect(source).toContain("physics.js");
     expect(source).toContain("def add_joint");
     expect(source).toContain("kind === 'tick'");

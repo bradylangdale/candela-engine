@@ -1,5 +1,5 @@
 {
-  "name": "lumen-engine",
+  "name": "candela-engine",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -8,12 +8,12 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
-    "dev": "pnpm --filter @lumen/web dev",
-    "docs": "pnpm --filter @lumen/docs build",
-    "docs:dev": "pnpm --filter @lumen/docs dev",
+    "dev": "pnpm --filter @candela/web dev",
+    "docs": "pnpm --filter @candela/docs build",
+    "docs:dev": "pnpm --filter @candela/docs dev",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "coverage": "pnpm --filter @lumen/engine exec vitest run --coverage --coverage.provider=v8 --coverage.reporter=text-summary --coverage.reporter=json-summary"
+    "coverage": "pnpm --filter @candela/engine exec vitest run --coverage --coverage.provider=v8 --coverage.reporter=text-summary --coverage.reporter=json-summary"
   },
   "engines": {
     "node": ">=20"

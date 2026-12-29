@@ -11,7 +11,7 @@ Ignores: comments by bradylangdale-agent (my own replies loop).
 import argparse, json, subprocess, sys
 from pathlib import Path
 
-REPO = "bradylangdale/lumen-engine"
+REPO = "bradylangdale/candela-engine"
 STATE = Path.home() / "AppData/Local/hermes/cache/scratch/github-watch-state.json"
 GH = str(Path.home() / "AppData/Local/hermes/bin/gh.exe")
 
@@ -52,7 +52,11 @@ def main() -> int:
         if obj["user"]["login"] != "bradylangdale" or obj["id"] in seen:
             continue
         seen.add(obj["id"])
-        roles = [r for r in ("lumen-pm", "lumen-reviewer", "lumen-worker") if f"@{r}" in (obj.get("body") or "")]
+        # #266: @candela-<role> canonical; legacy @lumen-<role> accepted
+        # during transition, normalized to the candela token.
+        roles = [f"candela-{r}" for r in ("pm", "reviewer", "worker")
+                 if f"@candela-{r}" in (obj.get("body") or "")
+                 or f"@lumen-{r}" in (obj.get("body") or "")]
         new.append({"kind": kind, "number": num, "id": obj["id"],
                     "user": obj["user"]["login"], "created_at": obj["created_at"],
                     "body": obj["body"], "url": obj.get("html_url", ""),

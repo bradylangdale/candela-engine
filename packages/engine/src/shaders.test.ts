@@ -22,35 +22,35 @@ describe("shaders define matrix (#244 S5)", () => {
   it("WGSL: tonemap mode codes 0/1/2 for aces/neutral/agx", () => {
     for (const [mode, code] of TONEMAPS) {
       const src = wgslPbrFor({ ldr: false, tonemap: mode });
-      expect(src).toContain(`const LUMEN_TONEMAP: i32 = ${code};`);
+      expect(src).toContain(`const CANDELA_TONEMAP: i32 = ${code};`);
     }
     // Default is ACES.
     expect(wgslPbrFor({ ldr: false })).toContain(
-      "const LUMEN_TONEMAP: i32 = 0;",
+      "const CANDELA_TONEMAP: i32 = 0;",
     );
   });
 
   it("GLSL: tonemap defines, ACES is the no-define default", () => {
     expect(glslPbrFor({ ldr: false, tonemap: "aces" })).toContain(
-      "LUMEN_TONEMAP_ACES (default)",
+      "CANDELA_TONEMAP_ACES (default)",
     );
     expect(glslPbrFor({ ldr: false, tonemap: "neutral" })).toContain(
-      "#define LUMEN_TONEMAP_NEUTRAL",
+      "#define CANDELA_TONEMAP_NEUTRAL",
     );
     expect(glslPbrFor({ ldr: false, tonemap: "agx" })).toContain(
-      "#define LUMEN_TONEMAP_AGX",
+      "#define CANDELA_TONEMAP_AGX",
     );
   });
 
   it("LDR flag bakes into both lanes, HDR leaves it off", () => {
     expect(wgslPbrFor({ ldr: true })).toContain(
-      "const LUMEN_LDR: bool = true;",
+      "const CANDELA_LDR: bool = true;",
     );
     expect(wgslPbrFor({ ldr: false })).toContain(
-      "const LUMEN_LDR: bool = false;",
+      "const CANDELA_LDR: bool = false;",
     );
-    expect(glslPbrFor({ ldr: true })).toContain("#define LUMEN_LDR");
-    expect(glslPbrFor({ ldr: false })).not.toContain("#define LUMEN_LDR\n");
+    expect(glslPbrFor({ ldr: true })).toContain("#define CANDELA_LDR");
+    expect(glslPbrFor({ ldr: false })).not.toContain("#define CANDELA_LDR\n");
   });
 
   it("IBL/probes/CSM flags and IBL max level bake into both lanes", () => {
@@ -62,19 +62,21 @@ describe("shaders define matrix (#244 S5)", () => {
       csm: true,
     };
     const wgsl = wgslPbrFor(opts);
-    expect(wgsl).toContain("const LUMEN_IBL: bool = true;");
-    expect(wgsl).toContain("const LUMEN_IBL_MAX_LEVEL: i32 = 4;");
-    expect(wgsl).toContain("const LUMEN_PROBES: bool = true;");
-    expect(wgsl).toContain("const LUMEN_CSM: bool = true;");
+    expect(wgsl).toContain("const CANDELA_IBL: bool = true;");
+    expect(wgsl).toContain("const CANDELA_IBL_MAX_LEVEL: i32 = 4;");
+    expect(wgsl).toContain("const CANDELA_PROBES: bool = true;");
+    expect(wgsl).toContain("const CANDELA_CSM: bool = true;");
     const glsl = glslPbrFor(opts);
-    expect(glsl).toContain("#define LUMEN_IBL\n#define LUMEN_IBL_MAX_LEVEL 4");
-    expect(glsl).toContain("#define LUMEN_PROBES");
-    expect(glsl).toContain("#define LUMEN_CSM");
+    expect(glsl).toContain(
+      "#define CANDELA_IBL\n#define CANDELA_IBL_MAX_LEVEL 4",
+    );
+    expect(glsl).toContain("#define CANDELA_PROBES");
+    expect(glsl).toContain("#define CANDELA_CSM");
     // Off by default, max level forced 0 in WGSL when IBL is off.
     const off = wgslPbrFor({ ldr: false, iblMaxLevel: 4 });
-    expect(off).toContain("const LUMEN_IBL: bool = false;");
-    expect(off).toContain("const LUMEN_IBL_MAX_LEVEL: i32 = 0;");
-    expect(glslPbrFor({ ldr: false })).not.toContain("#define LUMEN_IBL\n");
+    expect(off).toContain("const CANDELA_IBL: bool = false;");
+    expect(off).toContain("const CANDELA_IBL_MAX_LEVEL: i32 = 0;");
+    expect(glslPbrFor({ ldr: false })).not.toContain("#define CANDELA_IBL\n");
   });
 
   it("no PLACEHOLDER token survives generation, any flag combination", () => {

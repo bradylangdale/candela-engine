@@ -6,7 +6,7 @@
 // a page capture includes HUD text/buttons whose font metrics differ
 // Windows vs Ubuntu CI — the gate must prove GL pixels, not typography),
 // on both APIs: WebGL2 (Tier 0) and WebGPU (Tier 1 + SSAO).
-// Asserts the __lumen contract (frame>=30, drawCalls 8 WebGL2 / 9 WebGPU, triangles
+// Asserts the __candela contract (frame>=30, drawCalls 8 WebGL2 / 9 WebGPU, triangles
 // 98 WebGL2 / 99 WebGPU, glError null, ibl/probe/csm/bake flags,
 // ssao only on WebGPU) and the decoded bake manifest (version 1,
 // 4 probes, 6 cascades, checksum ok, up > down), then diffs each
@@ -111,11 +111,11 @@ async function capture(browser, api, lane) {
   try {
     await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}${lane === 'phone' ? `${api === 'webgpu' ? '&' : '?'}canvas=390x844` : ''}`,
                     { waitUntil: 'domcontentloaded', timeout });
-    await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError),
+    await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError),
                                { timeout }, minFrames);
-    const frameBefore = await page.evaluate(() => window.__lumenFrame ?? 0);
-    entry.lumen = await page.evaluate(() => window.__lumen);
-    entry.bake = await page.evaluate(() => window.__lumenBake ?? null);
+    const frameBefore = await page.evaluate(() => window.__candelaFrame ?? 0);
+    entry.lumen = await page.evaluate(() => window.__candela);
+    entry.bake = await page.evaluate(() => window.__candelaBake ?? null);
     const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     const expectDraws = api === 'webgpu' ? 9 : 8; // +1 AO pass on WebGPU (engine counts 2 scene + 6 cascade + 1 AO)
@@ -129,16 +129,16 @@ async function capture(browser, api, lane) {
     if (L.bake !== true) entry.failures.push('bake flag not set');
     if (L.ssao !== (api === 'webgpu')) entry.failures.push(`ssao=${L.ssao} (expected ${api === 'webgpu'})`);
     const B = entry.bake || {};
-    if (B.version !== 1) entry.failures.push(`__lumenBake version=${B.version} != 1`);
-    if (B.probeCount !== 4) entry.failures.push(`__lumenBake probeCount=${B.probeCount} != 4`);
-    if (B.cascadeCount !== 6) entry.failures.push(`__lumenBake cascadeCount=${B.cascadeCount} != 6`);
-    if (B.checksumOk !== true) entry.failures.push('__lumenBake checksumOk not true');
+    if (B.version !== 1) entry.failures.push(`__candelaBake version=${B.version} != 1`);
+    if (B.probeCount !== 4) entry.failures.push(`__candelaBake probeCount=${B.probeCount} != 4`);
+    if (B.cascadeCount !== 6) entry.failures.push(`__candelaBake cascadeCount=${B.cascadeCount} != 6`);
+    if (B.checksumOk !== true) entry.failures.push('__candelaBake checksumOk not true');
     const up = B.upIrradiance, down = B.downIrradiance;
-    if (!up || !down) entry.failures.push('__lumenBake up/down irradiance missing');
+    if (!up || !down) entry.failures.push('__candelaBake up/down irradiance missing');
     else if (!(up[0] > down[0] && up[1] > down[1] && up[2] > down[2]))
       entry.failures.push(`up ${up} not > down ${down}`);
     // Non-background pixel proof from the demo's own readback.
-    const sample = await page.evaluate(() => window.__lumenSample());
+    const sample = await page.evaluate(() => window.__candelaSample());
     entry.sample = { w: sample.w, h: sample.h, pixels: Math.floor(sample.px.length / 4) };
     let bright = 0;
     for (let i = 0; i < sample.px.length; i += 4)
@@ -152,11 +152,11 @@ async function capture(browser, api, lane) {
     // canvas (390x844) is taller than the emulated viewport once
     // the HUD is above it, so element screenshots frame-shift
     // between Windows and Ubuntu CI. Both phone lanes and WebGPU
-    // therefore capture via the __lumenSample readback — the pure
+    // therefore capture via the __candelaSample readback — the pure
     // drawing buffer at ?canvas=390x844, distinct from desktop.
     // WebGL2 readPixels is bottom-up, so flip rows for that lane.
     if (api === 'webgpu' || lane === 'phone') {
-      const rb = await page.evaluate(() => window.__lumenSample());
+      const rb = await page.evaluate(() => window.__candelaSample());
       let px = Buffer.from(rb.px);
       if (api === 'webgl2') {
         const flipped = Buffer.alloc(px.length);

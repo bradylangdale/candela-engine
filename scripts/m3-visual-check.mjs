@@ -2,7 +2,7 @@
 // M3 golden visual gate (#169): physics-demo.html debug-draw capture,
 // desktop 960x540 + phone 390x844 DPR 2, WebGL2 + WebGPU. Loads with
 // ?freeze=1&steps=90 for a deterministic pre-stepped scene, sets the
-// orbit camera via __lumenSetCamera, screenshots the #gl element, and
+// orbit camera via __candelaSetCamera, screenshots the #gl element, and
 // diffs against tests/visual/golden/physics-<api>-<lane>.png with
 // pixelmatch (threshold 0.1, pass if diff ratio < 0.1%).
 //   node scripts/m3-visual-check.mjs [--lane desktop|phone|all]
@@ -76,10 +76,10 @@ async function capture(browser, api, lane) {
     if (api === 'webgpu') q.push('api=webgpu', 'sample=1');
     if (lane === 'phone') q.push('canvas=390x844');
     await page.goto(`${base}/apps/web/physics-demo.html?${q.join('&')}`, { waitUntil: 'domcontentloaded', timeout });
-    await page.waitForFunction(() => typeof window.__lumenSetCamera === 'function', { timeout });
-    await page.evaluate(() => window.__lumenSetCamera(Math.PI / 4, 1.2, 6));
-    await page.waitForFunction((n) => (window.__lumen?.frame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout }, minFrames);
-    entry.lumen = await page.evaluate(() => window.__lumen);
+    await page.waitForFunction(() => typeof window.__candelaSetCamera === 'function', { timeout });
+    await page.evaluate(() => window.__candelaSetCamera(Math.PI / 4, 1.2, 6));
+    await page.waitForFunction((n) => (window.__candela?.frame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout }, minFrames);
+    entry.lumen = await page.evaluate(() => window.__candela);
     const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (!(L.drawCalls < 100)) entry.failures.push(`drawCalls=${L.drawCalls} >= 100`);
@@ -98,7 +98,7 @@ async function capture(browser, api, lane) {
       // m2-visual-check. Reject a blank capture outright: a white
       // PNG would diff 1.0 against a real golden, but a white
       // golden would pass trivially against itself.
-      const rb = await page.evaluate(() => window.__lumenSample());
+      const rb = await page.evaluate(() => window.__candelaSample());
       const rbPng = new PNG({ width: rb.w, height: rb.h });
       rbPng.data = Buffer.from(rb.px);
       entry.png = PNG.sync.write(rbPng);

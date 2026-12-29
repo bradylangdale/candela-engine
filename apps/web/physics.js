@@ -1461,8 +1461,8 @@ export class PhysicsWorld {
             jointCount: this.joints.size,
         };
     }
-    /** `__lumen`-style handle for headless harnesses: same stats, by reference. */
-    get lumen() {
+    /** `__candela`-style handle for headless harnesses: same stats, by reference. */
+    get candela() {
         return this.getStats();
     }
     free() {

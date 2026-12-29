@@ -128,7 +128,7 @@ test('pixelStats: nonBg ratio, distinct, tones, meanLum', () => {
 });
 
 test('serveDir serves exact files, 404s missing, blocks traversal', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'lumen-harness-'));
+  const dir = mkdtempSync(join(tmpdir(), 'candela-harness-'));
   writeFileSync(join(dir, 'index.html'), '<html>hi</html>');
   writeFileSync(join(dir, 'a.js'), 'export {}');
   const { base, close } = await serveDir(dir);

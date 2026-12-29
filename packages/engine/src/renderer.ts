@@ -15,7 +15,7 @@
  * and returns the pass/draw-call plan. A real GPU submission layer
  * (#46 smoke demo) consumes the plan; `renderFrame()` additionally
  * records fps and draw-call counters exposed via `getStats()` and
- * the `window.__lumen*__` debug contract (`installDebugGlobals`).
+ * the `window.__candela*__` debug contract (`installDebugGlobals`).
  */
 
 import {
@@ -405,17 +405,17 @@ export class ForwardPlusRenderer {
   }
 
   /**
-   * Publish the `window.__lumen*__` debug contract: a single
-   * `__lumen` snapshot plus flat `__lumenFps` / `__lumenDrawCalls` /
-   * `__lumenFrame` / `__lumenTriangles` handles. Call after
+   * Publish the `window.__candela*__` debug contract: a single
+   * `__candela` snapshot plus flat `__candelaFps` / `__candelaDrawCalls` /
+   * `__candelaFrame` / `__candelaTriangles` handles. Call after
    * `renderFrame()`; the values are the latest recorded frame.
    */
   installDebugGlobals(target: Record<string, unknown>): void {
     const stats = this.getStats();
-    target.__lumen = stats;
-    target.__lumenFps = stats.fps;
-    target.__lumenDrawCalls = stats.drawCalls;
-    target.__lumenFrame = stats.frame;
-    target.__lumenTriangles = stats.triangles;
+    target.__candela = stats;
+    target.__candelaFps = stats.fps;
+    target.__candelaDrawCalls = stats.drawCalls;
+    target.__candelaFrame = stats.frame;
+    target.__candelaTriangles = stats.triangles;
   }
 }

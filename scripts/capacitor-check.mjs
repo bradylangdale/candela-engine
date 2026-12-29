@@ -11,11 +11,11 @@
 //      outside www/.
 //   3. Serve ONLY www and drive it at the phone lane — 390x844,
 //      DPR 2, touch — the same viewport the issue names. demo must
-//      paint with the __lumen contract (frame>=30, fps>0,
+//      paint with the __candela contract (frame>=30, fps>0,
 //      drawCalls===4, triangles===3952, ok===true), the canvas buffer
 //      must be the CSS box * DPR (capped 2), and synthetic Pointer
 //      Events (single drag orbit + two-pointer pinch) must change the
-//      rendered pixels. m4 must report __lumenPython ok with warm
+//      rendered pixels. m4 must report __candelaPython ok with warm
 //      Pyodide <2s, per-tick overhead <1ms, physics ticks>=30,
 //      light ticks>=10, reload ticks 5, handler count 1.
 //   node scripts/capacitor-check.mjs [--out capacitor-check.json]
@@ -31,7 +31,7 @@ const out = process.argv.includes('--out')
 const timeoutMs = 120000; // Pyodide CDN load is the long pole
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const www = stageCapacitorDist(root);
-const record = { ok: false, failures: [], config: null, lumen: null, python: null,
+const record = { ok: false, failures: [], config: null, candela: null, python: null,
   touch: null, canvas: null, www };
 const fail = (msg) => record.failures.push(msg);
 
@@ -101,15 +101,15 @@ try {
   const page = await browser.newPage();
   await page.setViewport(PHONE);
   await page.goto(`${base}/demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-  await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout: timeoutMs }, 30);
-  const lumen = await page.evaluate(() => window.__lumen);
-  record.lumen = lumen;
-  if (!(lumen?.frame >= 30)) fail(`demo frame=${lumen?.frame} < 30`);
-  if (!(lumen?.fps > 0)) fail(`demo fps=${lumen?.fps} not >0`);
-  if (lumen?.drawCalls !== 4) fail(`demo drawCalls=${lumen?.drawCalls} != 4`);
-  if (lumen?.triangles !== 3952) fail(`demo triangles=${lumen?.triangles} != 3952`);
-  if (lumen?.ok !== true) fail(`demo ok=${lumen?.ok} (error=${lumen?.error ?? 'none'})`);
-  if (lumen?.shadow !== true) fail(`demo shadow=${lumen?.shadow} != true`);
+  await page.waitForFunction((n) => window.__candelaFrame >= n, { timeout: timeoutMs }, 30);
+  const candela = await page.evaluate(() => window.__candela);
+  record.candela = candela;
+  if (!(candela?.frame >= 30)) fail(`demo frame=${candela?.frame} < 30`);
+  if (!(candela?.fps > 0)) fail(`demo fps=${candela?.fps} not >0`);
+  if (candela?.drawCalls !== 4) fail(`demo drawCalls=${candela?.drawCalls} != 4`);
+  if (candela?.triangles !== 3952) fail(`demo triangles=${candela?.triangles} != 3952`);
+  if (candela?.ok !== true) fail(`demo ok=${candela?.ok} (error=${candela?.error ?? 'none'})`);
+  if (candela?.shadow !== true) fail(`demo shadow=${candela?.shadow} != true`);
   record.canvas = await page.evaluate(() => {
     const c = document.querySelector('#gl');
     return { width: c.width, height: c.height, clientWidth: c.clientWidth,
@@ -148,8 +148,8 @@ try {
   const m4 = await browser.newPage();
   await m4.setViewport(PHONE);
   await m4.goto(`${base}/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-  await m4.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
-  record.python = await m4.evaluate(() => window.__lumenPython);
+  await m4.waitForFunction(() => window.__candelaPython !== undefined, { timeout: timeoutMs });
+  record.python = await m4.evaluate(() => window.__candelaPython);
   const r = record.python ?? {};
   if (r.ok !== true) fail(`m4 ok=${r.ok}`);
   if (!(typeof r.warmLoadMs === 'number' && r.warmLoadMs > 0)) fail(`m4 warmLoadMs=${r.warmLoadMs}`);

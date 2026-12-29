@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- Cornell Box GI demo (#234 bake, #241 real-time dynamic lights):
-     Brady asked to see Lumen's global illumination show off in the
+     Brady asked to see Candela's global illumination show off in the
      classic Cornell box, then asked for real-time GI with dynamic
      lights. The bleeding is real engine GI, not tinted materials:
      createGIProbeGrid (packages/engine/src/gi.ts) raycast-captures
@@ -15,17 +15,17 @@
      and blocks); dynamic objects receive GI but contribute only
      after refreshCapture; relight is CPU (192 of 384 probes per
      frame here, round-robin) on both WebGL2 and WebGPU lanes.
-     Contract: window.__lumenCornell (+ window.__lumen,
+     Contract: window.__candelaCornell (+ window.__candela,
      CORNELL_JSON line in #out) reports lane, GI state, light
      position/colour, capture/GI-update/frame ms, probe count and
      CPU floor-tint samples; project() maps world points to canvas
-     pixels, __lumenCornellSetLight(x,y,z) pins the light and
-     __lumenCornellSetAnimate(bool) toggles the orbit for the
+     pixels, __candelaCornellSetLight(x,y,z) pins the light and
+     __candelaCornellSetAnimate(bool) toggles the orbit for the
      headless check.
      Headless proof: scripts/cornell-box-check.mjs -->
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lumen — Cornell Box real-time GI (#241)</title>
+<title>Candela — Cornell Box real-time GI (#241)</title>
 <style>
 body{font:14px/1.5 system-ui;margin:0;background:#0d1117;color:#e6edf3}
 main{max-width:960px;margin:0 auto;padding:1rem}
@@ -42,7 +42,7 @@ pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-
 </style></head>
 <body>
 <main>
-<h1>Lumen — Cornell Box real-time GI</h1>
+<h1>Candela — Cornell Box real-time GI</h1>
 <p>Global illumination with a <strong>moving light</strong>: a red wall, a
 green wall, white everything else. The engine raycast-captures this
 scene once from 384 SH2 probes (<code>createGIProbeGrid</code>), then
@@ -214,8 +214,8 @@ function publish(renderer, stats) {
     drawCalls: stats?.drawCalls ?? null,
     ok: renderer.error() === null, glError: renderer.error(),
   };
-  window.__lumenCornell = state;
-  window.__lumen = { ok: state.ok, glError: state.glError, api,
+  window.__candelaCornell = state;
+  window.__candela = { ok: state.ok, glError: state.glError, api,
     drawCalls: state.drawCalls };
   readoutEl.textContent =
     `GI ${settings.giOn ? 'on' : 'off'} · light ` +
@@ -234,21 +234,21 @@ function publish(renderer, stats) {
 try {
   const renderer = await createEngineRenderer(canvas,
     { api, deferPresentUntilSample: params.has('sample') });
-  window.__lumenSample = () => renderer.sample();
-  window.__lumenCornellProject = (p) => {
+  window.__candelaSample = () => renderer.sample();
+  window.__candelaCornellProject = (p) => {
     const { vp } = camera();
     const clip = [0, 1, 2, 3].map((r) =>
       vp[r] * p[0] + vp[4 + r] * p[1] + vp[8 + r] * p[2] + vp[12 + r]);
     return [((clip[0] / clip[3]) * 0.5 + 0.5) * canvas.width,
       (0.5 - (clip[1] / clip[3]) * 0.5) * canvas.height];
   };
-  window.__lumenCornellSetOrbit = (y, p) => { yaw = y; pitch = p; };
-  window.__lumenCornellSetLight = (x, y, z) => {
+  window.__candelaCornellSetOrbit = (y, p) => { yaw = y; pitch = p; };
+  window.__candelaCornellSetLight = (x, y, z) => {
     settings.animate = false;
     settings.lightPosition = [x, y, z];
     syncControls();
   };
-  window.__lumenCornellSetAnimate = (on) => {
+  window.__candelaCornellSetAnimate = (on) => {
     settings.animate = !!on;
     syncControls();
   };
@@ -356,9 +356,9 @@ try {
     });
   });
 } catch (e) {
-  window.__lumen = { ok: false, glError: String(e?.message ?? e), api,
+  window.__candela = { ok: false, glError: String(e?.message ?? e), api,
     initError: true };
-  window.__lumenCornell = { ok: false, glError: String(e?.message ?? e) };
+  window.__candelaCornell = { ok: false, glError: String(e?.message ?? e) };
   out.textContent = 'FAILED: ' + (e?.message ?? e);
 }
 </script>

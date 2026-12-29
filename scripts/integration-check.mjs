@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Integration pixel test (#88): drive apps/web/demo.html in headless Chrome
 // (SwiftShader) at desktop and phone-emulated viewports, wait for
-// __lumenFrame >= 30, then assert the REAL frame via gl.readPixels —
+// __candelaFrame >= 30, then assert the REAL frame via gl.readPixels —
 // counters alone proved the loop ran, not that box + quad + ground +
 // shadow rendered. The canvas is created with preserveDrawingBuffer: true
 // (apps/web/demo.html), so readPixels reads the last presented frame
@@ -90,11 +90,11 @@ async function run(browser, name, viewport) {
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
   await page.setViewport(viewport);
-  const entry = { name, viewport, url, ok: false, failures: [], lumen: null, pixels: null, screenshot: null };
+  const entry = { name, viewport, url, ok: false, failures: [], candela: null, pixels: null, screenshot: null };
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
-    const lumen = await page.evaluate(() => window.__lumen);
+    await page.waitForFunction((n) => window.__candelaFrame >= n, { timeout: timeoutMs }, minFrames);
+    const candela = await page.evaluate(() => window.__candela);
     const pixels = await page.evaluate(PIXEL_SCAN);
     // #100: the buffer must be the viewport's CSS box times DPR (capped 2),
     // not a fixed 960x540 — a phone lane reading 960x540 proves nothing
@@ -114,8 +114,8 @@ async function run(browser, name, viewport) {
       entry.failures.push(`canvas buffer height ${canvasGeo.height} != CSS height ${canvasGeo.clientHeight} * DPR ${dprCap}`);
     if (name === 'phone' && canvasGeo.width === 960 && canvasGeo.height === 540)
       entry.failures.push('phone lane read fixed 960x540 buffer, not the phone viewport');
-    entry.lumen = lumen; entry.pixels = pixels;
-    const L = lumen || {}, P = pixels;
+    entry.candela = candela; entry.pixels = pixels;
+    const L = candela || {}, P = pixels;
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (!(L.fps > 0)) entry.failures.push(`fps=${L.fps} not >0`);
     if (L.drawCalls !== 4) entry.failures.push(`drawCalls=${L.drawCalls} != 4`);

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Local visual check for apps/web/demo.html (#79 / #81): runs the demo in
 // headless Chrome (SwiftShader) at desktop AND phone-emulated viewports,
-// asserts the __lumen contract, and writes screenshots for vision_analyze
+// asserts the __candela contract, and writes screenshots for vision_analyze
 // review (the caller inspects the PNGs and posts the verdict + counters
 // in the PR). Headless emulation is NOT a real device: label results
 // accordingly; real-phone evidence still closes #79 acceptance 1/3.
@@ -47,18 +47,18 @@ try {
     try {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
       await page.waitForFunction(
-        (n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
+        (n) => window.__candelaFrame >= n, { timeout: timeoutMs }, minFrames);
       const data = await page.evaluate(() => {
         const c = document.querySelector('#gl');
         return {
-          lumen: window.__lumen, demo: window.__lumenDemo__ ?? null,
+          candela: window.__candela, demo: window.__candelaDemo__ ?? null,
           canvas: c ? { buffer: [c.width, c.height], css: [c.clientWidth, c.clientHeight] } : null,
           dpr: window.devicePixelRatio,
           backendText: document.querySelector('#backend')?.textContent || '',
           outTail: document.querySelector('#out')?.textContent?.slice(-400) || '',
         };
       });
-      const L = data.lumen || {};
+      const L = data.candela || {};
       if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
       if (!(L.fps > 0)) entry.failures.push(`fps=${L.fps} not >0`);
       if (L.drawCalls !== 4) entry.failures.push(`drawCalls=${L.drawCalls} != 4`);

@@ -27,7 +27,7 @@ Status: scoped 2026-12-24, implemented in `.github/workflows/`.
 |---|---|
 | Last commit on `main` | `f93955a` — feat(ci/cd): docs build + GitHub Pages deploy (#7) |
 | CI runs | All green (CI `check` + `docs` jobs, run 51510927335 on PR #7) |
-| Pages | Enabled (`build_type: workflow`); live at https://bradylangdale.github.io/lumen-engine/ |
+| Pages | Enabled (`build_type: workflow`); live at https://bradylangdale.github.io/candela-engine/ |
 | Deploy job | Live — run 51510991942, `site.json` stamped with the full `main` SHA |
 
 ## CI — `.github/workflows/ci.yml`
@@ -51,11 +51,11 @@ contexts — keep them stable; renames require a protection update.
 Permissions: `pages: write`, `id-token: write`. Enable once with:
 
 ```bash
-gh api -X POST repos/bradylangdale/lumen-engine/pages \
+gh api -X POST repos/bradylangdale/candela-engine/pages \
   -f build_type=workflow
 ```
 
-URL: https://bradylangdale.github.io/lumen-engine/
+URL: https://bradylangdale.github.io/candela-engine/
 
 ## Android nightly — `.github/workflows/android-nightly.yml` (#57)
 
@@ -72,7 +72,7 @@ Separate from `ci.yml`: nightly `cron: "0 3 * * *"` + manual
 | Permissions | Top-level `contents: read` + `issues: write` — the default `GITHUB_TOKEN` is read-only, so the failure-issue step got HTTP 403 on `gh label create` in the first live run (51690841288) |
 | Pages | `spikes/m0/index.html` (capability probe) and `apps/web/demo.html` (M1 smoke demo), served from the runner host via `python3 -m http.server` and opened in the emulator's Chrome via the host alias `10.0.2.2:8000` |
 | Proof | Non-empty `screencap` PNG per page (workflow fails on empty/missing capture), plus `dumpsys gfxinfo` and `logcat` dumps, uploaded as the `android-nightly` artifact (14-day retention) |
-| Assertion | `scripts/nightly-assert.py` parses both gfxinfo dumps into `nightly-fps-drawcalls.log` (frames, 90th-percentile frame time → fps, `Draw calls` when the build reports it) and fails the job unless both pages rendered frames>0 and fps>0. The demo page's `window.__lumen*__` contract (fps/drawCalls every frame, DEMO_JSON/PERF_JSON at frame 30) is verified headless in #67; in the emulator the gfxinfo counters are the adb-visible proxy for the same rAF loop. |
+| Assertion | `scripts/nightly-assert.py` parses both gfxinfo dumps into `nightly-fps-drawcalls.log` (frames, 90th-percentile frame time → fps, `Draw calls` when the build reports it) and fails the job unless both pages rendered frames>0 and fps>0. The demo page's `window.__candela*__` contract (fps/drawCalls every frame, DEMO_JSON/PERF_JSON at frame 30) is verified headless in #67; in the emulator the gfxinfo counters are the adb-visible proxy for the same rAF loop. |
 | Failure | `if: failure()` opens/updates one `[nightly] Android emulator failure` issue (`nightly` + `priority:p1`) linking the run and the `android-nightly` artifact, instead of only failing silently. Runs on `dev`. |
 
 ## Desktop nightly — `.github/workflows/desktop-nightly.yml` (#46)
@@ -83,7 +83,7 @@ Same schedule as Android nightly (`cron: "0 3 * * *"` + manual
 `google-chrome-stable` via puppeteer-core (installed
 `--no-save --no-package-lock`, no repo dependency), serves the repo
 with `python3 -m http.server`, and waits for
-`window.__lumenFrame >= 30` (the DEMO_JSON/PERF_JSON frame) before
+`window.__candelaFrame >= 30` (the DEMO_JSON/PERF_JSON frame) before
 asserting `fps > 0` and `1 <= drawCalls <= 100`. Artifacts:
 `desktop-nightly.json` + screenshot (14-day retention). Failure
 opens/updates one `[nightly] Desktop headless failure` issue
@@ -101,9 +101,9 @@ Gate order for every PR, in this order:
 2. **Integration (render job)** — `integration` job in `ci.yml`:
    `scripts/integration-check.mjs` drives `apps/web/demo.html` in
    headless Chrome (SwiftShader, `preserveDrawingBuffer`) to
-   `__lumenFrame >= 30` on desktop and phone-emulated viewports,
+   `__candelaFrame >= 30` on desktop and phone-emulated viewports,
    then asserts real `readPixels`: warm box cluster, teal quad
-   cluster, lit-vs-shadowed ground contrast, `__lumen.shadow ===
+   cluster, lit-vs-shadowed ground contrast, `__candela.shadow ===
    true`, > 5% non-background coverage, clear-colour corners, and
    a determinism re-run. This is the per-PR render job — a PR that
    draws one triangle fails here even if `check` is green.

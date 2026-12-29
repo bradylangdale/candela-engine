@@ -18,7 +18,7 @@
 // collectPageErrors / waitForFrames / presentedCanvasStats); the
 // fixed sleep()s are replaced by version/frame waits. Presented
 // legs (#244 S3 pattern) screenshot the canvas element on both
-// lanes alongside the __lumenSample() readback legs; the WebGPU
+// lanes alongside the __candelaSample() readback legs; the WebGPU
 // leg records presented stats with the same hard floors.
 import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
@@ -47,23 +47,23 @@ try {
   const pageErrors = collectPageErrors(page);
   await page.goto(record.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(
-    () => window.__lumenCornell?.ok === true, { timeout: 30000, polling: 100 });
+    () => window.__candelaCornell?.ok === true, { timeout: 30000, polling: 100 });
   // SwiftShader frame rate varies wildly by runner; wait on
   // rendered frames (GI version bumps once per relight) instead
   // of wall-clock sleeps wherever convergence matters.
   const waitFrames = async (n) => {
-    const v = await page.evaluate(() => window.__lumenCornell.version);
+    const v = await page.evaluate(() => window.__candelaCornell.version);
     await page.waitForFunction(
-      (target) => window.__lumenCornell.version >= target,
+      (target) => window.__candelaCornell.version >= target,
       { timeout: 90000, polling: 100 }, v + n);
   };
   await waitFrames(2);
 
   const samplePoints = (points) => page.evaluate(async (pts) => {
-    const { px, w, h } = await window.__lumenSample();
+    const { px, w, h } = await window.__candelaSample();
     const result = {};
     for (const [name, world] of Object.entries(pts)) {
-      const [cx, cy] = window.__lumenCornellProject(world);
+      const [cx, cy] = window.__candelaCornellProject(world);
       const acc = [0, 0, 0];
       let n = 0;
       for (let y = Math.round(cy) - 4; y <= Math.round(cy) + 4; y++)
@@ -82,7 +82,7 @@ try {
     return result;
   }, points);
 
-  const state = await page.evaluate(() => window.__lumenCornell);
+  const state = await page.evaluate(() => window.__candelaCornell);
   record.legs.state = state;
   if (state.lane !== 'webgl2') fail(`lane=${state.lane} != webgl2`);
   if (state.giOn !== true) fail('GI not on by default');
@@ -98,14 +98,14 @@ try {
   // post-relight readings.
   const updateSamples = [];
   for (let i = 0; i < 10; i++) {
-    const v = await page.evaluate(() => window.__lumenCornell.version);
+    const v = await page.evaluate(() => window.__candelaCornell.version);
     await page.waitForFunction(
-      (target) => window.__lumenCornell.version > target,
+      (target) => window.__candelaCornell.version > target,
       { timeout: 30000, polling: 100 }, v);
     updateSamples.push(
-      await page.evaluate(() => window.__lumenCornell.giUpdateMs));
+      await page.evaluate(() => window.__candelaCornell.giUpdateMs));
   }
-  const pos1 = await page.evaluate(() => window.__lumenCornell.lightPosition);
+  const pos1 = await page.evaluate(() => window.__candelaCornell.lightPosition);
   record.legs.animation = { pos0, pos1, updateSamples };
   const moved = Math.hypot(
     pos1[0] - pos0[0], pos1[1] - pos0[1], pos1[2] - pos0[2]);
@@ -119,14 +119,14 @@ try {
 
   // Pin the light at the ceiling centre for the deterministic
   // bleeding legs (the #234 assertions), let hysteresis settle.
-  await page.evaluate(() => window.__lumenCornellSetLight(0, 2.85, 0));
+  await page.evaluate(() => window.__candelaCornellSetLight(0, 2.85, 0));
   await waitFrames(8);
 
   // Leg 1: GI on — bleeding present with the right sign and size.
   const on = await samplePoints(POINTS);
   record.legs.giOn = on;
   // Presented-canvas leg (#244 S3): screenshot the canvas element
-  // (compositor output, no __lumenSample unlock) alongside the
+  // (compositor output, no __candelaSample unlock) alongside the
   // readback legs. Clear colour [0.03,0.03,0.04] ≈ [8,8,10].
   await waitForFrames(page, 3);
   const presentedWebgl2 = await presentedCanvasStats(page, '#scene',
@@ -163,12 +163,12 @@ try {
     fail(`GI off floor-near-red tint ${offRed} did not collapse (on=${redTint})`);
   if (!(offGreen <= greenTint / 3))
     fail(`GI off floor-near-green tint ${offGreen} did not collapse (on=${greenTint})`);
-  const offState = await page.evaluate(() => window.__lumenCornell);
+  const offState = await page.evaluate(() => window.__candelaCornell);
   if (offState.giOn !== false) fail('toggle did not turn GI off');
 
   // Leg 3: GI back on + orbit — block side faces carry wall colour.
   await page.click('#gi-toggle');
-  await page.evaluate(() => window.__lumenCornellSetOrbit(-0.55, 0.1));
+  await page.evaluate(() => window.__candelaCornellSetOrbit(-0.55, 0.1));
   await waitFrames(2);
   const side = await samplePoints({
     shortCubeRightFace: [1.26, 0.4, -0.15],
@@ -179,7 +179,7 @@ try {
   if (!(side.shortCubeRightFace[1] - side.shortCubeRightFace[0] >= 4 &&
       side.shortCubeRightFace[1] > side.shortCubeRightFace[0] * 1.08))
     fail(`short cube right face not green-tinted: ${side.shortCubeRightFace}`);
-  await page.evaluate(() => window.__lumenCornellSetOrbit(0.55, 0.1));
+  await page.evaluate(() => window.__candelaCornellSetOrbit(0.55, 0.1));
   await waitFrames(2);
   const sideRed = await samplePoints({
     tallBlockLeftFace: [-1.26, 0.9, -0.7],
@@ -192,17 +192,17 @@ try {
   // Leg 4 (#241): pin light left vs right — relight must flip
   // which floor side is brighter, in pixels and CPU tints, with
   // no re-bake (captureMs/version only advance by relight).
-  await page.evaluate(() => window.__lumenCornellSetOrbit(0, 0.06));
+  await page.evaluate(() => window.__candelaCornellSetOrbit(0, 0.06));
   const total = (v) => v[0] + v[1] + v[2];
-  await page.evaluate(() => window.__lumenCornellSetLight(-1.5, 2.4, 0.6));
+  await page.evaluate(() => window.__candelaCornellSetLight(-1.5, 2.4, 0.6));
   await waitFrames(10);
   const lightLeftPx = await samplePoints(POINTS);
-  const lightLeftState = await page.evaluate(() => window.__lumenCornell);
+  const lightLeftState = await page.evaluate(() => window.__candelaCornell);
   record.legs.lightLeft = { pixels: lightLeftPx, state: lightLeftState };
-  await page.evaluate(() => window.__lumenCornellSetLight(1.5, 2.4, 0.6));
+  await page.evaluate(() => window.__candelaCornellSetLight(1.5, 2.4, 0.6));
   await waitFrames(10);
   const lightRightPx = await samplePoints(POINTS);
-  const lightRightState = await page.evaluate(() => window.__lumenCornell);
+  const lightRightState = await page.evaluate(() => window.__candelaCornell);
   record.legs.lightRight = { pixels: lightRightPx, state: lightRightState };
   if (!(total(lightLeftPx.floorNearRed) > total(lightLeftPx.floorNearGreen)))
     fail(`light left: floor-left not brighter in pixels ` +
@@ -236,9 +236,9 @@ try {
   await page.goto(`${base}/apps/web/cornell-box-demo.html?api=webgpu&sample=1`,
     { waitUntil: 'domcontentloaded', timeout: 120000 });
   await page.waitForFunction(
-    () => window.__lumenCornell?.ok === true, { timeout: 120000, polling: 100 });
+    () => window.__candelaCornell?.ok === true, { timeout: 120000, polling: 100 });
   await waitForFrames(page, 3);
-  const state = await page.evaluate(() => window.__lumenCornell);
+  const state = await page.evaluate(() => window.__candelaCornell);
   record.legs.webgpuState = state;
   if (state.lane !== 'webgpu') fail(`webgpu lane=${state.lane} != webgpu`);
   const presentedWebgpu = await presentedCanvasStats(page, '#scene',

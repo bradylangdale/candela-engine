@@ -2,13 +2,13 @@
 <!-- M0 spike #5: frame-time harness. No engine. requestAnimationFrame
      timestamps only (plus a 2D canvas clear per frame as a light workload
      stand-in). Reports fps, p50/p95/max frame time and JS heap.
-     Machine-readable result: window.__lumenPerf__ + a final PERF_JSON
+     Machine-readable result: window.__candelaPerf__ + a final PERF_JSON
      line in #out. Run on desktop Chrome and one Android device (#5). -->
-<html lang="en"><head><meta charset="utf-8"><title>Lumen M0 — Frame-time harness (#5)</title>
+<html lang="en"><head><meta charset="utf-8"><title>Candela M0 — Frame-time harness (#5)</title>
 <style>body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}pre{background:#161b22;color:#e6edf3;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}canvas{width:640px;height:360px;background:#000}.site-header,.site-footer{border:1px solid #30363d;border-radius:8px;padding:.6rem 1rem;margin:1rem 0;background:#161b22}.site-header a,.site-footer a{color:#58a6ff}</style></head>
 <body>
-<header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Lumen Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/">Docs</a></header>
-<h1>Lumen M0 — frame-time harness (#5)</h1>
+<header class="site-header"><a href="https://bradylangdale.github.io/candela-engine/">Candela Engine</a> &middot; <a href="https://bradylangdale.github.io/candela-engine/demos/">Demos</a> &middot; <a href="https://bradylangdale.github.io/candela-engine/">Docs</a></header>
+<h1>Candela M0 — frame-time harness (#5)</h1>
 <p>Collects rAF frame timestamps for a fixed frame count (120, or an 8 s
 timeout), then reports fps, p50/p95/max frame time and JS heap. No engine
 code — raw <code>requestAnimationFrame</code> only.</p>
@@ -68,9 +68,9 @@ result.heapDeltaBytes = (result.heapStart && result.heapEnd)
 log(`frames: ${result.frames} in ${result.durationMs} ms — fps: ${result.fps}`);
 log(`frame time ms: mean ${result.frameTimeMs.mean}, p50 ${result.frameTimeMs.p50}, p95 ${result.frameTimeMs.p95}, max ${result.frameTimeMs.max}`);
 log('heap end:', JSON.stringify(result.heapEnd), '| delta bytes:', result.heapDeltaBytes);
-window.__lumenPerf__ = result;
+window.__candelaPerf__ = result;
 log('PERF_JSON: ' + JSON.stringify(result));
 log('done');
 </script>
-<footer class="site-footer">Lumen Engine &mdash; <a href="https://bradylangdale.github.io/lumen-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/lumen-engine">GitHub</a></footer>
+<footer class="site-footer">Candela Engine &mdash; <a href="https://bradylangdale.github.io/candela-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/candela-engine">GitHub</a></footer>
 </body></html>

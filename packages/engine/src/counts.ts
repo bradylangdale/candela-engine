@@ -1,5 +1,5 @@
 /**
- * Main-pass draw counting for the `__lumen` debug contract (#87).
+ * Main-pass draw counting for the `__candela` debug contract (#87).
  *
  * `drawElements` takes an index count, so triangles = count / 3.
  * Only main-pass draws count; shadow/depth-pre-pass draws are a

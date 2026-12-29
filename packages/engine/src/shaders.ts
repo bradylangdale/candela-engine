@@ -7,7 +7,7 @@
  *
  * Tonemap is a compile-time define (ACES default; Neutral/AgX behind a
  * debug flag). Render-target mode is also a define:
- *   - `LUMEN_OUTPUT_HDR`: float target (rgba16float / float RT) — the
+ *   - `CANDELA_OUTPUT_HDR`: float target (rgba16float / float RT) — the
  *     shader outputs linear HDR radiance; tonemap + sRGB encode happen
  *     at display/composer stage.
  *   - otherwise (rgba8unorm): tonemap + sRGB encode baked into the
@@ -56,12 +56,12 @@ export interface PBRShaderOptions {
 }
 
 const WGSL_COMMON = `
-const LUMEN_LDR_PLACEHOLDER: bool = false;
-const LUMEN_TONEMAP_PLACEHOLDER: i32 = 0; // 0=ACES 1=Neutral 2=AgX
-const LUMEN_IBL_PLACEHOLDER: bool = false;
-const LUMEN_IBL_MAX_LEVEL_PLACEHOLDER: i32 = 0;
-const LUMEN_PROBES_PLACEHOLDER: bool = false;
-const LUMEN_CSM_PLACEHOLDER: bool = false;
+const CANDELA_LDR_PLACEHOLDER: bool = false;
+const CANDELA_TONEMAP_PLACEHOLDER: i32 = 0; // 0=ACES 1=Neutral 2=AgX
+const CANDELA_IBL_PLACEHOLDER: bool = false;
+const CANDELA_IBL_MAX_LEVEL_PLACEHOLDER: i32 = 0;
+const CANDELA_PROBES_PLACEHOLDER: bool = false;
+const CANDELA_CSM_PLACEHOLDER: bool = false;
 const MAX_LIGHTS: i32 = 16;
 
 struct Light {
@@ -127,10 +127,10 @@ fn agxTonemap(c: f32) -> f32 {
   return t * t * (3.0 - 2.0 * t);
 }
 fn applyTonemap(rgb: vec3f) -> vec3f {
-  if (LUMEN_TONEMAP_PLACEHOLDER == 1) {
+  if (CANDELA_TONEMAP_PLACEHOLDER == 1) {
     return vec3f(neutralTonemap(rgb.x), neutralTonemap(rgb.y), neutralTonemap(rgb.z));
   }
-  if (LUMEN_TONEMAP_PLACEHOLDER == 2) {
+  if (CANDELA_TONEMAP_PLACEHOLDER == 2) {
     return vec3f(agxTonemap(rgb.x), agxTonemap(rgb.y), agxTonemap(rgb.z));
   }
   return vec3f(acesFilm(rgb.x), acesFilm(rgb.y), acesFilm(rgb.z));
@@ -151,7 +151,7 @@ fn schlickFresnel(f0: f32, vDotH: f32) -> f32 {
 // env.ts (level 0 = mirror, maxLevel = roughness 1). Float LOD lets the
 // GPU interpolate between mips; the CPU reference rounds the same map.
 fn roughnessToLod(roughness: f32) -> f32 {
-  return clamp(roughness, 0.0, 1.0) * f32(LUMEN_IBL_MAX_LEVEL);
+  return clamp(roughness, 0.0, 1.0) * f32(CANDELA_IBL_MAX_LEVEL);
 }
 // IBL from the cached #42 prefiltered chain: specular reflects the view
 // direction about the normal and samples by roughness; diffuse samples
@@ -163,7 +163,7 @@ fn sampleIbl(envTex: texture_cube<f32>, envSampler: sampler,
   let ndv = max(dot(normal, viewDir), 0.0);
   let reflectDir = normalize(-viewDir + 2.0 * ndv * normal);
   let specular = textureSampleLevel(envTex, envSampler, reflectDir, roughnessToLod(roughness)).rgb;
-  let diffuse = textureSampleLevel(envTex, envSampler, normal, f32(LUMEN_IBL_MAX_LEVEL)).rgb;
+  let diffuse = textureSampleLevel(envTex, envSampler, normal, f32(CANDELA_IBL_MAX_LEVEL)).rgb;
   let f0 = baseColor * metalness + vec3f(0.04) * (1.0 - metalness);
   let spec = specular * vec3f(schlickFresnel(f0.x, ndv), schlickFresnel(f0.y, ndv), schlickFresnel(f0.z, ndv));
   let diff = (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * diffuse;
@@ -258,13 +258,13 @@ fn fs_main(in: VertexOutput,
     let diffuse = (1.0 - metalness) * baseColor * (1.0 / 3.14159265);
     radiance += ao * (diffuse + spec) * lights[i].color * nDotL;
   }
-  if (LUMEN_IBL) {
+  if (CANDELA_IBL) {
     radiance += ao * sampleIbl(envTex, envSampler, normal, viewDir, baseColor, metalness, roughness);
   }
-  if (LUMEN_PROBES) {
+  if (CANDELA_PROBES) {
     radiance += ao * (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * probeIrradiance(probeSH, normal);
   }
-  if (LUMEN_LDR_PLACEHOLDER) {
+  if (CANDELA_LDR_PLACEHOLDER) {
     return vec4f(linearToSrgb(applyTonemap(radiance)), 1.0);
   }
   return vec4f(radiance, 1.0); // HDR: linear, tonemap at display
@@ -275,8 +275,8 @@ const GLSL_COMMON = `
 #version 300 es
 precision highp float;
 precision highp sampler2D;
-#ifndef LUMEN_IBL_MAX_LEVEL
-#define LUMEN_IBL_MAX_LEVEL 0
+#ifndef CANDELA_IBL_MAX_LEVEL
+#define CANDELA_IBL_MAX_LEVEL 0
 #endif
 const int MAX_LIGHTS = 16;
 
@@ -335,9 +335,9 @@ float agxTonemap(float c) {
   return t * t * (3.0 - 2.0 * t);
 }
 vec3 applyTonemap(vec3 rgb) {
-  #if defined(LUMEN_TONEMAP_NEUTRAL)
+  #if defined(CANDELA_TONEMAP_NEUTRAL)
     return vec3(neutralTonemap(rgb.x), neutralTonemap(rgb.y), neutralTonemap(rgb.z));
-  #elif defined(LUMEN_TONEMAP_AGX)
+  #elif defined(CANDELA_TONEMAP_AGX)
     return vec3(agxTonemap(rgb.x), agxTonemap(rgb.y), agxTonemap(rgb.z));
   #else
     return vec3(acesFilm(rgb.x), acesFilm(rgb.y), acesFilm(rgb.z));
@@ -359,7 +359,7 @@ float schlickFresnel(float f0, float vDotH) {
 // env.ts (level 0 = mirror, maxLevel = roughness 1). Float LOD lets the
 // GPU interpolate between mips; the CPU reference rounds the same map.
 float roughnessToLod(float roughness) {
-  return clamp(roughness, 0.0, 1.0) * float(LUMEN_IBL_MAX_LEVEL);
+  return clamp(roughness, 0.0, 1.0) * float(CANDELA_IBL_MAX_LEVEL);
 }
 // IBL from the cached #42 prefiltered chain: specular reflects the view
 // direction about the normal and samples by roughness; diffuse samples
@@ -369,7 +369,7 @@ vec3 sampleIbl(vec3 normal, vec3 viewDir, vec3 baseColor, float metalness, float
   float ndv = max(dot(normal, viewDir), 0.0);
   vec3 reflectDir = normalize(-viewDir + 2.0 * ndv * normal);
   vec3 specular = textureLod(uEnvTex, reflectDir, roughnessToLod(roughness)).rgb;
-  vec3 diffuse = textureLod(uEnvTex, normal, float(LUMEN_IBL_MAX_LEVEL)).rgb;
+  vec3 diffuse = textureLod(uEnvTex, normal, float(CANDELA_IBL_MAX_LEVEL)).rgb;
   vec3 f0 = baseColor * metalness + vec3(0.04) * (1.0 - metalness);
   vec3 spec = specular * vec3(schlickFresnel(f0.x, ndv), schlickFresnel(f0.y, ndv), schlickFresnel(f0.z, ndv));
   vec3 diff = (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * diffuse;
@@ -391,7 +391,7 @@ vec3 probeIrradiance(vec3 nIn) {
   irr += uProbeSH[8] * (0.15769568 * (3.0 * n.z * n.z - 1.0));
   return irr;
 }
-#ifdef LUMEN_CSM
+#ifdef CANDELA_CSM
 // M2-3 (#144): 6 depth-range cascades over the same ±5 ortho
 // cross-section; boundaries from cascadeSplits() (uniform+log blend).
 uniform mat4 uShadowView;
@@ -447,13 +447,13 @@ void main() {
     vec3 diffuse = (1.0 - metalness) * baseColor * (1.0 / 3.14159265);
     radiance += ao * (diffuse + spec) * uLights[i].color * nDotL;
   }
-#ifdef LUMEN_IBL
+#ifdef CANDELA_IBL
   radiance += ao * sampleIbl(normal, viewDir, baseColor, metalness, roughness);
 #endif
-#ifdef LUMEN_PROBES
+#ifdef CANDELA_PROBES
   radiance += ao * (1.0 - metalness) * baseColor * (1.0 / 3.14159265) * probeIrradiance(normal);
 #endif
-#ifdef LUMEN_LDR
+#ifdef CANDELA_LDR
     fragColor = vec4(linearToSrgb(applyTonemap(radiance)), 1.0);
   #else
     fragColor = vec4(radiance, 1.0); // HDR: linear, tonemap at display
@@ -466,54 +466,54 @@ const tonemapToCode = (mode: ShaderTonemapMode): number =>
 
 const tonemapDefine = (mode: ShaderTonemapMode): string =>
   mode === "aces"
-    ? "/* LUMEN_TONEMAP_ACES (default) */"
+    ? "/* CANDELA_TONEMAP_ACES (default) */"
     : mode === "neutral"
-      ? "#define LUMEN_TONEMAP_NEUTRAL"
-      : "#define LUMEN_TONEMAP_AGX";
+      ? "#define CANDELA_TONEMAP_NEUTRAL"
+      : "#define CANDELA_TONEMAP_AGX";
 
 /** WGSL PBR shader with LDR/HDR + tonemap + IBL defines baked in. */
 export function wgslPbrFor(opts: PBRShaderOptions = { ldr: false }): string {
   return WGSL_COMMON.replace(
-    "const LUMEN_LDR_PLACEHOLDER: bool = false;",
-    `const LUMEN_LDR: bool = ${opts.ldr ? "true" : "false"};`,
+    "const CANDELA_LDR_PLACEHOLDER: bool = false;",
+    `const CANDELA_LDR: bool = ${opts.ldr ? "true" : "false"};`,
   )
     .replace(
-      "const LUMEN_TONEMAP_PLACEHOLDER: i32 = 0; // 0=ACES 1=Neutral 2=AgX",
-      `const LUMEN_TONEMAP: i32 = ${tonemapToCode(opts.tonemap ?? "aces")}; // 0=ACES 1=Neutral 2=AgX`,
+      "const CANDELA_TONEMAP_PLACEHOLDER: i32 = 0; // 0=ACES 1=Neutral 2=AgX",
+      `const CANDELA_TONEMAP: i32 = ${tonemapToCode(opts.tonemap ?? "aces")}; // 0=ACES 1=Neutral 2=AgX`,
     )
     .replace(
-      "const LUMEN_IBL_PLACEHOLDER: bool = false;",
-      `const LUMEN_IBL: bool = ${opts.ibl ? "true" : "false"};`,
+      "const CANDELA_IBL_PLACEHOLDER: bool = false;",
+      `const CANDELA_IBL: bool = ${opts.ibl ? "true" : "false"};`,
     )
     .replace(
-      "const LUMEN_IBL_MAX_LEVEL_PLACEHOLDER: i32 = 0;",
-      `const LUMEN_IBL_MAX_LEVEL: i32 = ${opts.ibl ? (opts.iblMaxLevel ?? 5) : 0};`,
+      "const CANDELA_IBL_MAX_LEVEL_PLACEHOLDER: i32 = 0;",
+      `const CANDELA_IBL_MAX_LEVEL: i32 = ${opts.ibl ? (opts.iblMaxLevel ?? 5) : 0};`,
     )
     .replace(
-      "const LUMEN_PROBES_PLACEHOLDER: bool = false;",
-      `const LUMEN_PROBES: bool = ${opts.probes ? "true" : "false"};`,
+      "const CANDELA_PROBES_PLACEHOLDER: bool = false;",
+      `const CANDELA_PROBES: bool = ${opts.probes ? "true" : "false"};`,
     )
     .replace(
-      "const LUMEN_CSM_PLACEHOLDER: bool = false;",
-      `const LUMEN_CSM: bool = ${opts.csm ? "true" : "false"};`,
+      "const CANDELA_CSM_PLACEHOLDER: bool = false;",
+      `const CANDELA_CSM: bool = ${opts.csm ? "true" : "false"};`,
     )
-    .replaceAll("LUMEN_PROBES_PLACEHOLDER", "LUMEN_PROBES")
-    .replaceAll("LUMEN_CSM_PLACEHOLDER", "LUMEN_CSM")
-    .replaceAll("LUMEN_LDR_PLACEHOLDER", "LUMEN_LDR")
-    .replaceAll("LUMEN_TONEMAP_PLACEHOLDER", "LUMEN_TONEMAP")
-    .replaceAll("LUMEN_IBL_PLACEHOLDER", "LUMEN_IBL")
-    .replaceAll("LUMEN_IBL_MAX_LEVEL_PLACEHOLDER", "LUMEN_IBL_MAX_LEVEL")
-    .replaceAll("LUMEN_PROBES_PLACEHOLDER", "LUMEN_PROBES");
+    .replaceAll("CANDELA_PROBES_PLACEHOLDER", "CANDELA_PROBES")
+    .replaceAll("CANDELA_CSM_PLACEHOLDER", "CANDELA_CSM")
+    .replaceAll("CANDELA_LDR_PLACEHOLDER", "CANDELA_LDR")
+    .replaceAll("CANDELA_TONEMAP_PLACEHOLDER", "CANDELA_TONEMAP")
+    .replaceAll("CANDELA_IBL_PLACEHOLDER", "CANDELA_IBL")
+    .replaceAll("CANDELA_IBL_MAX_LEVEL_PLACEHOLDER", "CANDELA_IBL_MAX_LEVEL")
+    .replaceAll("CANDELA_PROBES_PLACEHOLDER", "CANDELA_PROBES");
 }
 
 /** GLSL ES 3.0 PBR shader with LDR/HDR + tonemap + IBL defines baked in. */
 export function glslPbrFor(opts: PBRShaderOptions = { ldr: false }): string {
   const iblPrefix = opts.ibl
-    ? `#define LUMEN_IBL\n#define LUMEN_IBL_MAX_LEVEL ${opts.iblMaxLevel ?? 5}\n`
+    ? `#define CANDELA_IBL\n#define CANDELA_IBL_MAX_LEVEL ${opts.iblMaxLevel ?? 5}\n`
     : "";
-  const probesPrefix = opts.probes ? "#define LUMEN_PROBES\n" : "";
-  const csmPrefix = opts.csm ? "#define LUMEN_CSM\n" : "";
-  const prefix = `${opts.ldr ? "#define LUMEN_LDR\n" : ""}${iblPrefix}${probesPrefix}${csmPrefix}${tonemapDefine(opts.tonemap ?? "aces")}\n`;
+  const probesPrefix = opts.probes ? "#define CANDELA_PROBES\n" : "";
+  const csmPrefix = opts.csm ? "#define CANDELA_CSM\n" : "";
+  const prefix = `${opts.ldr ? "#define CANDELA_LDR\n" : ""}${iblPrefix}${probesPrefix}${csmPrefix}${tonemapDefine(opts.tonemap ?? "aces")}\n`;
   return prefix + GLSL_COMMON;
 }
 

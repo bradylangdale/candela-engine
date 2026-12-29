@@ -1,10 +1,10 @@
-// lumen PWA service worker (#194, M5-1): app-shell-only precache per the
+// candela PWA service worker (#194, M5-1): app-shell-only precache per the
 // #193 default A — the shell (manifest, worker, theme CSS, start_url demo
 // and its JS/fixture siblings) is precached at install; every other demo
 // asset is fetched on demand and runtime-cached stale-while-revalidate,
 // so shell load never waits on the Pyodide bundle (lazy-loaded, M4).
-const SHELL_CACHE = 'lumen-shell-v1';
-const RUNTIME_CACHE = 'lumen-runtime-v1';
+const SHELL_CACHE = 'candela-shell-v1';
+const RUNTIME_CACHE = 'candela-runtime-v1';
 
 // Resolved against the worker scope (site root in the built _site tree).
 const SHELL_URLS = [

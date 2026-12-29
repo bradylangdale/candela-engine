@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // M4-1 (#176) headless proof: drives apps/web/python-bridge.html on the
 // WebGL2/SwiftShader launch profile (scripts/harness.mjs) and asserts
-// the __lumenPython contract: Pyodide loaded headless with worker +
+// the __candelaPython contract: Pyodide loaded headless with worker +
 // end-to-end loadMs and version, a Python script spawned a box, moved
 // it to [1.5, 0, 0] and rotated it 45° on Y (read back, not literal),
 // load hook ran exactly once across two loads, and a script error
@@ -25,9 +25,9 @@ const browser = await puppeteer.launch(launchOptions('webgl2'));
 try {
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
-  // Offline/sandboxed runners: LUMEN_PYODIDE_DIR points at a local
+  // Offline/sandboxed runners: CANDELA_PYODIDE_DIR points at a local
   // pyodide npm package; CDN requests are served from it (#217).
-  const pyodideDir = process.env.LUMEN_PYODIDE_DIR;
+  const pyodideDir = process.env.CANDELA_PYODIDE_DIR;
   if (pyodideDir) {
     await page.setRequestInterception(true);
     page.on('request', (req) => {
@@ -48,8 +48,8 @@ try {
     });
   }
   await page.goto(`${base}/apps/web/python-bridge.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-  await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
-  record.report = await page.evaluate(() => window.__lumenPython);
+  await page.waitForFunction(() => window.__candelaPython !== undefined, { timeout: timeoutMs });
+  record.report = await page.evaluate(() => window.__candelaPython);
   const r = record.report ?? {};
   if (r.ok !== true) fail(`ok=${r.ok} (error=${r.error ?? 'none'})`);
   if (!(typeof r.loadMs === 'number' && r.loadMs > 0)) fail(`loadMs=${r.loadMs}`);
@@ -80,8 +80,8 @@ try {
   let tickOverheadMs = r.tickOverheadMs;
   if (!(tickOverheadMs < 25)) {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
-    const retry = await page.evaluate(() => window.__lumenPython);
+    await page.waitForFunction(() => window.__candelaPython !== undefined, { timeout: timeoutMs });
+    const retry = await page.evaluate(() => window.__candelaPython);
     record.tickRetry = { first: tickOverheadMs, second: retry?.tickOverheadMs };
     tickOverheadMs = retry?.tickOverheadMs;
   }
@@ -90,8 +90,8 @@ try {
   const pixels = await page.evaluate(async () => {
     // Engine renderer canvas (#204): read back via renderer.sample(),
     // not a 2d context (getContext('2d') is null on a WebGL canvas).
-    if (!window.__lumenSample) return 0;
-    const { px } = await window.__lumenSample();
+    if (!window.__candelaSample) return 0;
+    const { px } = await window.__candelaSample();
     let nonBg = 0;
     for (let i = 0; i < px.length; i += 4)
       if (px[i] > 25 || px[i + 1] > 25 || px[i + 2] > 35) nonBg++;

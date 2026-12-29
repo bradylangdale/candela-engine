@@ -52,7 +52,7 @@ Unchanged by design. Before: `packSubmissionUniforms`, `packCSMUniforms`,
 `submission.ts` and re-exported by `index.ts`. After slice 1: the four
 packing exports live in `submission-uniforms.ts`; `submission.ts` imports
 them for internal use and re-exports them, so `index.ts` and every
-existing import (`from "./submission"`, `from "@lumen/engine"`) resolves
+existing import (`from "./submission"`, `from "@candela/engine"`) resolves
 identically. Later slices follow the same rule: move, never copy, and
 re-export from `submission.ts` until a slice explicitly retires an export
 with a PR waiver.

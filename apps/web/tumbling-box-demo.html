@@ -10,14 +10,14 @@
      drop angle / spin / gravity / restitution / friction, and
      the joint modes pin/hang it from a fixed anchor with real
      Rapier impulse joints (revolute / spring / rope).
-     Contract: window.__lumenTumbling (+ window.__lumen,
+     Contract: window.__candelaTumbling (+ window.__candela,
      TUMBLING_JSON line in #out) reports lane, params, joint mode,
      main-box pose/velocities/state, fall/rotate/settle proof and
      joint constraint stats; updated every frame.
      Headless proof: scripts/tumbling-box-check.mjs -->
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lumen — Tumbling Box Playground (#229)</title>
+<title>Candela — Tumbling Box Playground (#229)</title>
 <style>
 body{font:14px/1.5 system-ui;margin:0;background:#0d1117;color:#e6edf3}
 main{max-width:960px;margin:0 auto;padding:1rem}
@@ -34,8 +34,8 @@ pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-
 </style></head>
 <body>
 <main>
-<h1>Lumen — Tumbling Box Playground</h1>
-<p>Real engine, real physics: rendered by the Lumen submission layer
+<h1>Candela — Tumbling Box Playground</h1>
+<p>Real engine, real physics: rendered by the Candela submission layer
 (<code>engine.js</code>), simulated by Rapier through
 <code>physics.js</code> — orientation, angular velocity and joints
 included. The box drops tilted with spin the instant the page opens.
@@ -190,7 +190,7 @@ try {
   renderer = await createEngineRenderer(canvas,
     { api, deferPresentUntilSample: params.has('sample') });
   report.lane = renderer.backend;
-  window.__lumenSample = () => renderer.sample();
+  window.__candelaSample = () => renderer.sample();
 } catch (e) {
   report.error = String(e && e.message || e);
   publish();
@@ -283,8 +283,8 @@ function updateProof(main) {
 let frame = 0;
 let announced = false;
 function publish() {
-  window.__lumenTumbling = report;
-  window.__lumen = { ok: report.ok, frame: report.frame,
+  window.__candelaTumbling = report;
+  window.__candela = { ok: report.ok, frame: report.frame,
     drawCalls: report.drawCalls, lane: report.lane, error: report.error,
     tumbling: report };
 }

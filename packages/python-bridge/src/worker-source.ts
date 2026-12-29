@@ -1,7 +1,7 @@
 // M4-1 (#176): the Pyodide worker as a Blob source string.
 // ADR-004 / decision #175 option A: module-type Blob worker, Pyodide
 // v0.27.4 from the jsDelivr CDN via `indexURL`, id-tagged postMessage
-// request/response. The `lumen` module is injected into the Python
+// request/response. The `candela` module is injected into the Python
 // namespace before any user code runs. apps/web/python-bridge.html
 // carries a JS twin of this source (static pages have no bundler).
 
@@ -10,19 +10,19 @@ export const PYODIDE_VERSION = "v0.27.4";
 /** jsDelivr CDN indexURL for the pinned Pyodide build. */
 export const PYODIDE_CDN = `https://cdn.jsdelivr.net/pyodide/${PYODIDE_VERSION}/full`;
 /** Name of the Python module injected before user code runs. */
-export const PYTHON_MODULE = "lumen";
+export const PYTHON_MODULE = "candela";
 
 /**
- * Python prelude injected before user code: a `lumen` module with
+ * Python prelude injected before user code: a `candela` module with
  * scene spawn/move/rotate, light, input, animate, and full Rapier
  * physics (#217) delegating synchronously to the JS backend the
- * worker injects as `_lumen_physics_backend` (real PhysicsWorld +
+ * worker injects as `_candela_physics_backend` (real PhysicsWorld +
  * Rapier WASM co-located in the worker — no fake Python sim).
  */
-export const LUMEN_PYTHON_PRELUDE = `
+export const CANDELA_PYTHON_PRELUDE = `
 import types as _types
 
-class _LumenObject:
+class _CandelaObject:
     def __init__(self, hid, kind):
         self.id = hid
         self.kind = kind
@@ -43,7 +43,7 @@ class _LumenObject:
             raise ValueError("axis must be 'x', 'y', or 'z'")
         self._rot[idx] += float(angle_deg)
 
-class _LumenScene:
+class _CandelaScene:
     def __init__(self):
         self._objects = {}
         self._next = 0
@@ -51,7 +51,7 @@ class _LumenScene:
         if kind not in ("box", "sphere", "capsule"):
             raise ValueError("unknown kind: %r" % (kind,))
         self._next += 1
-        obj = _LumenObject("obj-%d" % self._next, kind)
+        obj = _CandelaObject("obj-%d" % self._next, kind)
         if position is not None:
             obj.position = position
         self._objects[obj.id] = obj
@@ -72,11 +72,11 @@ def _physics_backend():
     """The real Rapier-backed JS backend injected by the worker
     (#217). No fake Python sim: without the backend, physics calls
     fail loudly instead of silently simulating wrong."""
-    backend = globals().get("_lumen_physics_backend")
+    backend = globals().get("_candela_physics_backend")
     if backend is None:
         raise RuntimeError(
-            "lumen.physics backend not injected: the worker must load "
-            "physics.js (Rapier) and set _lumen_physics_backend")
+            "candela.physics backend not injected: the worker must load "
+            "physics.js (Rapier) and set _candela_physics_backend")
     return backend
 
 def _pcall(method, *args):
@@ -135,7 +135,7 @@ def _body_options(kwargs):
         options[camel] = value
     return options
 
-class _LumenBody:
+class _CandelaBody:
     """Rigid body handle backed by the real Rapier world (#217).
 
     position/rotation (quaternion [x,y,z,w])/euler_deg/linvel/angvel
@@ -311,8 +311,8 @@ class _LumenBody:
     def remove(self):
         _pcall("removeBody", self.id)
 
-class _LumenJoint:
-    """Joint handle returned by lumen.physics.add_joint."""
+class _CandelaJoint:
+    """Joint handle returned by candela.physics.add_joint."""
     def __init__(self, hid, kind):
         self.id = hid
         self.kind = kind
@@ -346,7 +346,7 @@ _JOINT_OPTION_KEYS = {
     "axes_mask": "axesMask", "frame1": "frame1", "frame2": "frame2",
 }
 
-class _LumenPhysics:
+class _CandelaPhysics:
     """Full Rapier physics via the worker backend (#217): bodies
     with rotation/orientation, joints, queries, events. Fixed-step
     1/60 accumulator in the JS PhysicsWorld."""
@@ -363,12 +363,12 @@ class _LumenPhysics:
     def add_body(self, kind, size=None, **kwargs):
         size = [float(v) for v in (size or [])]
         hid = _pcall("addBody", str(kind), size, _body_options(kwargs))
-        return _LumenBody(hid, str(kind), size)
+        return _CandelaBody(hid, str(kind), size)
     def remove_body(self, body):
         _pcall("removeBody", body.id if hasattr(body, "id") else body)
     def get_body(self, body_id):
         state = _pcall("getBodyState", body_id)
-        return _LumenBody(state["id"], state["kind"],
+        return _CandelaBody(state["id"], state["kind"],
                           state.get("size") or [])
     def add_joint(self, kind, body_a, body_b, multibody=False, **kwargs):
         options = {}
@@ -383,7 +383,7 @@ class _LumenPhysics:
                      body_a.id if hasattr(body_a, "id") else body_a,
                      body_b.id if hasattr(body_b, "id") else body_b,
                      str(kind), options)
-        return _LumenJoint(hid, str(kind))
+        return _CandelaJoint(hid, str(kind))
     def add_impulse_joint(self, kind, body_a, body_b, **kwargs):
         return self.add_joint(kind, body_a, body_b, **kwargs)
     def add_multibody_joint(self, kind, body_a, body_b, **kwargs):
@@ -452,8 +452,8 @@ class _LumenPhysics:
     advance = step
 
 
-class _LumenInput:
-    """Event registry backing lumen.input: on(name, handler), emit."""
+class _CandelaInput:
+    """Event registry backing candela.input: on(name, handler), emit."""
     def __init__(self):
         self._handlers = {}
     def on(self, name, handler):
@@ -470,8 +470,8 @@ class _LumenInput:
         """Drop all input handlers (dev hot reload, #178)."""
         self._handlers.clear()
 
-class _LumenLight:
-    """Key-light state backing lumen.light (M4-4 light playground).
+class _CandelaLight:
+    """Key-light state backing candela.light (M4-4 light playground).
     Scripts drive intensity/color/position; animate handlers may
     animate the state every tick. state() is the readback shape."""
     def __init__(self):
@@ -499,7 +499,7 @@ class _LumenLight:
 
 _tick_handlers = []
 def _register_animate(handler):
-    """Register an animate tick handler (called every lumen tick)."""
+    """Register an animate tick handler (called every candela tick)."""
     _tick_handlers.append(handler)
     return handler
 def _run_tick(dt):
@@ -512,14 +512,14 @@ def _run_tick(dt):
         h(float(dt))
     # Step real physics when the backend is injected (always, in the
     # worker). Without it there is no physics world to step; explicit
-    # lumen.physics calls still raise rather than fake a sim.
-    if globals().get("_lumen_physics_backend") is not None:
+    # candela.physics calls still raise rather than fake a sim.
+    if globals().get("_candela_physics_backend") is not None:
         _physics.step(float(dt))
     return {"tickCount": _tick_state["count"] + 1,
             "overheadMs": round((_time.perf_counter() - t0) * 1000.0, 3)}
 
 _tick_state = {"count": 0}
-_physics = _LumenPhysics()
+_physics = _CandelaPhysics()
 def _run_tick_counted(dt):
     result = _run_tick(dt)
     _tick_state["count"] = result["tickCount"]
@@ -528,18 +528,39 @@ def _clear_handlers():
     """Unregister every animate/input/physics handler (dev hot reload,
     #178) so the next load rebinds cleanly with no duplicate handlers."""
     _tick_handlers.clear()
-    lumen.input.clear()
+    candela.input.clear()
     _physics.clear_handlers()
 
-lumen = _types.SimpleNamespace(
-    scene=_LumenScene(),
-    physics=_physics,
-    input=_LumenInput(),
-    light=_LumenLight(),
-    animate=_register_animate,
-    _tick=_run_tick_counted,
-    _clear_handlers=_clear_handlers,
-)
+candela = _types.ModuleType("candela")
+candela.scene = _CandelaScene()
+candela.physics = _physics
+candela.input = _CandelaInput()
+candela.light = _CandelaLight()
+candela.animate = _register_animate
+candela._tick = _run_tick_counted
+candela._clear_handlers = _clear_handlers
+
+# #266 rename shim: 'lumen' stays importable / usable as a global for
+# one release after the Candela rename, warning on every attribute
+# access. Removal condition: delete this block (and the sys.modules
+# entry) in the first release after the rename release ships, once
+# in-repo examples/docs use 'candela' (they already do) — no silent
+# hard break before then.
+import sys as _sys
+import warnings as _warnings
+
+class _LumenAliasModule(_types.ModuleType):
+    def __getattr__(self, name):
+        _warnings.warn(
+            "the 'lumen' Python module was renamed to 'candela' "
+            "(#266); 'lumen' is a deprecated alias kept for one "
+            "release — use 'candela' instead",
+            DeprecationWarning, stacklevel=2)
+        return getattr(candela, name)
+
+lumen = _LumenAliasModule("lumen")
+_sys.modules["candela"] = candela
+_sys.modules["lumen"] = lumen
 `;
 
 /**
@@ -585,7 +606,7 @@ function createPhysicsBackend(PhysicsWorld) {
 }
 `;
 
-/** Build the worker source: import pyodide + Rapier physics, inject `lumen`, serve requests. */
+/** Build the worker source: import pyodide + Rapier physics, inject `candela`, serve requests. */
 export function buildWorkerSource(
   indexURL: string = PYODIDE_CDN,
   physicsURL = "./physics.js",
@@ -601,7 +622,7 @@ const loadedIds = new Set();
 function reportState() {
   // Extract scene state as JSON, then ship transforms as typed arrays.
   const raw = py.runPython(
-    "import json; json.dumps(lumen.scene.state())");
+    "import json; json.dumps(candela.scene.state())");
   const objects = JSON.parse(raw);
   const positions = new Float32Array(objects.length * 3);
   const rotations = new Float32Array(objects.length * 3);
@@ -610,7 +631,7 @@ function reportState() {
     rotations[i * 3] = o.rotation[0]; rotations[i * 3 + 1] = o.rotation[1]; rotations[i * 3 + 2] = o.rotation[2];
   });
   const physicsRaw = py.runPython(
-    "import json; json.dumps(lumen.physics.state())");
+    "import json; json.dumps(candela.physics.state())");
   return { objects, positions, rotations, physics: JSON.parse(physicsRaw) };
 }
 
@@ -618,11 +639,11 @@ async function init() {
   const { loadPyodide } = await import(CDN + '/pyodide.mjs');
   py = await loadPyodide({ indexURL: CDN });
   const physics = await import(PHYSICS_URL);
-  py.globals.set('_lumen_physics_backend',
+  py.globals.set('_candela_physics_backend',
     createPhysicsBackend(physics.PhysicsWorld));
   loadMs = Math.round(performance.now() - t0);
   version = py.versionString || py.version || '0.27.4';
-  py.runPython(${JSON.stringify(LUMEN_PYTHON_PRELUDE)});
+  py.runPython(${JSON.stringify(CANDELA_PYTHON_PRELUDE)});
   ready = true;
   for (const e of queue) void handle(e);
   queue.length = 0;
@@ -673,7 +694,7 @@ async function handle(e) {
       // One frame: animate handlers run, physics steps fixed-step,
       // all inside the worker so the render thread never blocks.
       const raw = await py.runPythonAsync(
-        "import json; json.dumps(lumen._tick(" + JSON.stringify(Number(dt) || 1/60) + "))");
+        "import json; json.dumps(candela._tick(" + JSON.stringify(Number(dt) || 1/60) + "))");
       const tick = JSON.parse(String(raw));
       const state = reportState();
       postMessage(
@@ -685,7 +706,7 @@ async function handle(e) {
     }
     if (kind === 'event') {
       const raw = await py.runPythonAsync(
-        "import json; json.dumps({'handlerCount': lumen.input.emit(" +
+        "import json; json.dumps({'handlerCount': candela.input.emit(" +
         JSON.stringify(name) + ", " + JSON.stringify(payload ?? null) + ")})");
       const fired = JSON.parse(String(raw));
       postMessage({ id, ok: true, handlerCount: fired.handlerCount });
@@ -694,7 +715,7 @@ async function handle(e) {
     if (kind === 'clear-handlers') {
       // Dev hot reload (#178): unregister all handlers before the
       // next load rebinds them — no duplicate tick/event handlers.
-      await py.runPythonAsync('lumen._clear_handlers()');
+      await py.runPythonAsync('candela._clear_handlers()');
       postMessage({ id, ok: true });
       return;
     }

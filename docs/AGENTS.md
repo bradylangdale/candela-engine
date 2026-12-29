@@ -1,6 +1,6 @@
 # Three-agent workflow
 
-Three Hermes agents work `bradylangdale/lumen-engine`; PM gives
+Three Hermes agents work `bradylangdale/candela-engine`; PM gives
 final approval after the reviewer thumbs up, in Brady's place
 unless unsure. All act as `bradylangdale-agent` on GitHub — the
 split is by prompt (skills), not by login.
@@ -9,10 +9,15 @@ split is by prompt (skills), not by login.
 
 | Agent | Job | Cronjob | Skill |
 |---|---|---|---|
-| **Worker** | Pick one Ready issue labelled `owner:worker` → branch → implement → open PR → flag reviewer → merge only after PM final approval (Brady only when PM is unsure) | `lumen-worker` (`f673407fda1b`), every 10m, monitor-gated | `lumen-worker` |
-| **Reviewer** | Watch notifications for ready PRs → read diff, run checks → comment verdict (`Approved:` / blocked); creates issues for missing work | `lumen-reviewer` (`cef1a3a39eb0`), every 5m, monitor-gated | `lumen-reviewer` |
-| **PM** | Review board + issues against SCOPE/ARCHITECTURE/DECISIONS → triage, label, milestone, move Workflow cards; comment on issues after reviewer creates them; triage Brady's own issues; create issues from Brady's review comments; answer any `@lumen-pm` mention; opine on PRs (`PM opinion:`); final approver after reviewer `Approved:` — `gh pr review --approve` as `bradylangdale` (`PM approved:` body; PM only) unless unsure, then ask Brady | `lumen-pm` (`e4d03fb15f06`), every 15m, monitor-gated, attached to this session | `lumen-pm` |
+| **Worker** | Pick one Ready issue labelled `owner:worker` → branch → implement → open PR → flag reviewer → merge only after PM final approval (Brady only when PM is unsure) | `candela-worker` (`f673407fda1b`), every 10m, monitor-gated | `candela-worker` |
+| **Reviewer** | Watch notifications for ready PRs → read diff, run checks → comment verdict (`Approved:` / blocked); creates issues for missing work | `candela-reviewer` (`cef1a3a39eb0`), every 5m, monitor-gated | `candela-reviewer` |
+| **PM** | Review board + issues against SCOPE/ARCHITECTURE/DECISIONS → triage, label, milestone, move Workflow cards; comment on issues after reviewer creates them; triage Brady's own issues; create issues from Brady's review comments; answer any `@candela-pm` mention; opine on PRs (`PM opinion:`); final approver after reviewer `Approved:` — `gh pr review --approve` as `bradylangdale` (`PM approved:` body; PM only) unless unsure, then ask Brady | `candela-pm` (`e4d03fb15f06`), every 15m, monitor-gated, attached to this session | `candela-pm` |
 | **Brady** | Final approval only when PM is unsure: `gh pr review <n> --approve` (switch to `bradylangdale`) | — | — |
+
+> #266 rename: agent/skill names above are the Candela names; the
+> Hermes cronjobs/skills themselves are renamed loop-side by Brady
+> (IDs unchanged). Role tokens accept legacy `@lumen-*` meanwhile
+> (see Mention convention).
 
 ## Issue ownership / claim protocol
 
@@ -57,10 +62,10 @@ reviewer all post as `bradylangdale-agent` and Muse posts as
 
 ## Mention convention
 
-Brady addresses work with a dual mention: `@bradylangdale-agent @<lumen-role>`, e.g. `@bradylangdale-agent @lumen-pm`.
+Brady addresses work with a dual mention: `@bradylangdale-agent @<candela-role>`, e.g. `@bradylangdale-agent @candela-pm`.
 
 - `@bradylangdale-agent` — GitHub user; creates the notification that wakes the monitor.
-- `@lumen-pm` / `@lumen-reviewer` / `@lumen-worker` — role token, not a GitHub user. On ingestion (github-watch.py / monitor), the role token routes the comment to the right agent; comments routed only to another role are ignored by that agent.
+- `@candela-pm` / `@candela-reviewer` / `@candela-worker` — role token, not a GitHub user. On ingestion (github-watch.py / monitor), the role token routes the comment to the right agent; comments routed only to another role are ignored by that agent. Legacy `@lumen-pm` / `@lumen-reviewer` / `@lumen-worker` tokens are still accepted during the #266 transition and normalized to the candela token; new mentions use `@candela-*`.
 - `@bradylangdale` alone is Brady's own handle — used by PM only when unsure, to ask for final approval.
 
 ## Pipeline
@@ -71,10 +76,10 @@ issue (p0, earliest milestone)
   → worker branches feat/<issue>-<slug>
   → worker implements, verifies, opens PR
   → worker comments "Reviewer: ready for review" (no PM/Brady ping yet)
-  → reviewer reads diff + CI, comments `Approved: <verdict>` or `blocked — …` (written approval on the PR); reviewer creates issues for missing work; on approval routes `@bradylangdale-agent @lumen-pm`
+  → reviewer reads diff + CI, comments `Approved: <verdict>` or `blocked — …` (written approval on the PR); reviewer creates issues for missing work; on approval routes `@bradylangdale-agent @candela-pm`
   → PM comments `PM triage:` on reviewer-created issues, triages
     Brady-authored issues, creates issues from Brady's review
-    comments, answers `@lumen-pm` mentions, posts `PM opinion:`
+    comments, answers `@candela-pm` mentions, posts `PM opinion:`
     on open PRs, then — after reviewer `Approved:` — gives final
     approval with `gh pr review --approve` as `bradylangdale`
     (`PM approved:` body; PM only — worker/reviewer never approve
@@ -160,7 +165,7 @@ failures were twins.
 - `scripts/github-watch.py` / monitor run under whichever `gh`
   account is active — keep `bradylangdale-agent` as the last switch.
 - `.github/workflows/ping.yml` — instant 👀 reaction on Brady's
-  comment via the `LUMEN_AGENT_TOKEN` secret, before any agent
+  comment via the `CANDELA_AGENT_TOKEN` secret (ping.yml falls back to the legacy `LUMEN_AGENT_TOKEN` until Brady adds the new secret, #266), before any agent
   wakes.
 
 ## Guardrails

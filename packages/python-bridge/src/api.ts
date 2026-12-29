@@ -1,11 +1,11 @@
-// M4-2 (#177): typed lumen API surface, documented as JSDoc so the
+// M4-2 (#177): typed candela API surface, documented as JSDoc so the
 // docs build (scripts/build-docs.py --check) renders it. The Python
-// side lives in LUMEN_PYTHON_PRELUDE (worker-source.ts); this file is
+// side lives in CANDELA_PYTHON_PRELUDE (worker-source.ts); this file is
 // the TS contract a main-thread consumer programs against.
 
 import type { Vec3 } from "./plan";
 
-/** Shape kinds `lumen.physics.add_body` accepts (#217, Rapier parity). */
+/** Shape kinds `candela.physics.add_body` accepts (#217, Rapier parity). */
 export type PhysicsShapeKind =
   | "box"
   | "sphere"
@@ -37,7 +37,7 @@ export type PhysicsJointKind =
   | "spring"
   | "generic";
 
-/** Options for `lumen.physics.add_body` (snake_case in Python). */
+/** Options for `candela.physics.add_body` (snake_case in Python). */
 export interface AddBodyOptions {
   position?: Vec3;
   /** Orientation quaternion [x, y, z, w]. */
@@ -91,7 +91,7 @@ export interface AddBodyOptions {
 }
 
 /** Python rigid-body handle: pose, velocities, forces, material. */
-export interface LumenBody {
+export interface CandelaBody {
   id: string;
   kind: string;
   size: number[];
@@ -149,7 +149,7 @@ export interface LumenBody {
 }
 
 /** Python joint handle. */
-export interface LumenJoint {
+export interface CandelaJoint {
   id: string;
   kind: string;
   state(): Record<string, unknown>;
@@ -173,42 +173,42 @@ export interface PhysicsHit {
 }
 
 /**
- * Python `lumen.physics` handle (#217): full Rapier surface backed
+ * Python `candela.physics` handle (#217): full Rapier surface backed
  * by the real PhysicsWorld in the worker — rotation/orientation,
  * joints, queries, events. No fake Python sim.
  * @example
- * box = lumen.physics.add_body("box", [1, 1, 1], position=(0, 2.5, 0),
+ * box = candela.physics.add_body("box", [1, 1, 1], position=(0, 2.5, 0),
  *                              euler_deg=(25, 0, 15), angvel=(1, 2, 0))
- * hinge = lumen.physics.add_joint("revolute", anchor, box, axis=(0, 0, 1))
+ * hinge = candela.physics.add_joint("revolute", anchor, box, axis=(0, 0, 1))
  */
-export interface LumenPhysics {
+export interface CandelaPhysics {
   gravity: Vec3;
   add_body(
     kind: PhysicsShapeKind,
     size?: number[],
     options?: AddBodyOptions,
-  ): LumenBody;
-  remove_body(body: LumenBody | string): void;
-  get_body(bodyId: string): LumenBody;
+  ): CandelaBody;
+  remove_body(body: CandelaBody | string): void;
+  get_body(bodyId: string): CandelaBody;
   add_joint(
     kind: PhysicsJointKind,
-    a: LumenBody | string,
-    b: LumenBody | string,
+    a: CandelaBody | string,
+    b: CandelaBody | string,
     options?: Record<string, unknown>,
-  ): LumenJoint;
+  ): CandelaJoint;
   add_impulse_joint(
     kind: PhysicsJointKind,
-    a: LumenBody | string,
-    b: LumenBody | string,
+    a: CandelaBody | string,
+    b: CandelaBody | string,
     options?: Record<string, unknown>,
-  ): LumenJoint;
+  ): CandelaJoint;
   add_multibody_joint(
     kind: PhysicsJointKind,
-    a: LumenBody | string,
-    b: LumenBody | string,
+    a: CandelaBody | string,
+    b: CandelaBody | string,
     options?: Record<string, unknown>,
-  ): LumenJoint;
-  remove_joint(joint: LumenJoint | string): void;
+  ): CandelaJoint;
+  remove_joint(joint: CandelaJoint | string): void;
   joints(): Record<string, unknown>[];
   get_position(bodyId: string): Vec3;
   get_rotation(bodyId: string): readonly [number, number, number, number];
@@ -243,8 +243,8 @@ export interface LumenPhysics {
   stats(): Record<string, unknown>;
 }
 
-/** Python `lumen.light` handle: key-light intensity, color, position. */
-export interface LumenLight {
+/** Python `candela.light` handle: key-light intensity, color, position. */
+export interface CandelaLight {
   /** Set key-light intensity; must be in [0, 10]. */
   set_intensity(value: number): void;
   /** Set key-light color; 3 components in [0, 1]. */
@@ -255,19 +255,19 @@ export interface LumenLight {
   state(): { intensity: number; color: number[]; position: Vec3 };
 }
 
-/** Python `lumen.input` handle: register handlers, fire synthetic events. */
-export interface LumenInput {
+/** Python `candela.input` handle: register handlers, fire synthetic events. */
+export interface CandelaInput {
   /** Register `handler` for event `name` (e.g. "click", "key"). */
   on(name: string, handler: (payload: unknown) => void): void;
   /** Fire all handlers for `name` with `payload`; returns handlers fired. */
   emit(name: string, payload?: unknown): number;
 }
 
-/** Python `lumen.animate` registration: handler runs every frame tick. */
-export type LumenAnimateHandler = (dt: number) => void;
+/** Python `candela.animate` registration: handler runs every frame tick. */
+export type CandelaAnimateHandler = (dt: number) => void;
 
-/** The `lumen` Python module injected before user code runs (M4-1 + M4-2). */
-export interface LumenModule {
+/** The `candela` Python module injected before user code runs (M4-1 + M4-2). */
+export interface CandelaModule {
   /** Scene spawn / move / rotate (M4-1). */
   scene: {
     spawn(kind: string, position?: Vec3): { id: string; position: Vec3 };
@@ -275,14 +275,14 @@ export interface LumenModule {
     clear(): void;
   };
   /** Physics bodies + events (M4-2). */
-  physics: LumenPhysics;
+  physics: CandelaPhysics;
   /** Input event registry (M4-2). */
-  input: LumenInput;
+  input: CandelaInput;
   /** Key-light intensity / color / position (M4-4 light playground). */
-  light: LumenLight;
+  light: CandelaLight;
   /** Register an animate tick handler; runs every frame, worker-side. */
-  animate(handler: LumenAnimateHandler): void;
+  animate(handler: CandelaAnimateHandler): void;
 }
 
 /** API surface version: #217 full Rapier physics bridge. */
-export const LUMEN_API_VERSION = "physics-full-217";
+export const CANDELA_API_VERSION = "physics-full-217";

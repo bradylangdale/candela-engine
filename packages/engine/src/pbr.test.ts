@@ -234,35 +234,35 @@ describe("shader pair", () => {
   });
   it("LDR defines bake tonemap + sRGB encode, HDR defines do not", () => {
     expect(wgslPbrFor({ ldr: true })).toContain(
-      "const LUMEN_LDR: bool = true;",
+      "const CANDELA_LDR: bool = true;",
     );
     expect(wgslPbrFor({ ldr: false })).toContain(
-      "const LUMEN_LDR: bool = false;",
+      "const CANDELA_LDR: bool = false;",
     );
-    expect(glslPbrFor({ ldr: true })).toContain("#define LUMEN_LDR");
-    expect(glslPbrFor({ ldr: false })).not.toContain("#define LUMEN_LDR");
+    expect(glslPbrFor({ ldr: true })).toContain("#define CANDELA_LDR");
+    expect(glslPbrFor({ ldr: false })).not.toContain("#define CANDELA_LDR");
     expect(glslPbrFor({ ldr: true })).toContain(
       "linearToSrgb(applyTonemap(radiance))",
     );
   });
   it("debug tonemap selection is a compile-time define in both languages", () => {
     expect(wgslPbrFor({ ldr: false, tonemap: "neutral" })).toContain(
-      "const LUMEN_TONEMAP: i32 = 1;",
+      "const CANDELA_TONEMAP: i32 = 1;",
     );
     expect(wgslPbrFor({ ldr: false, tonemap: "agx" })).toContain(
-      "const LUMEN_TONEMAP: i32 = 2;",
+      "const CANDELA_TONEMAP: i32 = 2;",
     );
     expect(wgslPbrFor({ ldr: false })).toContain(
-      "const LUMEN_TONEMAP: i32 = 0;",
+      "const CANDELA_TONEMAP: i32 = 0;",
     );
     expect(glslPbrFor({ ldr: false, tonemap: "neutral" })).toContain(
-      "#define LUMEN_TONEMAP_NEUTRAL",
+      "#define CANDELA_TONEMAP_NEUTRAL",
     );
     expect(glslPbrFor({ ldr: false, tonemap: "agx" })).toContain(
-      "#define LUMEN_TONEMAP_AGX",
+      "#define CANDELA_TONEMAP_AGX",
     );
     expect(glslPbrFor({ ldr: false })).not.toContain(
-      "#define LUMEN_TONEMAP_NEUTRAL",
+      "#define CANDELA_TONEMAP_NEUTRAL",
     );
   });
 });

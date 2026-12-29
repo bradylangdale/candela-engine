@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 // Unified demo check (#93): one run proves both lanes.
 //  WebGL2 lane: load demo.html on the WebGL2 profile, wait for
-//    __lumenFrame >= min-frames, then readPixels pixelCheck in-page
+//    __candelaFrame >= min-frames, then readPixels pixelCheck in-page
 //    (preserveDrawingBuffer:true on the canvas) — count non-clear-colour
 //    pixels and distinct colours; a single triangle / blank frame fails.
-//    __lumen must publish drawCalls===4, triangles===3952, ok===true
+//    __candela must publish drawCalls===4, triangles===3952, ok===true
 //    (box 12 + quad 2 + ground 2 + Suzanne monkey 3936), and
-//    window.__lumenMonkey must prove the glTF loader ran
+//    window.__candelaMonkey must prove the glTF loader ran
 //    (ok present since #87; the getError drain is the page's own).
 //  WebGPU lane: load demo.html on the chosen WebGPU profile and call
-//    window.__lumenWebGPUProbe() — requestAdapter retry, adapter.info +
+//    window.__candelaWebGPUProbe() — requestAdapter retry, adapter.info +
 //    isFallbackAdapter + powerPreference, uncaptured-error + validation
 //    error scope around setup/frame 1, buffer.mapAsync readback.
-//    Then window.__lumenWebGPUShadowProof() (#144): a real WGSL render —
+//    Then window.__candelaWebGPUShadowProof() (#144): a real WGSL render —
 //    shadow pass + PCF4 ground + occluder cube into an offscreen target,
 //    copyTextureToBuffer readback, counts shadowed/lit/cube pixels.
 // #244 S2/S3: self-serves the repo when --url is omitted (the external
@@ -57,8 +57,8 @@ async function webgl2Lane() {
     const pageErrors = collectPageErrors(page);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForFunction(
-      (n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
-    const lumen = await page.evaluate(() => window.__lumen);
+      (n) => window.__candelaFrame >= n, { timeout: timeoutMs }, minFrames);
+    const candela = await page.evaluate(() => window.__candela);
     const pixelCheck = await page.evaluate(() => {
       const canvas = document.querySelector('#gl');
       const gl = canvas.getContext('webgl2');
@@ -74,13 +74,13 @@ async function webgl2Lane() {
       }
       return { nonClearPixels: nonClear, distinctColours: colours.size };
     });
-    record.lanes.webgl2 = { lumen, pixelCheck };
-    if (!lumen || lumen.frame < minFrames) fail(`webgl2: frame=${lumen?.frame} < min ${minFrames}`);
-    if (!(lumen?.fps > 0)) fail(`webgl2: fps=${lumen?.fps} not >0`);
-    if (lumen?.drawCalls !== 4) fail(`webgl2: drawCalls=${lumen?.drawCalls} != 4`);
-    if (lumen?.triangles !== 3952) fail(`webgl2: triangles=${lumen?.triangles} != 3952`);
-    if (lumen?.ok !== true) fail(`webgl2: ok=${lumen?.ok} != true (error=${lumen?.error ?? 'none'})`);
-    const monkey = lumen?.monkey ?? null;
+    record.lanes.webgl2 = { candela, pixelCheck };
+    if (!candela || candela.frame < minFrames) fail(`webgl2: frame=${candela?.frame} < min ${minFrames}`);
+    if (!(candela?.fps > 0)) fail(`webgl2: fps=${candela?.fps} not >0`);
+    if (candela?.drawCalls !== 4) fail(`webgl2: drawCalls=${candela?.drawCalls} != 4`);
+    if (candela?.triangles !== 3952) fail(`webgl2: triangles=${candela?.triangles} != 3952`);
+    if (candela?.ok !== true) fail(`webgl2: ok=${candela?.ok} != true (error=${candela?.error ?? 'none'})`);
+    const monkey = candela?.monkey ?? null;
     if (monkey?.name !== 'Suzanne') fail(`webgl2: monkey=${JSON.stringify(monkey)} (loader did not publish Suzanne)`);
     if (monkey?.vertexCount !== 11808) fail(`webgl2: monkey vertexCount=${monkey?.vertexCount} != 11808`);
     if (monkey?.triangleCount !== 3936) fail(`webgl2: monkey triangleCount=${monkey?.triangleCount} != 3936`);
@@ -110,7 +110,7 @@ async function webgpuLane() {
     const page = await browser.newPage();
     const pageErrors = collectPageErrors(page);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    const probe = await page.evaluate(() => window.__lumenWebGPUProbe());
+    const probe = await page.evaluate(() => window.__candelaWebGPUProbe());
     record.lanes.webgpu = { profile: webgpuProfile, probe };
     if (!probe.present) fail(`webgpu: ${probe.reason ?? classifyAdapterNull(3)}`);
     if (probe.present && probe.device !== true) fail(`webgpu: device=${probe.device} (${probe.error ?? 'no error captured'})`);
@@ -118,7 +118,7 @@ async function webgpuLane() {
     if (probe.present && probe.readback?.join(',') !== '1,2,3,4')
       fail(`webgpu: mapAsync readback=${JSON.stringify(probe.readback)} != [1,2,3,4]`);
     if (probe.deviceLost) fail(`webgpu: device lost (${probe.deviceLost})`);
-    const shadow = await page.evaluate(() => window.__lumenWebGPUShadowProof());
+    const shadow = await page.evaluate(() => window.__candelaWebGPUShadowProof());
     record.lanes.webgpu.shadow = shadow;
     if (!shadow.present) fail(`webgpu shadow: ${shadow.reason ?? 'no adapter'}`);
     if (shadow.present && shadow.device !== true) fail(`webgpu shadow: device=${shadow.device} (${shadow.error ?? 'no error captured'})`);
@@ -144,9 +144,9 @@ async function webgpuPresentedOnce(browser) {
   await page.goto(`${url}${sep}api=webgpu`,
     { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await page.waitForFunction(
-    (n) => window.__lumenFrame >= n || window.__lumen?.ok === false,
+    (n) => window.__candelaFrame >= n || window.__candela?.ok === false,
     { timeout: timeoutMs }, minFrames);
-  const lumen = await page.evaluate(() => window.__lumen);
+  const candela = await page.evaluate(() => window.__candela);
   await waitForFrames(page, 3);
   const presented = await presentedCanvasStats(page, '#gl',
     { bg: [5, 10, 31], tolerance: 8 });
@@ -157,7 +157,7 @@ async function webgpuPresentedOnce(browser) {
         13 * (presented.total - presented.nonBg)) / presented.nonBg / 255)
     : 0;
   const entry = {
-    frame: lumen?.frame, ok: lumen?.ok, error: lumen?.error ?? null,
+    frame: candela?.frame, ok: candela?.ok, error: candela?.error ?? null,
     presented, presentedMeanLum: +presentedMeanLum.toFixed(4), pageErrors,
   };
   await page.close();

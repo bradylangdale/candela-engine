@@ -1,4 +1,4 @@
-# @lumen/desktop — Tauri shell
+# @candela/desktop — Tauri shell
 
 Windows-first Tauri v2 shell wrapping the one `apps/web` build unchanged
 (ADR-006). The window loads `demo.html` from the staged `frontendDist`
@@ -10,8 +10,8 @@ tree (`../dist`), which also carries the sibling assets the pages fetch
 
 ```sh
 pnpm install --frozen-lockfile   # from the repo root
-pnpm --filter @lumen/desktop dev     # stage dist, then tauri dev
-pnpm --filter @lumen/desktop build   # stage dist, then tauri build (NSIS)
+pnpm --filter @candela/desktop dev     # stage dist, then tauri dev
+pnpm --filter @candela/desktop build   # stage dist, then tauri build (NSIS)
 ```
 
 No manual stage step: both scripts run
@@ -26,5 +26,5 @@ node scripts/stage-tauri-dist.mjs
 ```
 
 CI proves the shell via `.github/workflows/tauri.yml` (`tauri` gate:
-`pnpm --filter @lumen/desktop build` + `scripts/tauri-check.mjs`
+`pnpm --filter @candela/desktop build` + `scripts/tauri-check.mjs`
 headless proof on the staged tree).
