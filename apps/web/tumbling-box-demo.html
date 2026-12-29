@@ -121,8 +121,18 @@ function drop() {
     anchorId = world.addBody('box', [0.18, 0.18, 0.18],
       { position: anchorPoint, fixed: true });
     attachLocal = [-0.5, 0.5, 0];
+    // Seed at exact pin distance: place the centre so the rotated
+    // attach point starts ON the anchor. Seeding off-pin leaves a
+    // pre-solve transient (attach 0.42 m from the anchor at 25°)
+    // that the solver yanks in over the first steps — visible as a
+    // snap, and it poisons jointStats.maxDist.
+    const rad = settings.angle * Math.PI / 180;
+    const cos = Math.cos(rad), sin = Math.sin(rad);
+    const off = [cos * attachLocal[0] - sin * attachLocal[1],
+      sin * attachLocal[0] + cos * attachLocal[1]];
     mainId = world.addBody('box', [1, 1, 1], boxOptions({
-      position: [-0.7, 2.2, 0], eulerDeg: [0, 0, settings.angle],
+      position: [anchorPoint[0] - off[0], anchorPoint[1] - off[1], 0],
+      eulerDeg: [0, 0, settings.angle],
       angvel: [0, 0, spin * 0.4],
     }));
     jointId = world.addImpulseJoint(anchorId, mainId, 'revolute',
