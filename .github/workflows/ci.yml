@@ -142,7 +142,7 @@ jobs:
     # the fixed initial camera, so a winding/normal bug hiding back faces
     # during an orbit passed CI while Brady saw "only 3 faces" on iPhone.
     # orbit-check drags azimuth + polar extremes (top/bottom) and asserts
-    # >= 2 distinct flat-shaded box tones + __lumen ok:true at every stop.
+    # >= 2 distinct flat-shaded box tones + __candela ok:true at every stop.
     # Script self-serves the repo; same puppeteer-core / Chrome driver as
     # the integration job.
     steps:
@@ -291,10 +291,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Build CI image
-        run: docker build -t lumen-ci -f Dockerfile.ci .
+        run: docker build -t candela-ci -f Dockerfile.ci .
       - name: Run checks in image
         run: |
-          docker run --rm -v "$PWD:/work" -w /work lumen-ci pnpm install --frozen-lockfile
-          docker run --rm -v "$PWD:/work" -w /work lumen-ci pnpm typecheck
-          docker run --rm -v "$PWD:/work" -w /work lumen-ci pnpm test
-          docker run --rm -v "$PWD:/work" -w /work lumen-ci python3 scripts/build-docs.py --check
+          docker run --rm -v "$PWD:/work" -w /work candela-ci pnpm install --frozen-lockfile
+          docker run --rm -v "$PWD:/work" -w /work candela-ci pnpm typecheck
+          docker run --rm -v "$PWD:/work" -w /work candela-ci pnpm test
+          docker run --rm -v "$PWD:/work" -w /work candela-ci python3 scripts/build-docs.py --check

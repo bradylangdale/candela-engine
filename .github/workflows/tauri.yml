@@ -2,7 +2,7 @@ name: Tauri desktop gate
 # #195 (M5-2): Windows-first Tauri shell wrapping the one apps/web
 # build (ADR-006). Build job produces the Windows bundle on PR;
 # headless smoke (scripts/tauri-check.mjs) proves the exact page the
-# shell loads paints with __lumen counters, not a one-triangle
+# shell loads paints with __candela counters, not a one-triangle
 # tautology. Shell size + startup are recorded in the artifact.
 on:
   pull_request:
@@ -50,7 +50,7 @@ jobs:
       - name: Shell type-checks
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Build Windows bundle
-        run: pnpm --filter @lumen/desktop build
+        run: pnpm --filter @candela/desktop build
       - name: Record shell size + startup
         shell: pwsh
         run: |
