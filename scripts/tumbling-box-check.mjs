@@ -11,17 +11,16 @@
 // draws, and the light gradient carries enough distinct levels
 // that the engine dither (#222) keeps it band-free.
 //   node scripts/tumbling-box-check.mjs [--out tumbling-box-check.json]
-import { createServer } from 'node:http';
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, normalize, resolve } from 'node:path';
+import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import {
+  collectPageErrors, launchOptions, opt, REPO_ROOT, serveDir, waitForFrames,
+} from './harness.mjs';
 
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1]
-  : 'tumbling-box-check.json';
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const out = opt('out', 'tumbling-box-check.json');
+const root = REPO_ROOT;
 
 // Reproduce the docs-build static layout (scripts/build-docs.py
 // theme_demos): page at demos/tumbling-box/index.html with
@@ -35,37 +34,28 @@ for (const sibling of ['engine.js', 'physics.js'])
 cpSync(join(root, 'apps/web/vendor'), join(demoDir, 'vendor'),
   { recursive: true });
 
-const MIME = { '.html': 'text/html', '.js': 'text/javascript',
-  '.mjs': 'text/javascript', '.json': 'application/json',
-  '.wasm': 'application/wasm' };
-const server = createServer((req, res) => {
-  const reqPath = decodeURIComponent(
-    new URL(req.url, 'http://x').pathname).replace(/^\//, '');
-  const path = normalize(join(site, reqPath));
-  if (!path.startsWith(site) || !existsSync(path)) {
-    res.writeHead(404); res.end('not found'); return;
-  }
-  const ext = '.' + path.split('.').pop();
-  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #244 S2/S6: shared harness server; sleeps below become state waits.
+const served = await serveDir(site);
+const base = served.base;
 
 const record = { url: `${base}/demos/tumbling-box/index.html?sample=1`,
   ok: false, failures: [], legs: {} };
 const fail = (msg) => record.failures.push(msg);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const browser = await puppeteer.launch(launchOptions('webgl2'));
 try {
   const page = await browser.newPage();
-  const pageErrors = [];
-  page.on('pageerror', (e) => pageErrors.push(String(e.message || e)));
+  const pageErrors = collectPageErrors(page);
   await page.goto(record.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   const state = () => page.evaluate(() => window.__lumenTumbling);
   const waitFor = (fn, timeout = 30000) =>
     page.waitForFunction(fn, { timeout, polling: 100 });
+  // Observation-window waits (#244 S6): wait for the asserted state
+  // itself, bounded; on timeout fall through to the assertion below
+  // so the failure message names the observed values, not a sleep.
+  const waitForState = async (fn, timeout = 20000) => {
+    try { await waitFor(fn, timeout); } catch { /* assertion reports */ }
+  };
 
   // Leg 1: default drop — tilted, spins, tumbles, settles flat.
   await waitFor(() => window.__lumenTumbling?.proof?.settled === true);
@@ -110,7 +100,7 @@ try {
     set('gravity', 20); set('restitution', 0.8); set('friction', 0.1);
     set('angle', 60); set('spin', 5);
   });
-  await sleep(300);
+  await waitForFrames(page, 5);
   r = await state();
   record.legs.sliders = { settings: r.settings,
     friction: r.main.friction, restitution: r.main.restitution };
@@ -142,11 +132,13 @@ try {
   await waitFor(() => window.__lumenTumbling.proof.settled === true);
 
   // Leg 3: Add a box x3 — stacks and rests stably, none sink.
-  await page.click('#add'); await sleep(400);
-  await page.click('#add'); await sleep(400);
+  await page.click('#add');
+  await waitFor(() => window.__lumenTumbling.boxCount === 2);
+  await page.click('#add');
+  await waitFor(() => window.__lumenTumbling.boxCount === 3);
   await page.click('#add');
   await waitFor(() => window.__lumenTumbling.boxCount === 4);
-  await sleep(4000);
+  await waitForState(() => window.__lumenTumbling.main.speed < 0.5);
   r = await state();
   record.legs.stack = { boxCount: r.boxCount,
     mainY: r.main.position[1], mainSpeed: r.main.speed };
@@ -161,7 +153,8 @@ try {
   // Leg 5: revolute pin — attach point stays at the anchor while
   // the box swings (orientation changes).
   await page.click('[data-joint="revolute"]');
-  await sleep(3500);
+  await waitForState(() => window.__lumenTumbling.proof.rotated === true &&
+    window.__lumenTumbling.jointStats.maxDist > 0);
   r = await state();
   record.legs.revolute = { jointStats: r.jointStats,
     eulerDeg: r.main.eulerDeg, position: r.main.position };
@@ -172,7 +165,10 @@ try {
 
   // Leg 6: spring — anchor distance oscillates around rest length.
   await page.click('[data-joint="spring"]');
-  await sleep(5000);
+  await waitForState(() => {
+    const j = window.__lumenTumbling.jointStats;
+    return j.maxDist - j.minDist > 0.25;
+  });
   r = await state();
   record.legs.spring = { jointStats: r.jointStats };
   if (!(r.jointStats.maxDist - r.jointStats.minDist > 0.25))
@@ -180,7 +176,7 @@ try {
 
   // Leg 7: rope — never exceeds length, goes slack at some point.
   await page.click('[data-joint="rope"]');
-  await sleep(5000);
+  await waitForState(() => window.__lumenTumbling.jointStats.minDist < 1.6);
   r = await state();
   record.legs.rope = { jointStats: r.jointStats };
   if (!(r.jointStats.maxDist <= 1.9 + 0.08))
@@ -191,7 +187,7 @@ try {
   if (pageErrors.length) fail(`pageerror: ${pageErrors.join(' | ')}`);
 } finally {
   await browser.close();
-  server.close();
+  await served.close();
 }
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2));
