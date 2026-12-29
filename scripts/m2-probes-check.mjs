@@ -6,25 +6,15 @@
 // null), that the baked probe's up-irradiance beats down-irradiance
 // in JS, and that the rendered +Y face outshines -Y on WebGL2.
 //   node scripts/m2-probes-check.mjs [--out m2-probes-check.json]
-import { createServer } from 'node:http';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, opt, serveRepo } from './harness.mjs';
 
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1] : 'm2-probes-check.json';
+const out = opt('out', 'm2-probes-check.json');
 const minFrames = 30, timeoutMs = 30000, webgpuTimeoutMs = 120000;
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript' };
-const server = createServer((req, res) => {
-  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 1: shared harness server/opt/pageerror (was own MIME table + server).
+const served = await serveRepo();
+const base = served.base;
 
 async function checkContract(page, entry, timeout = timeoutMs) {
   await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout }, minFrames);
@@ -43,6 +33,7 @@ async function checkContract(page, entry, timeout = timeoutMs) {
 }
 
 async function centreMean(page, face) {
+  const pageErrors = collectPageErrors(page);
   const entry = { face, ok: false, failures: [], meanRGB: null };
   try {
     await page.goto(`${base}/apps/web/m2-probes-demo.html?face=${encodeURIComponent(face)}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
@@ -61,6 +52,7 @@ async function centreMean(page, face) {
     if (entry.meanRGB[0] + entry.meanRGB[1] + entry.meanRGB[2] <= 30)
       entry.failures.push(`centre too dark: ${entry.meanRGB}`);
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   entry.ok = entry.failures.length === 0;
   return entry;
 }
@@ -68,10 +60,12 @@ async function centreMean(page, face) {
 async function runWebGL2(browser) {
   const entry = { ok: false, failures: [], lumen: null, probe: null };
   const page = await browser.newPage();
+  const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/m2-probes-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await checkContract(page, entry);
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
   entry.ok = entry.failures.length === 0;
   const upPage = await browser.newPage(); const up = await centreMean(upPage, '+Y'); await upPage.close();
@@ -86,6 +80,7 @@ async function runWebGL2(browser) {
 async function runWebGPU(browser) {
   const entry = { ok: false, failures: [], lumen: null, probe: null, meanLum: null };
   const page = await browser.newPage();
+  const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/m2-probes-demo.html?api=webgpu&sample=1`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout: webgpuTimeoutMs }, minFrames);
@@ -101,6 +96,7 @@ async function runWebGPU(browser) {
       if (!(entry.meanLum > 0.02)) entry.failures.push(`meanLum=${entry.meanLum} <= 0.02`);
     }
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
   entry.ok = entry.failures.length === 0;
   return entry;
@@ -111,7 +107,7 @@ let wg;
 try { wg = await runWebGL2(webgl2); } finally { await webgl2.close(); }
 const webgpu = await puppeteer.launch(launchOptions('webgpu-vulkan'));
 let wgp;
-try { wgp = await runWebGPU(webgpu); } finally { await webgpu.close(); server.close(); }
+try { wgp = await runWebGPU(webgpu); } finally { await webgpu.close(); await served.close(); }
 const record = { when: new Date().toISOString(), url: `${base}/apps/web/m2-probes-demo.html`, webgl2: wg, webgpu: wgp, ok: wg.ok && wgp.ok };
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record, null, 2));
