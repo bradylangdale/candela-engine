@@ -39,7 +39,7 @@ try {
     const browser = await puppeteer.launch(launchOptions(api === 'webgpu' ? 'webgpu' : 'webgl2'));
     const page = await browser.newPage();
     const pageErrors = collectPageErrors(page);
-    await page.goto(`${base}/apps/web/pool-demo.html?api=${api}`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${base}/apps/web/pool-demo.html?api=${api}${api === 'webgpu' ? '&sample=1' : ''}`, { waitUntil: 'domcontentloaded' });
     const pool = await page.waitForFunction(
       () => window.__pool && window.__pool.ok !== undefined,
       { timeout: timeoutMs },
@@ -52,11 +52,19 @@ try {
     let tones = 0;
     try {
       await waitForFrames(page, 3);
-      for (let attempt = 0; attempt < 3 && tones < 4; attempt++) {
-        if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
-        const shot = await page.screenshot({ clip: { x: 0, y: 0, width: 640, height: 480 } });
-        const { w, h, px } = decodePng(Buffer.from(shot));
-        tones = pixelStats(px, w, h, { bg: [2, 10, 31] }).tones;
+      if (api === 'webgpu') {
+        // Headless SwiftShader composites WebGPU to blank even with
+        // an rAF loop, so prove pixels via sample() readback (the
+        // pattern every other WebGPU gate uses).
+        const s = await page.evaluate(() => window.__lumenSample());
+        tones = pixelStats(s.px, s.w, s.h, { bg: [2, 10, 31] }).tones;
+      } else {
+        for (let attempt = 0; attempt < 3 && tones < 4; attempt++) {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
+          const shot = await page.screenshot({ clip: { x: 0, y: 0, width: 640, height: 480 } });
+          const { w, h, px } = decodePng(Buffer.from(shot));
+          tones = pixelStats(px, w, h, { bg: [2, 10, 31] }).tones;
+        }
       }
     } catch (e) { tones = -1; }
     await browser.close();

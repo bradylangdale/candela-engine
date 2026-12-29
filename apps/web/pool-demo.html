@@ -43,8 +43,13 @@ const scene = {
 };
 let renderer;
 try {
+  const params = new URLSearchParams(location.search);
   renderer = await createEngineRenderer(canvas, {
-    api: new URLSearchParams(location.search).get("api") || undefined,
+    api: params.get("api") || undefined,
+    // Sample gates read pixels back through sample(): defer
+    // presentation until the first sample() so the Dawn/SwiftShader
+    // getCurrentTexture() mapAsync poison can't break readback.
+    ...(params.get("sample") === "1" ? { deferPresentUntilSample: true } : {}),
   });
 } catch (e) {
   window.__pool = { ok: false, error: String(e) };
@@ -77,6 +82,7 @@ window.__pool = {
   warm,
   steady: renderer.poolStats(),
 };
+window.__lumenSample = () => renderer.sample();
 </script>
 </body>
 </html>
