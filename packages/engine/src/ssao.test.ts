@@ -53,7 +53,11 @@ describe("M2-4 SSAO (#145) — kernel + occlusion reference", () => {
     expect(ssaoCurve(0.5)).toBeLessThan(1);
     expect(ssaoCurve(0.5)).toBeGreaterThan(ssaoCurve(0));
     expect(ssaoCurve(2)).toBe(1); // clamped
-    expect(SSAO_RADIUS).toBeGreaterThan(0);
-    expect(SSAO_BIAS).toBeGreaterThan(0);
+    // Exact reference constants (#244 S8: >0 was vacuous; these are
+    // mirrored in scene-helpers and locked there by parity test).
+    expect(SSAO_KERNEL_SIZE).toBe(32);
+    expect(SSAO_RADIUS).toBe(0.6);
+    expect(SSAO_BIAS).toBe(0.002);
+    expect(SSAO_INTENSITY).toBe(0.85);
   });
 });
