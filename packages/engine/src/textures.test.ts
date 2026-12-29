@@ -1,16 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
-  TextureCache,
   downsample2x,
   fallbackTexture,
   generateMipChain,
   mapGltfSampler,
   resolveTexture,
+  TextureCache,
 } from "./textures";
 
 describe("mapGltfSampler", () => {
   it("maps glTF enums to lane sampler terms", () => {
-    expect(mapGltfSampler({ wrapS: 10071, wrapT: 10068, magFilter: 9728, minFilter: 9986 })).toEqual({
+    expect(
+      mapGltfSampler({
+        wrapS: 10071,
+        wrapT: 10068,
+        magFilter: 9728,
+        minFilter: 9986,
+      }),
+    ).toEqual({
       wrap: "mirror",
       magFilter: "nearest",
       minFilter: "nearest-mipmap-nearest",
@@ -20,7 +27,9 @@ describe("mapGltfSampler", () => {
       magFilter: "linear",
       minFilter: "linear-mipmap-linear",
     });
-    expect(mapGltfSampler({ minFilter: 9985 })).toMatchObject({ minFilter: "linear" });
+    expect(mapGltfSampler({ minFilter: 9985 })).toMatchObject({
+      minFilter: "linear",
+    });
   });
 });
 
@@ -31,7 +40,10 @@ describe("generateMipChain", () => {
       for (let x = 0; x < 4; x++) {
         const v = (x + y) % 2 === 0 ? 255 : 0;
         const i = (y * 4 + x) * 4;
-        data[i] = v; data[i + 1] = v; data[i + 2] = v; data[i + 3] = 255;
+        data[i] = v;
+        data[i + 1] = v;
+        data[i + 2] = v;
+        data[i + 3] = 255;
       }
     const chain = generateMipChain({ data, width: 4, height: 4 });
     expect(chain.map((l) => [l.width, l.height])).toEqual([
@@ -61,10 +73,16 @@ describe("downsample2x", () => {
 describe("resolveTexture", () => {
   it("missing map falls back to 1x1 white, corrupt map warns", () => {
     expect(resolveTexture(undefined, "baseColor").texture.width).toBe(1);
-    const bad = resolveTexture({ data: new Uint8Array(3), width: 2, height: 2 }, "normal");
+    const bad = resolveTexture(
+      { data: new Uint8Array(3), width: 2, height: 2 },
+      "normal",
+    );
     expect(bad.texture.width).toBe(1);
     expect(bad.warning).toMatch(/corrupt texture/);
-    const ok = resolveTexture({ data: new Uint8Array(4), width: 1, height: 1 }, "emissive");
+    const ok = resolveTexture(
+      { data: new Uint8Array(4), width: 1, height: 1 },
+      "emissive",
+    );
     expect(ok.warning).toBeUndefined();
   });
 });
@@ -78,7 +96,11 @@ describe("TextureCache", () => {
     expect(b).toBe(a);
     expect(cache.uploads).toBe(1);
     expect(cache.has(data)).toBe(true);
-    cache.register({ data: new Uint8Array([0, 255, 0, 255]), width: 1, height: 1 });
+    cache.register({
+      data: new Uint8Array([0, 255, 0, 255]),
+      width: 1,
+      height: 1,
+    });
     expect(cache.uploads).toBe(2);
   });
 });

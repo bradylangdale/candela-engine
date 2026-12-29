@@ -1193,8 +1193,7 @@ void main() { fragColor = vec4(1.0); }`,
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
     const srgbExt = gl.getExtension("SRGB8_ALPHA8_EXT");
-    const internal =
-      src.srgb && srgbExt ? gl.SRGB8_ALPHA8_EXT : gl.RGBA8;
+    const internal = src.srgb && srgbExt ? gl.SRGB8_ALPHA8_EXT : gl.RGBA8;
     chain.forEach((level, lvl) => {
       gl.texImage2D(
         gl.TEXTURE_2D,
@@ -1299,7 +1298,7 @@ void main() { fragColor = vec4(1.0); }`,
       gl.bindBuffer(gl.ARRAY_BUFFER, tanb);
       gl.bufferData(
         gl.ARRAY_BUFFER,
-        geo.tangents ?? new Float32Array(geo.data.length / 9 * 4),
+        geo.tangents ?? new Float32Array((geo.data.length / 9) * 4),
         gl.STATIC_DRAW,
       );
       entry.tanb = tanb;
@@ -1458,15 +1457,42 @@ void main() { fragColor = vec4(1.0); }`,
         this.dummyCube = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.dummyCube);
         for (let f = 0; f < 6; f++)
-          gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
-        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texImage2D(
+            gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
+            0,
+            gl.RGBA8,
+            1,
+            1,
+            0,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            new Uint8Array([255, 255, 255, 255]),
+          );
+        gl.texParameteri(
+          gl.TEXTURE_CUBE_MAP,
+          gl.TEXTURE_MAG_FILTER,
+          gl.NEAREST,
+        );
+        gl.texParameteri(
+          gl.TEXTURE_CUBE_MAP,
+          gl.TEXTURE_MIN_FILTER,
+          gl.NEAREST,
+        );
       }
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.dummyCube);
+      // Unit 0 is the env cube when a chain exists — rebind it (the
+      // bind above only covers the no-chain case) so the dummyCube
+      // fallback doesn't clobber the prefiltered mip chain.
+      gl.bindTexture(
+        gl.TEXTURE_CUBE_MAP,
+        this.envTexture(scene.envChain) ?? this.dummyCube,
+      );
       for (let i = 0; i < 6; i++) {
         gl.activeTexture(gl.TEXTURE1 + i);
-        gl.bindTexture(gl.TEXTURE_2D, this.shadowMaps[i]?.tex ?? this.dummy2d());
+        gl.bindTexture(
+          gl.TEXTURE_2D,
+          this.shadowMaps[i]?.tex ?? this.dummy2d(),
+        );
       }
       gl.activeTexture(gl.TEXTURE7);
       gl.bindTexture(gl.TEXTURE_2D, this.giTexture(scene.gi));
@@ -1564,6 +1590,15 @@ class WebGPURenderer implements EngineRenderer {
   // until their first sample() completes via deferPresentUntilSample.
   private hasSampled = false;
   private deferPresentUntilSample = false;
+  // Canvas size the offscreen textures were last created at; render()
+  // recreates them (and reconfigures the context) when demo.html
+  // resizes the canvas, so depthTex never mismatches the swapchain.
+  private texW = 0;
+  private texH = 0;
+  // True while a popErrorScope promise from the last render() is
+  // still pending — guards against overlapping scopes (Dawn reports
+  // "Instance dropped in popErrorScope" on a second push).
+  private errorScopePending = false;
   private pipelines = new Map<string, any>();
   private layout: any;
   private texLayout: any;
@@ -1880,7 +1915,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
       this.device.queue.writeBuffer(uvb, 0, geo.uvs);
       entry.uvb = uvb;
       const tangents =
-        geo.tangents ?? new Float32Array(geo.data.length / 9 * 4);
+        geo.tangents ?? new Float32Array((geo.data.length / 9) * 4);
       const tanb = this.device.createBuffer({
         size: tangents.byteLength,
         usage: usage.VERTEX | usage.COPY_DST,
@@ -1960,8 +1995,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
             ? "clamp-to-edge"
             : "repeat",
       magFilter: samp.magFilter === "nearest" ? "nearest" : "linear",
-      minFilter:
-        samp.minFilter === "nearest" ? "nearest" : "linear",
+      minFilter: samp.minFilter === "nearest" ? "nearest" : "linear",
       mipmapFilter:
         samp.minFilter === "nearest-mipmap-nearest"
           ? "nearest"
@@ -2303,7 +2337,33 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
 
   render(scene: SubmissionScene) {
     this.lastScene = scene;
-
+    const w = this.canvas.width,
+      h = this.canvas.height;
+    if ((w && w !== this.texW) || (h && h !== this.texH)) {
+      this.texW = w;
+      this.texH = h;
+      this.depthTex = this.device.createTexture({
+        size: [w, h],
+        format: "depth24plus",
+        usage: 0x10 | 0x04,
+      });
+      this.frameTex = this.device.createTexture({
+        size: [w, h],
+        format: this.format,
+        usage: 0x10 | 0x01,
+      });
+      this.sceneTex = this.device.createTexture({
+        size: [w, h],
+        format: this.format,
+        usage: 0x10 | 0x04,
+      });
+      this.context.configure({
+        device: this.device,
+        format: this.format,
+        size: [w, h],
+        alphaMode: "opaque",
+      });
+    }
     if (this.sampling)
       return {
         drawCalls: 0,
@@ -2339,11 +2399,27 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
       scene,
       presentTarget ?? this.frameTex,
     );
-    this.device.pushErrorScope("validation");
-    this.device.queue.submit([encoder.finish()]);
-    this.device.popErrorScope().then((e: any) => {
-      if (e) this.lastError = e.message ?? String(e);
-    });
+    // Capture validation errors without overlapping scopes: push/pop
+    // are fire-and-forget, and a second push while a previous pop is
+    // still pending makes Dawn report "Instance dropped in
+    // popErrorScope" as a spurious page error. Only scope when the
+    // previous pop has resolved.
+    if (!this.errorScopePending) {
+      this.device.pushErrorScope("validation");
+      this.device.queue.submit([encoder.finish()]);
+      this.errorScopePending = true;
+      this.device
+        .popErrorScope()
+        .then((e: any) => {
+          if (e) this.lastError = e.message ?? String(e);
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.errorScopePending = false;
+        });
+    } else {
+      this.device.queue.submit([encoder.finish()]);
+    }
     if (presentTarget) this.presentCount++;
     return {
       drawCalls:

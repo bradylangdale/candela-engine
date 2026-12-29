@@ -150,6 +150,7 @@ export function packPBRUniforms(pbr) {
  * (WebGL2 `generateMipmap` is not used — explicit levels keep the
  * WebGPU and WebGL2 paths identical).
  */
+/** Default submission sampler (repeat, linear, linear-mipmap-linear). */
 export const DEFAULT_SAMPLER = {
     wrap: "repeat",
     magFilter: "linear",
@@ -161,6 +162,7 @@ export const GLTF_SAMPLER_DEFAULTS = {
     magFilter: 9729, // LINEAR
     minFilter: 9987, // LINEAR_MIPMAP_LINEAR
 };
+/** Map a glTF sampler's numeric filter/wrap enums to a SubmissionSampler. */
 export function mapGltfSampler(def) {
     const wrapOf = (v) => v === 10071 ? "mirror" : v === 10068 ? "clamp" : "repeat";
     return {
@@ -202,8 +204,10 @@ export function downsample2x(data, width, height) {
         }
     return { data: out, width: w, height: h };
 }
-/** Mip chain for a texture: level 0 is the source, then 2x box
- * averages down to 1x1. A 1x1 source yields a single level. */
+/**
+ * Mip chain for a texture: level 0 is the source, then 2x box
+ * averages down to 1x1. A 1x1 source yields a single level.
+ */
 export function generateMipChain(tex) {
     const levels = [
         { data: tex.data, width: tex.width, height: tex.height },
@@ -223,8 +227,10 @@ export function fallbackTexture() {
         height: 1,
     };
 }
-/** Validate a texture definition; returns a fallback + warning
- * instead of letting a bad map render black. */
+/**
+ * Validate a texture definition; returns a fallback + warning
+ * instead of letting a bad map render black.
+ */
 export function resolveTexture(tex, slot) {
     if (!tex)
         return { texture: fallbackTexture() };
@@ -1148,7 +1154,7 @@ void main() { fragColor = vec4(1.0); }`));
             entry.uvb = uvb;
             const tanb = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, tanb);
-            gl.bufferData(gl.ARRAY_BUFFER, geo.tangents ?? new Float32Array(geo.data.length / 9 * 4), gl.STATIC_DRAW);
+            gl.bufferData(gl.ARRAY_BUFFER, geo.tangents ?? new Float32Array((geo.data.length / 9) * 4), gl.STATIC_DRAW);
             entry.tanb = tanb;
         }
         this.buffers.set(geo, entry);
@@ -1291,7 +1297,10 @@ void main() { fragColor = vec4(1.0); }`));
                 gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
             }
             gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.dummyCube);
+            // Unit 0 is the env cube when a chain exists — rebind it (the
+            // bind above only covers the no-chain case) so the dummyCube
+            // fallback doesn't clobber the prefiltered mip chain.
+            gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.envTexture(scene.envChain) ?? this.dummyCube);
             for (let i = 0; i < 6; i++) {
                 gl.activeTexture(gl.TEXTURE1 + i);
                 gl.bindTexture(gl.TEXTURE_2D, this.shadowMaps[i]?.tex ?? this.dummy2d());
@@ -1381,6 +1390,15 @@ class WebGPURenderer {
     // until their first sample() completes via deferPresentUntilSample.
     hasSampled = false;
     deferPresentUntilSample = false;
+    // Canvas size the offscreen textures were last created at; render()
+    // recreates them (and reconfigures the context) when demo.html
+    // resizes the canvas, so depthTex never mismatches the swapchain.
+    texW = 0;
+    texH = 0;
+    // True while a popErrorScope promise from the last render() is
+    // still pending — guards against overlapping scopes (Dawn reports
+    // "Instance dropped in popErrorScope" on a second push).
+    errorScopePending = false;
     pipelines = new Map();
     layout;
     texLayout;
@@ -1683,7 +1701,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
             });
             this.device.queue.writeBuffer(uvb, 0, geo.uvs);
             entry.uvb = uvb;
-            const tangents = geo.tangents ?? new Float32Array(geo.data.length / 9 * 4);
+            const tangents = geo.tangents ?? new Float32Array((geo.data.length / 9) * 4);
             const tanb = this.device.createBuffer({
                 size: tangents.byteLength,
                 usage: usage.VERTEX | usage.COPY_DST,
@@ -2060,6 +2078,32 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
     }
     render(scene) {
         this.lastScene = scene;
+        const w = this.canvas.width, h = this.canvas.height;
+        if ((w && w !== this.texW) || (h && h !== this.texH)) {
+            this.texW = w;
+            this.texH = h;
+            this.depthTex = this.device.createTexture({
+                size: [w, h],
+                format: "depth24plus",
+                usage: 0x10 | 0x04,
+            });
+            this.frameTex = this.device.createTexture({
+                size: [w, h],
+                format: this.format,
+                usage: 0x10 | 0x01,
+            });
+            this.sceneTex = this.device.createTexture({
+                size: [w, h],
+                format: this.format,
+                usage: 0x10 | 0x04,
+            });
+            this.context.configure({
+                device: this.device,
+                format: this.format,
+                size: [w, h],
+                alphaMode: "opaque",
+            });
+        }
         if (this.sampling)
             return {
                 drawCalls: 0,
@@ -2090,12 +2134,29 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
             }
         }
         const { encoder, triangles } = this.draw(scene, presentTarget ?? this.frameTex);
-        this.device.pushErrorScope("validation");
-        this.device.queue.submit([encoder.finish()]);
-        this.device.popErrorScope().then((e) => {
-            if (e)
-                this.lastError = e.message ?? String(e);
-        });
+        // Capture validation errors without overlapping scopes: push/pop
+        // are fire-and-forget, and a second push while a previous pop is
+        // still pending makes Dawn report "Instance dropped in
+        // popErrorScope" as a spurious page error. Only scope when the
+        // previous pop has resolved.
+        if (!this.errorScopePending) {
+            this.device.pushErrorScope("validation");
+            this.device.queue.submit([encoder.finish()]);
+            this.errorScopePending = true;
+            this.device
+                .popErrorScope()
+                .then((e) => {
+                if (e)
+                    this.lastError = e.message ?? String(e);
+            })
+                .catch(() => { })
+                .finally(() => {
+                this.errorScopePending = false;
+            });
+        }
+        else {
+            this.device.queue.submit([encoder.finish()]);
+        }
         if (presentTarget)
             this.presentCount++;
         return {

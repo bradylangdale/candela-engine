@@ -11,14 +11,15 @@
  * WebGPU and WebGL2 paths identical).
  */
 
+/** Texture wrap mode for a submission sampler. */
 export type SubmissionWrap = "repeat" | "clamp" | "mirror";
+/** Magnification filter for a submission sampler. */
 export type SubmissionMagFilter = "nearest" | "linear";
+/** Minification filter for a submission sampler, including mip variants. */
 export type SubmissionMinFilter =
-  | "nearest"
-  | "linear"
-  | "nearest-mipmap-nearest"
-  | "linear-mipmap-linear";
+  "nearest" | "linear" | "nearest-mipmap-nearest" | "linear-mipmap-linear";
 
+/** Sampler state for a submission texture, lane-agnostic. */
 export interface SubmissionSampler {
   wrap: SubmissionWrap;
   magFilter: SubmissionMagFilter;
@@ -27,6 +28,7 @@ export interface SubmissionSampler {
   anisotropy?: number;
 }
 
+/** RGBA8 texture data plus its sampler and colour-space declaration. */
 export interface SubmissionTexture {
   /** RGBA8, row-major, `width * height * 4` bytes. */
   data: Uint8Array;
@@ -37,6 +39,7 @@ export interface SubmissionTexture {
   sampler?: SubmissionSampler;
 }
 
+/** Default submission sampler (repeat, linear, linear-mipmap-linear). */
 export const DEFAULT_SAMPLER: SubmissionSampler = {
   wrap: "repeat",
   magFilter: "linear",
@@ -50,6 +53,7 @@ export const GLTF_SAMPLER_DEFAULTS = {
   minFilter: 9987, // LINEAR_MIPMAP_LINEAR
 };
 
+/** Map a glTF sampler's numeric filter/wrap enums to a SubmissionSampler. */
 export function mapGltfSampler(def: {
   wrapS?: number;
   wrapT?: number;
@@ -108,8 +112,10 @@ export function downsample2x(
   return { data: out, width: w, height: h };
 }
 
-/** Mip chain for a texture: level 0 is the source, then 2x box
- * averages down to 1x1. A 1x1 source yields a single level. */
+/**
+ * Mip chain for a texture: level 0 is the source, then 2x box
+ * averages down to 1x1. A 1x1 source yields a single level.
+ */
 export function generateMipChain(
   tex: SubmissionTexture,
 ): { data: Uint8Array; width: number; height: number }[] {
@@ -133,8 +139,10 @@ export function fallbackTexture(): SubmissionTexture {
   };
 }
 
-/** Validate a texture definition; returns a fallback + warning
- * instead of letting a bad map render black. */
+/**
+ * Validate a texture definition; returns a fallback + warning
+ * instead of letting a bad map render black.
+ */
 export function resolveTexture(
   tex: SubmissionTexture | undefined,
   slot: string,
