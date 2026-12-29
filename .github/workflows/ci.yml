@@ -215,6 +215,37 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  alpha:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-package-lock puppeteer-core
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
+      - run: |
+          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+          which google-chrome-stable && google-chrome-stable --version
+      - run: node scripts/build-engine-web.mjs
+      - run: |
+          node scripts/alpha-check.mjs --profile webgl2 --out alpha-check.json
+          cat alpha-check.json
+          node scripts/alpha-check.mjs --profile webgpu-vulkan --out alpha-check-webgpu.json
+          cat alpha-check-webgpu.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: alpha-check
+          path: |
+            alpha-check.json
+            alpha-check-webgpu.json
+          if-no-files-found: warn
+          retention-days: 14
   docs:
     runs-on: ubuntu-latest
     steps:

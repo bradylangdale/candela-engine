@@ -42,8 +42,85 @@ function modeOf(scene: SubmissionScene): number {
  * Tail slots: 90 `texFlags` bitmask (#260: 1 baseColor, 2
  * metallicRoughness, 4 normal, 8 emissive, 16 occlusion, 32
  * tangent attribute present), 91 `normalScale`, 103
- * `occlusionStrength`. */
-export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12;
+ * `occlusionStrength`, 104 `alphaMode` (#261: 0 OPAQUE, 1 MASK,
+ * 2 BLEND), 105 `alphaCutoff`, 106-107 pad (keeps the block a
+ * multiple of 4 vec4 rows). */
+export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4;
+
+/** Alpha/cull state resolved from a material (#261). */
+export interface AlphaState {
+  /** glTF alphaMode, default OPAQUE. */
+  mode: "OPAQUE" | "MASK" | "BLEND";
+  /** Shader code: 0 OPAQUE, 1 MASK, 2 BLEND. */
+  code: number;
+  /** Cutoff for MASK (default 0.5). */
+  cutoff: number;
+  /** doubleSided: no cull, both faces drawn. */
+  doubleSided: boolean;
+  /** Cull mode: `none` when doubleSided, else back-face cull. */
+  cull: "back" | "none";
+  /** Depth write: true for OPAQUE/MASK, false for BLEND. */
+  depthWrite: boolean;
+  /** Blend state enabled (BLEND only). */
+  blend: boolean;
+}
+
+/**
+ * Resolve alphaMode/alphaCutoff/doubleSided with glTF defaults.
+ * Unknown modes fall back to OPAQUE (never silently treated as MASK).
+ */
+export function resolveAlphaMode(
+  material:
+    | {
+        alphaMode?: string;
+        alphaCutoff?: number;
+        doubleSided?: boolean;
+      }
+    | undefined,
+): AlphaState {
+  const mode =
+    material?.alphaMode === "MASK" || material?.alphaMode === "BLEND"
+      ? material.alphaMode
+      : "OPAQUE";
+  const doubleSided = material?.doubleSided ?? false;
+  return {
+    mode,
+    code: mode === "MASK" ? 1 : mode === "BLEND" ? 2 : 0,
+    cutoff: Math.min(1, Math.max(0, material?.alphaCutoff ?? 0.5)),
+    doubleSided,
+    cull: doubleSided ? "none" : "back",
+    depthWrite: mode !== "BLEND",
+    blend: mode === "BLEND",
+  };
+}
+
+/**
+ * Sign of a column-major mat4's determinant: -1 flips winding
+ * (negative-scale node transforms), +1 otherwise.
+ */
+export function modelDeterminantSign(model: Float32Array | undefined): 1 | -1 {
+  if (!model) return 1;
+  // det via first column expansion (column-major: m[col*4+row]).
+  const m = (c: number, r: number) => model[c * 4 + r]!;
+  const det =
+    m(0, 0) *
+      (m(1, 1) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
+        m(1, 2) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) +
+        m(1, 3) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1))) -
+    m(0, 1) *
+      (m(1, 0) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
+        m(1, 2) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
+        m(1, 3) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0))) +
+    m(0, 2) *
+      (m(1, 0) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) -
+        m(1, 1) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
+        m(1, 3) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0))) -
+    m(0, 3) *
+      (m(1, 0) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1)) -
+        m(1, 1) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0)) +
+        m(1, 2) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0)));
+  return det < 0 ? -1 : 1;
+}
 
 /** Pack one mesh's uniforms into the shared lane layout. */
 export function packSubmissionUniforms(
@@ -108,6 +185,11 @@ export function packSubmissionUniforms(
     u[91] = mat.normalScale ?? 1;
     u[103] = mat.occlusionStrength ?? 1;
   }
+  // #261 alpha state: always packed (OPAQUE/0.5 defaults without a
+  // material), so both lanes see the same tail.
+  const alpha = resolveAlphaMode(mat);
+  u[104] = alpha.code;
+  u[105] = alpha.cutoff;
   return u;
 }
 

@@ -1,0 +1,104 @@
+<!doctype html>
+<!-- #261: alpha-test proof. A quad carries a 4x1 baseColor with an
+     alpha ramp (0, 85, 170, 255). MASK at cutoff 0.5 discards the
+     two low-alpha texels; the same scene as OPAQUE draws the whole
+     quad. The check asserts the MASK bright-pixel count is about
+     half the OPAQUE count, the discarded side reads the clear
+     colour, the 0.25/0.5/0.75 cutoff sweep is monotonic, and a
+     from-behind render is culled unless doubleSided. Regenerate
+     engine.js: node scripts/build-engine-web.mjs -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen #261 — alpha-test MASK</title>
+<style>body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}canvas{border:1px solid #30363d;background:#111}pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap}</style></head>
+<body>
+<h1>Lumen #261 — alpha-test MASK + cull modes</h1>
+<p>Quad with an alpha-ramp baseColor. MASK (cutoff 0.5) keeps only the right ~half; OPAQUE draws the whole quad. The report compares bright-pixel counts between the two modes.</p>
+<canvas id="scene" width="480" height="270"></canvas>
+<pre id="out">running…</pre>
+<script type="module">
+import { createEngineRenderer, multiply, perspective, lookAt } from './engine.js';
+const out = document.querySelector('#out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+
+function alphaRamp() {
+  // 4x1: white, alpha 0 / 85 / 170 / 255 (0, 0.33, 0.67, 1).
+  const d = new Uint8Array(4 * 4);
+  [0, 85, 170, 255].forEach((a, x) => { d[x * 4] = 255; d[x * 4 + 1] = 255; d[x * 4 + 2] = 255; d[x * 4 + 3] = a; });
+  return { data: d, width: 4, height: 1, srgb: true, sampler: { wrap: 'clamp', magFilter: 'nearest', minFilter: 'nearest' } };
+}
+
+const verts = [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]];
+const uvs = [[0, 0], [1, 0], [1, 1], [0, 1]];
+const data = new Float32Array(verts.length * 9);
+verts.forEach(([x, y, z], i) => { data.set([x, y, z, 0, 0, 1, 1, 1, 1], i * 9); });
+const geometry = {
+  data,
+  indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
+  uvs: new Float32Array(uvs.flat()),
+};
+
+const canvas = document.querySelector('#scene');
+const report = { ok: false, lane: 'none', error: null, maskBright: 0, opaqueBright: 0, ratio: null, maskLeftClear: false,
+  sweep: {}, sweepMonotonic: false, behindCulledBright: 0, behindDoubleSidedBright: 0, behindOk: false };
+try {
+  const renderer = await createEngineRenderer(canvas, {});
+  report.lane = renderer.backend;
+  const baseScene = (alphaMode, alphaCutoff, opts = {}) => {
+    const eye = opts.eye ?? [0, 0, 3];
+    const vp = multiply(perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 100),
+      lookAt(eye, [0, 0, 0], [0, 1, 0]));
+    return ({
+    meshes: [{
+      geometry,
+      color: [1, 1, 1],
+      material: { metalness: 0, roughness: 1, alphaMode, alphaCutoff, doubleSided: opts.doubleSided ?? false, textures: { baseColor: alphaRamp() } },
+    }],
+    viewProj: vp, cameraPosition: eye,
+    clearColor: [0.02, 0.02, 0.02, 1], shading: 'pbr',
+    pbr: { pointLights: [{ position: [1, 1, 3], color: [2, 1.9, 1.7] }], lightRadius: 4.5,
+      envRadiance: [1, 1, 1], fillPosition: [-4, -6, -4], fillColor: [0.9, 0.75, 0.55] },
+  });
+  };
+  const brightCount = async (scene) => {
+    for (let i = 0; i < 3; i++) renderer.render(scene);
+    const sample = await renderer.sample();
+    let bright = 0;
+    for (let i = 0; i < sample.px.length; i += 4) {
+      if (sample.px[i] + sample.px[i + 1] + sample.px[i + 2] > 30) bright++;
+    }
+    return { bright, px: sample.px, w: sample.w, h: sample.h };
+  };
+  const mask = await brightCount(baseScene('MASK', 0.5));
+  const opaque = await brightCount(baseScene('OPAQUE'));
+  report.maskBright = mask.bright;
+  report.opaqueBright = opaque.bright;
+  if (opaque.bright > 0) report.ratio = mask.bright / opaque.bright;
+  // Left side of the MASK render should be clear colour (discarded).
+  const cx = Math.floor(mask.w * 0.25), cy = Math.floor(mask.h / 2);
+  const li = (cy * mask.w + cx) * 4;
+  report.maskLeftClear = (mask.px[li] + mask.px[li + 1] + mask.px[li + 2]) <= 20;
+  // Cutoff sweep: ramp alphas 0/0.33/0.67/1.0, so 0.25 keeps 3 texels,
+  // 0.5 keeps 2, 0.75 keeps 1 — bright counts must fall monotonically.
+  for (const cutoff of [0.25, 0.5, 0.75]) {
+    report.sweep[String(cutoff)] = (await brightCount(baseScene('MASK', cutoff))).bright;
+  }
+  report.sweepMonotonic = report.sweep['0.25'] >= report.sweep['0.5']
+    && report.sweep['0.5'] >= report.sweep['0.75']
+    && report.sweep['0.25'] > report.sweep['0.75']
+    && report.sweep['0.25'] > 0;
+  // From behind: single-sided OPAQUE is culled, doubleSided draws.
+  const behindEye = [0, 0, -3];
+  report.behindCulledBright = (await brightCount(baseScene('OPAQUE', undefined, { eye: behindEye }))).bright;
+  report.behindDoubleSidedBright = (await brightCount(baseScene('OPAQUE', undefined, { eye: behindEye, doubleSided: true }))).bright;
+  report.behindOk = report.behindDoubleSidedBright > 0
+    && report.behindCulledBright < report.behindDoubleSidedBright * 0.1;
+  report.ok = report.ratio !== null && report.ratio > 0.3 && report.ratio < 0.7 && report.maskLeftClear && mask.bright > 0
+    && report.sweepMonotonic && report.behindOk;
+  log(`lane=${report.lane} MASK bright=${mask.bright} OPAQUE bright=${opaque.bright} ratio=${report.ratio?.toFixed(3)} leftClear=${report.maskLeftClear} sweep=${JSON.stringify(report.sweep)} behindCulled=${report.behindCulledBright} behindDouble=${report.behindDoubleSidedBright} ok=${report.ok}`);
+} catch (e) {
+  report.error = String(e?.message ?? e);
+  log('error', report.error);
+}
+window.__alphaReport = report;
+out.textContent = `alpha report: ${JSON.stringify(report)}`;
+</script>
+</body></html>
