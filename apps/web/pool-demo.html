@@ -57,16 +57,16 @@ for (let frame = 1; frame <= 30; frame++) {
   if (frame === 2) warm = renderer.poolStats();
   if (frame === 30) last = r;
 }
-// Publish only after several rAF-driven frames so the compositor
-// has a chance to present the final frame before
-// scripts/pool-check.mjs screenshots (WebGPU getCurrentTexture
-// frames present asynchronously; under xvfb/swiftshader a single
-// rAF can still race to blank). The extra frames are steady-state
-// renders of the same scene, so pool stats stay representative.
-for (let settle = 0; settle < 3; settle++) {
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-  last = renderer.render(scene);
-}
+// Keep rendering on rAF after publishing __pool, like demo.html:
+// headless SwiftShader only presents WebGPU frames on rAF-driven
+// BeginFrames, so a stopped page screenshots blank even after
+// waitForFrames. Pool stats were captured at frame 30 (steady);
+// the loop only keeps the canvas presenting for the screenshot.
+const loop = () => {
+  renderer.render(scene);
+  requestAnimationFrame(loop);
+};
+requestAnimationFrame(loop);
 window.__pool = {
   ok: true,
   backend: renderer.backend,
