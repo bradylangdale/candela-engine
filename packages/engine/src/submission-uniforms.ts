@@ -65,16 +65,23 @@ export interface AlphaState {
   blend: boolean;
 }
 
-/** Resolve alphaMode/alphaCutoff/doubleSided with glTF defaults.
- * Unknown modes fall back to OPAQUE (never silently treated as MASK). */
-export function resolveAlphaMode(material: {
-  alphaMode?: string;
-  alphaCutoff?: number;
-  doubleSided?: boolean;
-} | undefined): AlphaState {
-  const mode = material?.alphaMode === "MASK" || material?.alphaMode === "BLEND"
-    ? material.alphaMode
-    : "OPAQUE";
+/**
+ * Resolve alphaMode/alphaCutoff/doubleSided with glTF defaults.
+ * Unknown modes fall back to OPAQUE (never silently treated as MASK).
+ */
+export function resolveAlphaMode(
+  material:
+    | {
+        alphaMode?: string;
+        alphaCutoff?: number;
+        doubleSided?: boolean;
+      }
+    | undefined,
+): AlphaState {
+  const mode =
+    material?.alphaMode === "MASK" || material?.alphaMode === "BLEND"
+      ? material.alphaMode
+      : "OPAQUE";
   const doubleSided = material?.doubleSided ?? false;
   return {
     mode,
@@ -87,25 +94,31 @@ export function resolveAlphaMode(material: {
   };
 }
 
-/** Sign of a column-major mat4's determinant: -1 flips winding
- * (negative-scale node transforms), +1 otherwise. */
+/**
+ * Sign of a column-major mat4's determinant: -1 flips winding
+ * (negative-scale node transforms), +1 otherwise.
+ */
 export function modelDeterminantSign(model: Float32Array | undefined): 1 | -1 {
   if (!model) return 1;
   // det via first column expansion (column-major: m[col*4+row]).
   const m = (c: number, r: number) => model[c * 4 + r]!;
   const det =
-    m(0, 0) * (m(1, 1) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
-      m(1, 2) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) +
-      m(1, 3) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1))) -
-    m(0, 1) * (m(1, 0) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
-      m(1, 2) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
-      m(1, 3) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0))) +
-    m(0, 2) * (m(1, 0) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) -
-      m(1, 1) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
-      m(1, 3) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0))) -
-    m(0, 3) * (m(1, 0) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1)) -
-      m(1, 1) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0)) +
-      m(1, 2) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0)));
+    m(0, 0) *
+      (m(1, 1) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
+        m(1, 2) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) +
+        m(1, 3) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1))) -
+    m(0, 1) *
+      (m(1, 0) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
+        m(1, 2) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
+        m(1, 3) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0))) +
+    m(0, 2) *
+      (m(1, 0) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) -
+        m(1, 1) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
+        m(1, 3) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0))) -
+    m(0, 3) *
+      (m(1, 0) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1)) -
+        m(1, 1) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0)) +
+        m(1, 2) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0)));
   return det < 0 ? -1 : 1;
 }
 

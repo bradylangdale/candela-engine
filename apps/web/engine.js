@@ -40,8 +40,10 @@ function modeOf(scene) {
  * 2 BLEND), 105 `alphaCutoff`, 106-107 pad (keeps the block a
  * multiple of 4 vec4 rows). */
 export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4;
-/** Resolve alphaMode/alphaCutoff/doubleSided with glTF defaults.
- * Unknown modes fall back to OPAQUE (never silently treated as MASK). */
+/**
+ * Resolve alphaMode/alphaCutoff/doubleSided with glTF defaults.
+ * Unknown modes fall back to OPAQUE (never silently treated as MASK).
+ */
 export function resolveAlphaMode(material) {
     const mode = material?.alphaMode === "MASK" || material?.alphaMode === "BLEND"
         ? material.alphaMode
@@ -57,25 +59,31 @@ export function resolveAlphaMode(material) {
         blend: mode === "BLEND",
     };
 }
-/** Sign of a column-major mat4's determinant: -1 flips winding
- * (negative-scale node transforms), +1 otherwise. */
+/**
+ * Sign of a column-major mat4's determinant: -1 flips winding
+ * (negative-scale node transforms), +1 otherwise.
+ */
 export function modelDeterminantSign(model) {
     if (!model)
         return 1;
     // det via first column expansion (column-major: m[col*4+row]).
     const m = (c, r) => model[c * 4 + r];
-    const det = m(0, 0) * (m(1, 1) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
-        m(1, 2) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) +
-        m(1, 3) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1))) -
-        m(0, 1) * (m(1, 0) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
-            m(1, 2) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
-            m(1, 3) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0))) +
-        m(0, 2) * (m(1, 0) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) -
-            m(1, 1) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
-            m(1, 3) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0))) -
-        m(0, 3) * (m(1, 0) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1)) -
-            m(1, 1) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0)) +
-            m(1, 2) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0)));
+    const det = m(0, 0) *
+        (m(1, 1) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
+            m(1, 2) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) +
+            m(1, 3) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1))) -
+        m(0, 1) *
+            (m(1, 0) * (m(2, 2) * m(3, 3) - m(2, 3) * m(3, 2)) -
+                m(1, 2) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
+                m(1, 3) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0))) +
+        m(0, 2) *
+            (m(1, 0) * (m(2, 1) * m(3, 3) - m(2, 3) * m(3, 1)) -
+                m(1, 1) * (m(2, 0) * m(3, 3) - m(2, 3) * m(3, 0)) +
+                m(1, 3) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0))) -
+        m(0, 3) *
+            (m(1, 0) * (m(2, 1) * m(3, 2) - m(2, 2) * m(3, 1)) -
+                m(1, 1) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0)) +
+                m(1, 2) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0)));
     return det < 0 ? -1 : 1;
 }
 /** Pack one mesh's uniforms into the shared lane layout. */

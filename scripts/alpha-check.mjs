@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // #261: alpha-test proof. Serves apps/web/alpha-demo.html through
 // scripts/harness.mjs and asserts MASK (cutoff 0.5) draws ~half the
-// bright pixels of OPAQUE on the same alpha-ramp quad, on both lanes:
+// bright pixels of OPAQUE on the same alpha-ramp quad, the
+// 0.25/0.5/0.75 cutoff sweep is monotonic, and a from-behind render
+// is culled unless doubleSided, on both lanes:
 //   node scripts/alpha-check.mjs [--profile webgl2|webgpu-vulkan] [--out alpha-check.json]
 import { writeFileSync } from "node:fs";
 import puppeteer from "puppeteer-core";

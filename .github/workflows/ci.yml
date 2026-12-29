@@ -215,6 +215,25 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  alpha:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install deps
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build engine bundle
+        run: node scripts/build-engine-web.mjs
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium --with-deps
+      - name: Install libvulkan (WebGPU profile)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1
+      - name: Run alpha checks (webgl2 + webgpu)
+        run: |
+          node scripts/alpha-check.mjs --profile webgl2
+          node scripts/alpha-check.mjs --profile webgpu-vulkan
   docs:
     runs-on: ubuntu-latest
     steps:

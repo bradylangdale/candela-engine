@@ -218,26 +218,69 @@ describe("submission packing: all shading modes (#244 S4)", () => {
   });
 
   it("#261 resolveAlphaMode: modes, cull, depthWrite, cutoff clamp", () => {
-    expect(resolveAlphaMode(undefined)).toMatchObject({ mode: "OPAQUE", code: 0, cutoff: 0.5, cull: "back", depthWrite: true, blend: false });
-    expect(resolveAlphaMode({ alphaMode: "MASK", alphaCutoff: 0.25, doubleSided: true })).toMatchObject({ mode: "MASK", code: 1, cutoff: 0.25, cull: "none", depthWrite: true });
-    expect(resolveAlphaMode({ alphaMode: "BLEND" })).toMatchObject({ mode: "BLEND", code: 2, depthWrite: false, blend: true });
-    expect(resolveAlphaMode({ alphaMode: "MASK", alphaCutoff: 2 })).toMatchObject({ cutoff: 1 });
-    expect(resolveAlphaMode({ alphaMode: "weird" })).toMatchObject({ mode: "OPAQUE" });
+    expect(resolveAlphaMode(undefined)).toMatchObject({
+      mode: "OPAQUE",
+      code: 0,
+      cutoff: 0.5,
+      cull: "back",
+      depthWrite: true,
+      blend: false,
+    });
+    expect(
+      resolveAlphaMode({
+        alphaMode: "MASK",
+        alphaCutoff: 0.25,
+        doubleSided: true,
+      }),
+    ).toMatchObject({
+      mode: "MASK",
+      code: 1,
+      cutoff: 0.25,
+      cull: "none",
+      depthWrite: true,
+    });
+    expect(resolveAlphaMode({ alphaMode: "BLEND" })).toMatchObject({
+      mode: "BLEND",
+      code: 2,
+      depthWrite: false,
+      blend: true,
+    });
+    expect(
+      resolveAlphaMode({ alphaMode: "MASK", alphaCutoff: 2 }),
+    ).toMatchObject({ cutoff: 1 });
+    expect(resolveAlphaMode({ alphaMode: "weird" })).toMatchObject({
+      mode: "OPAQUE",
+    });
   });
 
   it("#261 modelDeterminantSign: negative scale flips", () => {
     expect(modelDeterminantSign(undefined)).toBe(1);
-    const neg = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1]);
+    const neg = new Float32Array([
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1,
+    ]);
     expect(modelDeterminantSign(neg)).toBe(-1);
-    const pos = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const pos = new Float32Array([
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+    ]);
     expect(modelDeterminantSign(pos)).toBe(1);
   });
   it("#261 alpha packing: MASK code + cutoff, BLEND, defaults", () => {
-    const mesh = { ...scene.meshes[0]!, material: { metalness: 0, roughness: 0.9, alphaMode: "MASK", alphaCutoff: 0.25 } } as never;
+    const mesh = {
+      ...scene.meshes[0]!,
+      material: {
+        metalness: 0,
+        roughness: 0.9,
+        alphaMode: "MASK",
+        alphaCutoff: 0.25,
+      },
+    } as never;
     const u = packSubmissionUniforms(scene, mesh);
     expect(u[104]).toBe(1);
     expect(u[105]).toBeCloseTo(0.25);
-    const blend = packSubmissionUniforms(scene, { ...scene.meshes[0]!, material: { metalness: 0, roughness: 0.9, alphaMode: "BLEND" } } as never);
+    const blend = packSubmissionUniforms(scene, {
+      ...scene.meshes[0]!,
+      material: { metalness: 0, roughness: 0.9, alphaMode: "BLEND" },
+    } as never);
     expect(blend[104]).toBe(2);
     expect(blend[105]).toBeCloseTo(0.5);
     const plain = packSubmissionUniforms(scene, scene.meshes[0]!);

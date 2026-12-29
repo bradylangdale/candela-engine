@@ -1383,19 +1383,14 @@ void main() {
           else {
             gl.enable(gl.CULL_FACE);
             gl.cullFace(gl.BACK);
-            gl.frontFace(
-              modelDeterminantSign(mesh.model) < 0 ? gl.CW : gl.CCW,
-            );
+            gl.frontFace(modelDeterminantSign(mesh.model) < 0 ? gl.CW : gl.CCW);
           }
           gl.uniformMatrix4fv(
             this.depthUniforms.get("uModel"),
             false,
             mesh.model ?? IDENTITY,
           );
-          const { vbo, ibo, uvb } = this.bufferFor(
-            mesh.geometry,
-            mesh.dynamic,
-          );
+          const { vbo, ibo, uvb } = this.bufferFor(mesh.geometry, mesh.dynamic);
           const hasTex = !!(uvb && mesh.material?.textures?.baseColor);
           gl.uniform1f(this.depthUniforms.get("uHasTex"), hasTex ? 1 : 0);
           gl.uniform1f(
@@ -1457,9 +1452,7 @@ void main() {
       else {
         gl.enable(gl.CULL_FACE);
         gl.cullFace(gl.BACK);
-        gl.frontFace(
-          modelDeterminantSign(mesh.model) < 0 ? gl.CW : gl.CCW,
-        );
+        gl.frontFace(modelDeterminantSign(mesh.model) < 0 ? gl.CW : gl.CCW);
       }
       gl.depthMask(alpha.depthWrite);
       if (alpha.blend) {
@@ -2364,10 +2357,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
           // depth pipeline (discard below cutoff).
           const alpha = resolveAlphaMode(mesh.material);
           if (alpha.blend) continue;
-          const { vbo, ibo, uvb } = this.bufferFor(
-            mesh.geometry,
-            mesh.dynamic,
-          );
+          const { vbo, ibo, uvb } = this.bufferFor(mesh.geometry, mesh.dynamic);
           const useTex = !!(uvb && mesh.material?.textures?.baseColor);
           const data = new Float32Array(36);
           data.set(scene.csm.cascadeVPs[ci]!.subarray(0, 16), 0);
