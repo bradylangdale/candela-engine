@@ -549,19 +549,6 @@ header.header {
   color: #ffffff;
   letter-spacing: 0.04em;
 }
-.candela-caret {
-  display: inline-block;
-  width: 0.55em;
-  height: 1.05em;
-  background: var(--candela-rose);
-  animation: candela-blink 1.1s steps(1) infinite;
-}
-@keyframes candela-blink {
-  50% { opacity: 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .candela-caret { animation: none; }
-}
 .candela-editor-wrap {
   border-top: 2px solid transparent;
   border-image: var(--candela-gradient) 1;
