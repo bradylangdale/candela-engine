@@ -27,7 +27,10 @@ import urllib.request, zipfile, pathlib, shutil
 url = "https://github.com/bradylangdale/lumen-engine/releases/download/sponza-derivative-v1/sponza-derivative.zip"
 dst = pathlib.Path("apps/web/sponza")
 dst.mkdir(parents=True, exist_ok=True)
-zipfile.ZipFile(urllib.request.urlopen(url)).extractall(dst)
+tmp = pathlib.Path("apps/web/sponza/_download.zip")
+urllib.request.urlretrieve(url, tmp)
+with zipfile.ZipFile(tmp) as z: z.extractall(dst)
+tmp.unlink()
 inner = dst / "sponza"
 if inner.is_dir():
     for p in inner.iterdir():
