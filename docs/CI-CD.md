@@ -157,7 +157,7 @@ gate, and no per-PR emulator run.
 - Every docs change lands via PR, so a stale Pages build can never
   be hand-edited into existence.
 - Releases are a later concern: until M6, "latest" = `main` HEAD.
-  At M6, tags (`v1.0.0`) + a release-notes page join the site.
+  At M6, tags (`v0.1.0`) + a release-notes page join the site.
 
 ## Future (not v1 docs)
 
