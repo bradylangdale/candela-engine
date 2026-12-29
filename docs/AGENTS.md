@@ -138,32 +138,44 @@ failures were twins.
 - Check CI at your final head before calling anything done; a
   conflicted PR with zero check runs is unverified, not green.
 
-### Reviewer — assume the gate is lying (5-pass gate)
+### Reviewer — assume the gate is lying (6-pass gate)
 
+- The reviewer works in its own clone, `C:/Users/brady/candela-engine-reviewer`
+  (cron `cef1a3a39eb0` workdir), never the worker's `lumen-engine` tree:
+  fetch, check out the head branch clean, `git status --short` empty.
 - Muse catches what a first-pass reviewer approves because Muse
-  maps acceptance, probes independently, opens the user path, and
-  opens every citation. The reviewer earns the same verdict the
-  same way, on the frozen head, and no verdict is posted before
-  CI finishes on that head. Passes: (0) freeze head SHA + linked issue acceptance
-  verbatim + PM opinion / Muse verdict on *this* head; fetch the
-  head, never probe stale main. (1) Acceptance map — every
-  checkbox → diff line, evidence artifact, or check; unmapped =
-  blocked; deferrals only count if stated in the PR body or a
-  linked issue with a named owner. (2) Independent probe the
-  worker did not write: every advertised API/dispatch entry and
-  edge inputs (0, negative, omitted, bogus, throwing handler);
-  spec/enum values looked up independently of the code claiming
-  them; grep for silent drops (`??`, warning-path exemptions);
-  grep `.github/workflows/` for every new/changed check and
-  generated `--check` across all files the issue names; open
-  every cited file:line and re-do evidence arithmetic; mutation
-  each new gate once (break it, watch red, restore). (3) Open
-  the demo/check page as a visitor — no query params, default
-  API, no `sample()`/unlock first; if it cannot be opened
-  headlessly, say so explicitly. (4) Twin/silent-success sweep:
-  `packages/` real implementation, generated `--check` clean,
-  no swallowed errors. `Approved:` only when all five pass on
-  that head; `blocked` names unmet items with file:line.
+  maps acceptance, executes and re-measures independently, opens the
+  user path, and opens every citation. The reviewer earns the same
+  verdict the same way, on the frozen head, and no verdict is posted
+  before CI finishes on that head. Passes: (0) freeze head SHA +
+  linked issue acceptance verbatim + PM opinion / Muse verdict on
+  *this* head. (1) Acceptance map — every checkbox → diff line,
+  evidence artifact, or check; unmapped = blocked; deferrals only
+  count if stated in the PR body or a linked issue with a named
+  owner. (2) Execute in the reviewer clone — relevant
+  `pnpm --filter <pkg> test`/`typecheck` and the PR's own
+  check/build scripts — and re-measure every reported count/timing
+  (counts exact, timings ±20%) before trusting the PR body; then
+  probe independently: every advertised API/dispatch entry and edge
+  inputs (0, negative, omitted, bogus, throwing handler); spec/enum
+  values looked up independently of the code claiming them; grep
+  for silent drops (`??`, warning-path exemptions); grep
+  `.github/workflows/` for every new/changed check and generated
+  `--check` across all files the issue names; open every cited
+  file:line and re-do evidence arithmetic; mutation each new gate
+  once (break it, watch red, restore). (3) Open the demo/check
+  page as a visitor — no query params, default API, no
+  `sample()`/unlock first; if it cannot be opened headlessly, say
+  so explicitly. (4) Twin/silent-success sweep: `packages/` real
+  implementation, generated `--check` clean, no swallowed errors.
+  (5) Research optimality — web search for spec/prior art/algorithm,
+  docs/ADRs/closed issues in the clone, a subagent second read on
+  large surfaces — state one plausible alternative the worker did
+  not take and why it was/was not better (benchmark if measurable);
+  blocking only if it changes behaviour, cost, or correctness,
+  otherwise an advisory `Optimality:` line. `Approved:` only when
+  all six pass on that head; `blocked` names unmet items with
+  file:line.
 - If a Muse HOLD overturns an `Approved:`, supersede with a
   `blocked` verdict re-verified line-by-line and a
   `Reviewer self-check: missed by pass <n> — <what>` line.
