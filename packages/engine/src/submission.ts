@@ -2206,10 +2206,13 @@ function boxPositions(h: number): { data: Float32Array; indices: Uint16Array } {
     ],
     [
       [0, -1, 0],
+      // Perimeter order, CCW from below — same -Y fix as
+      // scene-helpers cubeGeometry (non-perimeter order wound the
+      // second triangle +Y, backface-culled from below).
       [
+        [-h, -h, -h],
         [h, -h, -h],
         [h, -h, h],
-        [-h, -h, -h],
         [-h, -h, h],
       ],
     ],
