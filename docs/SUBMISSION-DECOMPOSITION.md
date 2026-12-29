@@ -17,7 +17,7 @@ code moves.
 | Region | Approx. lines | Responsibility |
 |---|---|---|
 | Types / interfaces | 24–263 | `SubmissionScene`, `SubmissionMesh`, `SubmissionMaterial`, `SubmissionLight`, `SubmissionGI`, `SubmissionPBR`, `SubmissionCSM`, `SubmissionSSAO`, `EngineRenderer` |
-| Shader strings | 277–743 | `WGSL`, `AO_WGSL`, `GLSL_VERT`, `GLSL_FRAG` (one shared shading-mode switch per lane) |
+| Shader strings | was 277–743 in `submission.ts`; extracted to `submission-shaders.ts` by slice 2 | `WGSL`, `AO_WGSL`, `GLSL_VERT`, `GLSL_FRAG` (one shared shading-mode switch per lane) |
 | Uniform packing | 751–833 (was) | `SUBMISSION_UNIFORM_FLOATS`, `packSubmissionUniforms`, `packCSMUniforms`, `packPBRUniforms`, `modeOf`, `IDENTITY` |
 | WebGL2 lane | 835–1209 | `WebGL2Renderer`: buffers, texture caches, shadow maps, SSAO pass, submission |
 | WebGPU lane | 1210–1910 | `WebGPURenderer`: pipelines, bind groups, shadow/probe textures, submission |
@@ -33,7 +33,7 @@ so `index.ts` / `apps/web/engine.js` consumers see no change.
 | New module | Contents | Depends on |
 |---|---|---|
 | `submission-uniforms.ts` | **Slice 1 (done, this PR):** `SUBMISSION_UNIFORM_FLOATS`, `packSubmissionUniforms`, `packCSMUniforms`, `packPBRUniforms`, `modeOf` (private), `IDENTITY` | `submission.ts` types only (`import type`) |
-| `submission-shaders.ts` | `WGSL`, `AO_WGSL`, `GLSL_VERT`, `GLSL_FRAG` (pure string constants) | nothing |
+| `submission-shaders.ts` | **Slice 2 (done):** `WGSL`, `AO_WGSL`, `GLSL_VERT`, `GLSL_FRAG` (pure string constants) | nothing |
 | `submission-webgl2.ts` | `WebGL2Renderer` | `submission.ts` types, `submission-uniforms.ts`, `submission-shaders.ts`, `gi.ts` |
 | `submission-webgpu.ts` | `WebGPURenderer` | `submission.ts` types, `submission-uniforms.ts`, `submission-shaders.ts`, `gi.ts` |
 | `submission.ts` (remains) | Public types, `EngineRenderer` interface, `createEngineRenderer`, `probeWebGPU`, `webgpuShadowProof`, matrix helpers, `boxPositions` | all of the above (re-export) |
@@ -76,7 +76,9 @@ in the script and the generated banner must name every source.
    code, no shader text, no factory behaviour moves. Pure function
    extraction; the #244 S4 packing tests pin every offset.
 2. **Shader strings** — boundary-neutral. Four string constants; lane
-   renderers keep calling them by name.
+   renderers keep calling them by name. Done: extracted verbatim into
+   `submission-shaders.ts` (byte-identical, `export const`); build script
+   concatenates it before `submission.ts` and strips the import.
 3. **WebGL2 lane** (`WebGL2Renderer`) — behaviour-preserving move;
    resource caches and submission move together.
 4. **WebGPU lane** (`WebGPURenderer`) — behaviour-preserving move.
