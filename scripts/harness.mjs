@@ -181,6 +181,7 @@ export const MIME_TYPES = {
   '.gltf': 'application/json', '.bin': 'application/octet-stream',
   '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml', '.py': 'text/plain',
+  '.webmanifest': 'application/manifest+json',
 };
 
 /**

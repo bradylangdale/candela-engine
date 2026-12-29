@@ -18,15 +18,13 @@
 //      which the sibling fallback then resolves — triangles prove it).
 //      Records demo startup (goto -> frame 30) and Pyodide warm load.
 //   node scripts/tauri-check.mjs [--out tauri-check.json]
-import { createServer } from 'node:http';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, normalize, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, opt, serveDir } from './harness.mjs';
 import { stageDist } from './stage-tauri-dist.mjs';
 
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1] : 'tauri-check.json';
+const out = opt('out', 'tauri-check.json');
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const srcTauri = join(root, 'apps', 'desktop', 'src-tauri');
 const dist = stageDist(root);
@@ -59,32 +57,23 @@ for (const f of walk(join(root, 'apps', 'desktop'))) {
 // 3. Exact-tree headless proof. Serve only dist; every request outside
 // it is a 404 by construction, so a page that still passes is reading
 // exactly what the bundle ships.
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json',
-  '.png': 'image/png', '.css': 'text/css', '.gltf': 'application/json',
-  '.bin': 'application/octet-stream', '.py': 'text/plain', '.wasm': 'application/wasm' };
-const server = createServer((req, res) => {
-  const p = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '');
-  const path = normalize(join(dist, p));
-  if (!path.startsWith(dist) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
-const chromeCandidates = [process.env.CHROME_PATH,
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].filter(Boolean);
-const chromePath = chromeCandidates.find((p) => existsSync(p)) ?? undefined;
+// #254 batch 6: shared harness server for the staged dist (was a
+// hand-rolled createServer + MIME table + Chrome-candidate list).
+// serveDir confines requests to dist, so any request outside it is a
+// 404 by construction. Chrome resolution is harness launchOptions
+// (CHROME_PATH override, /usr/bin/google-chrome-stable on CI).
+const served = await serveDir(dist);
+const base = served.base;
 const badRequests = [];
 const isFatalRequest = (u) => {
   const pathOnly = u.split(/[?#]/)[0];
   return !/\.(gltf|bin)$/.test(pathOnly) && !pathOnly.endsWith('favicon.ico');
 };
 try {
-  const browser = await puppeteer.launch(launchOptions('webgl2', chromePath));
+  const browser = await puppeteer.launch(launchOptions('webgl2'));
   try {
     const page = await browser.newPage();
-    page.on('pageerror', (e) => fail(`demo pageerror: ${e.message}`));
+    const demoPageErrors = collectPageErrors(page);
     page.on('requestfailed', (r) => { if (r.url().startsWith(base) && isFatalRequest(r.url())) badRequests.push(`${r.url()} (${r.failure()?.errorText || 'failed'})`); });
     page.on('response', (r) => { if (r.url().startsWith(base) && r.status() >= 400 && isFatalRequest(r.url())) badRequests.push(`${r.url()} HTTP ${r.status()}`); });
     const t0 = Date.now();
@@ -97,9 +86,10 @@ try {
     if (lumen?.drawCalls !== 4) fail(`demo drawCalls=${lumen?.drawCalls} != 4`);
     if (lumen?.triangles !== 3952) fail(`demo triangles=${lumen?.triangles} != 3952`);
     if (lumen?.ok !== true) fail(`demo ok=${lumen?.ok} != true (error=${lumen?.error ?? 'none'})`);
+    if (demoPageErrors.length) fail(`demo pageerror: ${demoPageErrors.join(' | ')}`);
     await page.close();
     const m4 = await browser.newPage();
-    m4.on('pageerror', (e) => fail(`m4 pageerror: ${e.message}`));
+    const m4PageErrors = collectPageErrors(m4);
     m4.on('requestfailed', (r) => { if (r.url().startsWith(base) && isFatalRequest(r.url())) badRequests.push(`${r.url()} (${r.failure()?.errorText || 'failed'})`); });
     m4.on('response', (r) => { if (r.url().startsWith(base) && r.status() >= 400 && isFatalRequest(r.url())) badRequests.push(`${r.url()} HTTP ${r.status()}`); });
     await m4.goto(`${base}/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: 120000 });
@@ -138,11 +128,12 @@ try {
     });
     record.canvasNonBgPixels = pixels;
     if (!(typeof pixels === 'number' && pixels >= 100)) fail(`m4 canvas non-background pixels=${pixels} < 100`);
+    if (m4PageErrors.length) fail(`m4 pageerror: ${m4PageErrors.join(' | ')}`);
     await m4.close();
     if (badRequests.length) fail(`local request failures: ${badRequests.join(' | ')}`);
   } finally { await browser.close(); }
 } catch (e) { fail(`headless proof failed: ${e.message}`); }
-finally { server.close(); }
+finally { await served.close(); }
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2));
 console.log(JSON.stringify({ ok: record.ok, failures: record.failures, startupMs: record.startupMs,

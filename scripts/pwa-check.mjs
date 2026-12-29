@@ -17,47 +17,32 @@
 //      second (warm) worker load must be < 2 s;
 //   7. online + offline screenshots saved next to --out (CI artifact).
 //   node scripts/pwa-check.mjs [--site _site] [--out pwa-check.json]
-import { createServer } from 'node:http';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, opt, serveDir } from './harness.mjs';
 
-const siteArg = process.argv.includes('--site')
-  ? process.argv[process.argv.indexOf('--site') + 1] : '_site';
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1] : 'pwa-check.json';
+const siteArg = opt('site', '_site');
+const out = opt('out', 'pwa-check.json');
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const site = resolve(root, siteArg);
 
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
-  '.json': 'application/json', '.webmanifest': 'application/manifest+json',
-  '.png': 'image/png', '.css': 'text/css', '.gltf': 'application/json',
-  '.bin': 'application/octet-stream', '.py': 'text/plain' };
-const server = createServer((req, res) => {
-  let reqPath = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '');
-  if (reqPath === '' || reqPath.endsWith('/')) reqPath += 'index.html';
-  const path = normalize(join(site, reqPath));
-  if (!path.startsWith(site) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 6: shared harness server for the built _site tree (was a
+// hand-rolled createServer + MIME table). serveDir confines requests
+// to the site tree and resolves trailing-slash dirs to index.html,
+// same as the hand-rolled server did.
+const served = await serveDir(site);
+const base = served.base;
 
 const record = { url: `${base}/demos/smoke/`, ok: false, failures: [], report: null };
 const fail = (msg) => record.failures.push(msg);
 
-// Chrome resolution: CI uses google-chrome-stable (harness default);
-// locally honour CHROME_PATH / the standard Windows install location.
-const chromeCandidates = [process.env.CHROME_PATH,
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'].filter(Boolean);
-const chromePath = chromeCandidates.find((p) => existsSync(p)) ?? undefined;
-
-const browser = await puppeteer.launch(launchOptions('webgl2', chromePath));
+// Chrome resolution: harness launchOptions (CHROME_PATH override,
+// /usr/bin/google-chrome-stable on CI runners).
+const browser = await puppeteer.launch(launchOptions('webgl2'));
 try {
   const page = await browser.newPage();
+  const pageErrors = collectPageErrors(page);
   const pyodideBeforeReady = [];
   let readySeen = false;
   page.on('request', (req) => {
@@ -163,13 +148,14 @@ try {
   if (pyodideCold.onePlusOne !== 2) fail(`pyodide cold 1+1=${pyodideCold.onePlusOne}`);
   if (!pyodideWarm.ok) fail(`pyodide warm run failed: ${pyodideWarm.error}`);
   if (pyodideWarm.loadMs == null || pyodideWarm.loadMs >= 2000) fail(`pyodide warm loadMs=${pyodideWarm.loadMs} not < 2000`);
+  if (pageErrors.length) fail(`pageerror: ${pageErrors.join(' | ')}`);
 
   record.report = { online, offline, install, pyodide: { cold: pyodideCold, warm: pyodideWarm }, manifest: { name: m.name, display: m.display, start_url: m.start_url, icons: sizes, standaloneNote: 'headless: no installed-window launch; display=standalone + start_url counters online/offline' } };
 } catch (e) {
   fail(String(e?.message ?? e));
 } finally {
   await browser.close().catch(() => {});
-  server.close();
+  await served.close();
 }
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2));
