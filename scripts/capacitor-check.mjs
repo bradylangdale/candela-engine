@@ -22,7 +22,7 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { launchOptions, serveDir } from './harness.mjs';
+import { collectPageErrors, launchOptions, serveDir } from './harness.mjs';
 import { stageCapacitorDist } from './stage-capacitor-dist.mjs';
 
 const out = process.argv.includes('--out')
@@ -91,6 +91,7 @@ const browser = await puppeteer.launch(launchOptions('webgl2'));
 try {
   // --- demo at phone viewport ---
   const page = await browser.newPage();
+  const demoPageErrors = collectPageErrors(page);
   await page.setViewport(PHONE);
   await page.goto(`${base}/demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout: timeoutMs }, 30);
@@ -134,10 +135,12 @@ try {
   if (!before || !after) fail('touch pixel hash unreadable');
   else if (before.hash === after.hash) fail('touch drag/pinch did not change rendered pixels');
   await page.screenshot({ path: 'capacitor-phone.png' });
+  if (demoPageErrors.length) fail(`demo pageerror: ${demoPageErrors.join(' | ')}`);
   await page.close();
 
   // --- m4 at phone viewport ---
   const m4 = await browser.newPage();
+  const m4PageErrors = collectPageErrors(m4);
   await m4.setViewport(PHONE);
   await m4.goto(`${base}/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await m4.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
@@ -177,6 +180,7 @@ try {
   });
   record.m4NonBgPixels = m4Pixels;
   if (!(typeof m4Pixels === 'number' && m4Pixels >= 100)) fail(`m4 canvas non-background pixels=${m4Pixels} < 100`);
+  if (m4PageErrors.length) fail(`m4 pageerror: ${m4PageErrors.join(' | ')}`);
   await m4.close();
 } finally {
   await browser.close();
