@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { LUMEN_API_VERSION } from "./api";
 import { freshLumen } from "./test-harness";
 
+// eslint-style JSON bag: values are numbers/arrays/objects from runJson.
+// biome-ignore lint/suspicious/noExplicitAny: JSON record, any values by design
+type JsonRecord = Record<string, any>;
+
 // #217: the prelude delegates to the real Rapier backend; these run
 // Pyodide + PhysicsWorld in Node, same stack as the worker.
 describe("Python typed API (prelude + Rapier backend)", () => {
@@ -11,7 +15,7 @@ describe("Python typed API (prelude + Rapier backend)", () => {
 
   it("add_body falls, collides, rotates, joints, queries", async () => {
     const { runJson } = await freshLumen();
-    const report = runJson<Record<string, unknown>>(`
+    const report = runJson<JsonRecord>(`
 import json, math
 report = {}
 lumen.physics.add_body("box", [24, 0.2, 24], position=(0, -1, 0), fixed=True)
@@ -135,7 +139,7 @@ print(json.dumps(report))
 
   it("input/animate/tick still work", async () => {
     const { runJson } = await freshLumen();
-    const report = runJson<Record<string, unknown>>(`
+    const report = runJson<JsonRecord>(`
 import json
 seen = []
 lumen.input.on("click", lambda p: seen.append(p))
