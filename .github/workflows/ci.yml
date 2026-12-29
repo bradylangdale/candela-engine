@@ -29,6 +29,8 @@ jobs:
       # #204: generated engine artifact must stay in sync with
       # packages/engine sources, and migrated demos must keep using it.
       - run: node scripts/build-engine-web.mjs --check
+      # #258: physics.js sync gate (was missing — generator existed, no CI step)
+      - run: node scripts/build-physics-web.mjs --check
       - run: node scripts/demo-engine-gate.mjs
 
   harness:
