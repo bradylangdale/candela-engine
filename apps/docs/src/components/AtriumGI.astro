@@ -1,0 +1,161 @@
+---
+/**
+ * Atrium GI section (#267): a stylized hall of columns and lintels
+ * built from engine boxes, captured into the same SH2 probe grid as
+ * the hero and lit by one warm source. The GI on/off toggle is the
+ * comparison: off collapses the hall to direct light, on restores
+ * every bounce. Copy describes only shipped features — this is an
+ * atrium of boxes, not a loaded scene asset. Pauses offscreen;
+ * camera sway holds still under prefers-reduced-motion.
+ */
+---
+
+<div class="candela-terminal" data-candela-atrium>
+  <div class="candela-titlebar">
+    <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
+    <span class="path">candela run atrium --gi</span>
+  </div>
+  <canvas class="candela-canvas" width="960" height="600"
+    aria-label="Live atrium: columns and lintels lit by one warm source with global illumination"></canvas>
+  <div class="candela-controls">
+    <button type="button" data-gi-toggle aria-pressed="true">GI on</button>
+    <span class="candela-status" data-status role="status">capturing GI probes…</span>
+  </div>
+  <div class="candela-readout" data-readout></div>
+</div>
+
+<script>
+  // @ts-nocheck — runtime engine artifacts are untyped JS siblings.
+  import {
+    albedoCube, boxMesh, dragOrbit, loadEngine, orbitCamera,
+    publishLanding, reducedMotion, visibleLoop,
+  } from './landing-runtime.js';
+
+  const root = document.querySelector('[data-candela-atrium]');
+  if (root) {
+    const canvas = root.querySelector('canvas');
+    const statusEl = root.querySelector('[data-status]');
+    const readoutEl = root.querySelector('[data-readout]');
+    const giToggle = root.querySelector('[data-gi-toggle]');
+    const still = reducedMotion();
+
+    // Hall x[-4.5,4.5] y[0,4.2] z[-5,3], open front. Columns in two
+    // rows carry lintels; magenta/periwinkle side walls feed the
+    // bounce; pale stone everywhere else.
+    const STONE = [0.78, 0.74, 0.88];
+    /** @type {any[]} */
+    const BOXES = [
+      { min: [-4.6, -0.1, -5], max: [4.6, 0, 3], albedo: [0.36, 0.3, 0.58] },
+      { min: [-4.6, 4.2, -5], max: [4.6, 4.3, 3], albedo: STONE },
+      { min: [-4.6, 0, -5.1], max: [4.6, 4.2, -5], albedo: STONE },
+      { min: [-4.7, 0, -5], max: [-4.6, 4.2, 3], albedo: [0.8, 0.12, 0.4] },
+      { min: [4.6, 0, -5], max: [4.7, 4.2, 3], albedo: [0.3, 0.38, 0.92] },
+    ];
+    for (const x of [-2.6, 2.6]) {
+      for (const z of [-3.6, -1.6, 0.4]) {
+        BOXES.push({ min: [x - 0.28, 0, z - 0.28],
+          max: [x + 0.28, 3.4, z + 0.28], albedo: STONE });
+        BOXES.push({ min: [x - 0.42, 3.4, z - 0.42],
+          max: [x + 0.42, 3.62, z + 0.42], albedo: STONE });
+      }
+      BOXES.push({ min: [x - 0.34, 3.62, -4.2],
+        max: [x + 0.34, 3.92, 1.0], albedo: STONE });
+    }
+    BOXES.push(
+      { min: [-3.0, 3.92, -4.2], max: [3.0, 4.2, 1.0], albedo: STONE },
+      { min: [-0.7, 0, -3.4], max: [0.7, 0.55, -2.0], albedo: STONE },
+      { min: [-0.45, 0.55, -3.15], max: [0.45, 1.35, -2.25],
+        albedo: [0.9, 0.55, 0.25] },
+      { min: [-1.6, 0, -0.6], max: [-0.9, 0.7, 0.1], albedo: STONE },
+      { min: [1.0, 0, -0.2], max: [1.7, 0.45, 0.5], albedo: STONE },
+      { min: [-0.5, 4.05, -1.6], max: [0.5, 4.2, -0.6], albedo: STONE,
+        emissive: [1.5, 0.8, 0.38] },
+    );
+    const settings = {
+      giOn: true,
+      lightColor: [1, 0.6, 0.3],
+      lightIntensity: 1.35,
+      lightPosition: [0, 3.7, -1.1],
+    };
+
+    try {
+      const engine = await loadEngine();
+      const gi = engine.createGIProbeGrid({
+        boxes: BOXES,
+        light: { position: settings.lightPosition,
+          color: settings.lightColor, intensity: settings.lightIntensity },
+        origin: [-4, 0.35, -4.5], spacing: [0.8, 0.7, 0.85],
+        dims: [11, 6, 10], bounces: 3, samples: 128, probesPerFrame: 220,
+      });
+      const grid = gi.grid;
+      const giSubmission = {
+        origin: grid.origin, spacing: grid.spacing, dims: grid.dims,
+        coefficients: grid.coefficients, version: grid.version, intensity: 1,
+      };
+      const cube = albedoCube(engine);
+      const meshes = BOXES.map((box) => boxMesh(engine, cube, box));
+      const marker = {
+        geometry: cube,
+        model: engine.multiply(
+          engine.translation(...settings.lightPosition),
+          engine.scale(0.16, 0.16, 0.16)),
+        color: [1, 1, 1],
+        emissive: settings.lightColor.map((v) => v * 1.5),
+      };
+      meshes.push(marker);
+
+      const renderer = await engine.createEngineRenderer(
+        canvas, { api: 'webgl2' });
+      const cam = dragOrbit(canvas, { yaw: 0, pitch: 0.1 }, 0.65);
+      let frame = 0;
+
+      const syncToggle = () => {
+        giToggle.setAttribute('aria-pressed', String(settings.giOn));
+        giToggle.textContent = settings.giOn ? 'GI on' : 'GI off';
+      };
+      giToggle.addEventListener('click', () => {
+        settings.giOn = !settings.giOn;
+        syncToggle();
+      });
+      syncToggle();
+      statusEl.textContent = 'live — toggle GI to see the bounce';
+
+      visibleLoop(canvas, (now, dt) => {
+        const sway = still ? 0 : Math.sin(now / 5200) * 0.14;
+        gi.setLights([{ position: settings.lightPosition,
+          color: settings.lightColor, intensity: settings.lightIntensity }]);
+        gi.update(dt);
+        giSubmission.version = grid.version;
+        giSubmission.intensity = settings.giOn ? 1.15 : 0;
+        const { eye, vp } = orbitCamera(
+          engine, canvas, [0, 1.7, -1.6], 7.4,
+          cam.yaw + sway, cam.pitch, 0.95);
+        const stats = renderer.render({
+          meshes, viewProj: vp, cameraPosition: eye,
+          clearColor: [0, 0, 0, 1], shading: 'gi', ambient: 0.012,
+          light: { position: settings.lightPosition,
+            color: settings.lightColor, intensity: settings.lightIntensity },
+          gi: giSubmission,
+        });
+        frame++;
+        publishLanding('atrium', {
+          ok: renderer.error() === null,
+          lane: renderer.backend,
+          giOn: settings.giOn,
+          frame,
+          drawCalls: stats?.drawCalls ?? null,
+          probeCount: gi.stats.probeCount,
+          boxCount: BOXES.length,
+          error: renderer.error(),
+        });
+        readoutEl.textContent =
+          `GI ${settings.giOn ? 'on' : 'off'} · ${gi.stats.probeCount} probes · ` +
+          `${BOXES.length} capture boxes · lane ${renderer.backend}`;
+      });
+    } catch (e) {
+      const msg = String(e?.message ?? e);
+      statusEl.textContent = 'engine failed to load: ' + msg;
+      publishLanding('atrium', { ok: false, error: msg });
+    }
+  }
+</script>

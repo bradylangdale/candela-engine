@@ -1,0 +1,350 @@
+---
+/**
+ * Live editable Python example (#267), first code section on the
+ * homepage. The script text arrives as a prop extracted from
+ * README.md by sync-content.mjs, so the page can never drift from
+ * the README. It runs in the real Pyodide bridge: the worker embeds
+ * CANDELA_PYTHON_PRELUDE + PHYSICS_BACKEND_JS verbatim from
+ * packages/python-bridge/src/worker-source.ts (extracted into
+ * .generated-python-bridge.js by sync-content.mjs) and imports the
+ * sibling physics.js for the Rapier backend — no fake sim.
+ * Pyodide loads lazily when the section approaches the viewport;
+ * ticking/rendering pause offscreen.
+ */
+interface Props {
+  code: string;
+}
+const { code } = Astro.props;
+---
+
+<div class="candela-terminal" data-candela-python>
+  <div class="candela-titlebar">
+    <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
+    <span class="path">python3 scene.py</span>
+  </div>
+  <canvas class="candela-canvas" width="960" height="540"
+    aria-label="Live scene driven by the editable Python script below"></canvas>
+  <div class="candela-controls">
+    <button type="button" data-run>Run / Re-run</button>
+    <button type="button" data-reset>Reset script</button>
+    <span class="candela-status" data-status role="status">scroll here to load Python…</span>
+  </div>
+  <label class="candela-readout" for="candela-python-script">
+    Python script — edit it, then Run (Ctrl/Cmd+Enter)
+  </label>
+  <textarea id="candela-python-script" class="candela-editor" rows="16"
+    spellcheck="false" autocapitalize="off" autocomplete="off">{code}</textarea>
+  <pre class="candela-output" data-output>Python output will appear here.</pre>
+</div>
+
+<script>
+  // @ts-nocheck — runtime engine artifacts are untyped JS siblings.
+  import {
+    loadEngine, orbitCamera, publishLanding, visibleLoop, whenNear,
+  } from './landing-runtime.js';
+  import {
+    PHYSICS_BACKEND_JS, PRELUDE, PYODIDE_CDN,
+  } from './.generated-python-bridge.js';
+
+  const root = document.querySelector('[data-candela-python]');
+  if (root) {
+    const canvas = root.querySelector('canvas');
+    const statusEl = root.querySelector('[data-status]');
+    const outputEl = root.querySelector('[data-output]');
+    const scriptEl = root.querySelector('textarea');
+    const runBtn = /** @type {HTMLButtonElement} */ (
+      root.querySelector('[data-run]'));
+    const resetBtn = root.querySelector('[data-reset]');
+    const defaultScript = scriptEl.value;
+
+    let objects = [];
+    let bodies = [];
+    let light = { intensity: 1, color: [1, 1, 1], position: [0, 2, 0] };
+    let runCount = 0;
+    let tickCount = 0;
+    let running = false;
+    let ticking = false;
+    let send = null;
+
+    const publish = (/** @type {any} */ extra = {}) => publishLanding('python', {
+      ok: runCount > 0 && !extra.error,
+      runCount,
+      tickCount,
+      bodyCount: bodies.length,
+      boxCount: objects.length + bodies.filter((b) => !b.fixed).length,
+      light,
+      ...extra,
+    });
+
+    function applyState(res) {
+      if (Array.isArray(res.state)) objects = res.state;
+      if (Array.isArray(res.bodies)) bodies = res.bodies;
+      if (res.light) light = res.light;
+      publish();
+    }
+
+    const RESET_SRC = [
+      'candela.scene.clear()',
+      'candela.physics.clear()',
+      'candela.light.set_intensity(1.0)',
+      'candela.light.set_color((1.0, 1.0, 1.0))',
+      'candela.light.set_position((0.0, 2.0, 0.0))',
+    ].join('\n');
+
+    async function runScript(source) {
+      if (!send || running) return;
+      running = true;
+      runBtn.disabled = true;
+      statusEl.textContent = 'running…';
+      try {
+        await send({ kind: 'clear-handlers' });
+        const reset = await send({ kind: 'run', source: RESET_SRC });
+        if (!reset.ok) throw new Error(reset.error);
+        applyState(reset);
+        const res = await Promise.race([
+          send({ kind: 'run', source }),
+          new Promise((resolve) => setTimeout(() => resolve({
+            ok: false,
+            error: 'script timed out after 15s (worker may still be busy)',
+          }), 15000)),
+        ]);
+        runCount++;
+        if (res.ok) {
+          applyState(res);
+          ticking = true;
+          statusEl.textContent = 'ok — scene is live, edit and Run again';
+          outputEl.classList.remove('error');
+          outputEl.textContent = res.output || '(no print output)';
+          publish({ error: null });
+        } else {
+          statusEl.textContent = 'error — see output below';
+          outputEl.classList.add('error');
+          outputEl.textContent =
+            (res.output ? res.output + '\n' : '') + res.error;
+          publish({ error: res.error });
+        }
+      } catch (e) {
+        const msg = String(e?.message ?? e);
+        statusEl.textContent = 'error — see output below';
+        outputEl.classList.add('error');
+        outputEl.textContent = msg;
+        publish({ error: msg });
+      } finally {
+        running = false;
+        runBtn.disabled = false;
+      }
+    }
+
+    runBtn.addEventListener('click', () => void runScript(scriptEl.value));
+    resetBtn.addEventListener('click', () => {
+      scriptEl.value = defaultScript;
+      void runScript(defaultScript);
+    });
+    scriptEl.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        void runScript(scriptEl.value);
+      }
+    });
+
+    async function boot() {
+      statusEl.textContent = 'loading Python (Pyodide)…';
+      const engine = await loadEngine();
+      const renderer = await engine.createEngineRenderer(
+        canvas, { api: 'webgl2' });
+      const boxGeometry = engine.cubeGeometry(0.5);
+      const ground = engine.groundGeometry();
+
+      // Worker twin of the bridge worker (same shape as the M5 demo):
+      // state + light ride every reply; print() captured per run.
+      const physicsUrl = new URL('physics.js', window.location.href).href;
+      const workerSrc = `
+const CDN = ${JSON.stringify(PYODIDE_CDN)};
+const PRELUDE = ${JSON.stringify(PRELUDE)};
+const PHYSICS_URL = ${JSON.stringify(physicsUrl)};
+${PHYSICS_BACKEND_JS}
+let py = null, loadMs = null, version = null;
+let stdoutBuf = [];
+const t0 = performance.now();
+function reportState() {
+  const objects = JSON.parse(py.runPython("import json; json.dumps(candela.scene.state())"));
+  const bodies = JSON.parse(py.runPython("import json; json.dumps(candela.physics.state())"));
+  const light = JSON.parse(py.runPython("import json; json.dumps(candela.light.state())"));
+  return { objects, bodies, light };
+}
+async function init() {
+  const { loadPyodide } = await import(CDN + '/pyodide.mjs');
+  py = await loadPyodide({ indexURL: CDN });
+  loadMs = Math.round(performance.now() - t0);
+  version = py.versionString || py.version || null;
+  py.setStdout({ batched: (s) => stdoutBuf.push(s) });
+  py.setStderr({ batched: (s) => stdoutBuf.push(s) });
+  const physics = await import(PHYSICS_URL);
+  py.globals.set('_candela_physics_backend',
+    createPhysicsBackend(physics.PhysicsWorld));
+  py.runPython(PRELUDE);
+  ready = true;
+  for (const e of queue) void handle(e);
+  queue.length = 0;
+}
+init().catch((e) => postMessage({ id: 0, ok: false,
+  error: String(e && e.message || e) }));
+let ready = false;
+const queue = [];
+onmessage = (e) => {
+  if (!ready) { queue.push(e); return; }
+  void handle(e);
+};
+async function handle(e) {
+  const { id, kind, source } = e.data || {};
+  if (!py) { postMessage({ id, ok: false, error: 'pyodide not ready' }); return; }
+  try {
+    if (kind === 'ping') {
+      postMessage({ id, ok: true, loadMs, version });
+      return;
+    }
+    if (kind === 'run') {
+      stdoutBuf = [];
+      const value = await py.runPythonAsync(source);
+      const s = reportState();
+      postMessage({ id, ok: true,
+        result: value === undefined ? null : String(value),
+        output: stdoutBuf.join('\\n'),
+        state: s.objects, bodies: s.bodies, light: s.light });
+      return;
+    }
+    if (kind === 'tick') {
+      stdoutBuf = [];
+      const raw = await py.runPythonAsync(
+        "import json; json.dumps(candela._tick(" +
+        JSON.stringify(Number(e.data.dt) || 1 / 60) + "))");
+      const tick = JSON.parse(String(raw));
+      const s = reportState();
+      postMessage({ id, ok: true, tickCount: tick.tickCount,
+        state: s.objects, bodies: s.bodies, light: s.light });
+      return;
+    }
+    if (kind === 'clear-handlers') {
+      await py.runPythonAsync('candela._clear_handlers()');
+      postMessage({ id, ok: true });
+      return;
+    }
+    postMessage({ id, ok: false, error: 'unknown kind: ' + kind });
+  } catch (err) {
+    postMessage({ id, ok: false, output: stdoutBuf.join('\\n'),
+      error: String(err && err.message || err) });
+  }
+}
+`;
+      const worker = new Worker(URL.createObjectURL(
+        new Blob([workerSrc], { type: 'text/javascript' })));
+      let nextId = 1;
+      const pending = new Map();
+      worker.onmessage = (e) => {
+        const p = pending.get(e.data.id);
+        if (p) {
+          pending.delete(e.data.id);
+          p(e.data);
+        }
+      };
+      worker.onerror = (e) => {
+        for (const p of pending.values()) {
+          p({ ok: false, error: e.message || 'worker error' });
+        }
+        pending.clear();
+      };
+      send = (msg) => new Promise((resolve) => {
+        const id = nextId++;
+        pending.set(id, resolve);
+        worker.postMessage({ ...msg, id });
+      });
+
+      const identity = () => {
+        const m = new Float32Array(16);
+        m[0] = m[5] = m[10] = m[15] = 1;
+        return m;
+      };
+      const modelMatrix = (position, rotationDeg, size) => {
+        let m = identity();
+        m[12] = position[0];
+        m[13] = position[1];
+        m[14] = position[2];
+        const axes = [
+          (a) => { const r = identity(), c = Math.cos(a), s = Math.sin(a);
+            r[5] = c; r[6] = s; r[9] = -s; r[10] = c; return r; },
+          (a) => { const r = identity(), c = Math.cos(a), s = Math.sin(a);
+            r[0] = c; r[2] = -s; r[8] = s; r[10] = c; return r; },
+          (a) => { const r = identity(), c = Math.cos(a), s = Math.sin(a);
+            r[0] = c; r[1] = s; r[4] = -s; r[5] = c; return r; },
+        ];
+        for (let i = 0; i < 3; i++) {
+          const deg = rotationDeg?.[i] ?? 0;
+          if (deg) m = engine.multiply(m, axes[i](deg * Math.PI / 180));
+        }
+        const sc = identity();
+        const sv = Array.isArray(size) ? size : [size, size, size];
+        sc[0] = sv[0];
+        sc[5] = sv[1];
+        sc[10] = sv[2];
+        return engine.multiply(m, sc);
+      };
+
+      let tickInFlight = false;
+      let lastTickAt = performance.now();
+      visibleLoop(canvas, (now) => {
+        const { eye, vp } = orbitCamera(
+          engine, canvas, [0, 0.2, 0], 6.5, 0.7, 0.42, Math.PI / 3);
+        /** @type {any[]} */
+        const meshes = [{ geometry: ground }];
+        for (const o of objects) {
+          meshes.push({ geometry: boxGeometry,
+            model: modelMatrix(o.position, o.rotation, 1) });
+        }
+        for (const b of bodies.filter((x) => !x.fixed)) {
+          const size = b.kind === 'box' ? b.size
+            : b.kind === 'capsule'
+              ? [b.size[1] * 2, (b.size[0] + b.size[1]) * 2, b.size[1] * 2]
+              : [b.size[0] * 2, b.size[0] * 2, b.size[0] * 2];
+          meshes.push({ geometry: boxGeometry,
+            model: modelMatrix(b.position, b.eulerDeg || [0, 0, 0], size) });
+        }
+        meshes.push({ geometry: boxGeometry,
+          model: modelMatrix(light.position, [0, 0, 0], 0.18),
+          emissive: light.color.map((c) => c * 1.6) });
+        renderer.render({ meshes, viewProj: vp, cameraPosition: eye,
+          clearColor: [0, 0, 0, 1], shading: 'lit', ambient: 0.16,
+          light: { position: light.position, color: light.color,
+            intensity: light.intensity } });
+        if (ticking && !running && !tickInFlight) {
+          const dt = Math.min(
+            0.1, Math.max(0.001, (now - lastTickAt) / 1000));
+          lastTickAt = now;
+          tickInFlight = true;
+          send({ kind: 'tick', dt }).then((res) => {
+            tickInFlight = false;
+            if (res.ok) {
+              tickCount = res.tickCount;
+              applyState(res);
+            }
+          });
+        } else {
+          lastTickAt = now;
+        }
+      });
+
+      const ping = await send({ kind: 'ping' });
+      if (!ping.ok) throw new Error('ping failed: ' + ping.error);
+      publish({ loadMs: ping.loadMs ?? null, version: ping.version ?? null });
+      await runScript(defaultScript);
+    }
+
+    whenNear(root, () => {
+      boot().catch((e) => {
+        const msg = String(e?.message ?? e);
+        statusEl.textContent = 'Python failed to load: ' + msg;
+        outputEl.classList.add('error');
+        outputEl.textContent = msg;
+        publish({ error: msg });
+      });
+    });
+  }
+</script>
