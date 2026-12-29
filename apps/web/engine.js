@@ -594,6 +594,7 @@ class WebGL2Renderer {
     buffers = new WeakMap();
     envTextures = new WeakMap();
     giTextures = new WeakMap();
+    giVersions = new WeakMap();
     dummyGi;
     depthProgram;
     depthUniforms = new Map();
@@ -624,8 +625,10 @@ class WebGL2Renderer {
         return tex;
     }
     /** GI probe-grid data texture (#234): 9 x probeCount RGBA32F.
-     *  Cached per grid object; dummy 9x1 when the scene has no GI so
-     *  the sampler never shares unit 0 with the env cube. */
+     *  Cached per grid object, re-uploaded when `gi.version` changes
+     *  (dynamic relight mutates coefficients in place); dummy 9x1
+     *  when the scene has no GI so the sampler never shares unit 0
+     *  with the env cube. */
     giTexture(gi) {
         const gl = this.gl;
         if (!this.dummyGi) {
@@ -640,7 +643,7 @@ class WebGL2Renderer {
         if (!gi)
             return this.dummyGi;
         let tex = this.giTextures.get(gi);
-        if (tex)
+        if (tex && this.giVersions.get(gi) === (gi.version ?? 0))
             return tex;
         const probeCount = gi.dims[0] * gi.dims[1] * gi.dims[2];
         const data = new Float32Array(9 * probeCount * 4);
@@ -652,7 +655,8 @@ class WebGL2Renderer {
                 data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
                 data[dst + 3] = 1;
             }
-        tex = gl.createTexture();
+        if (!tex)
+            tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 9, probeCount, 0, gl.RGBA, gl.FLOAT, data);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -660,6 +664,7 @@ class WebGL2Renderer {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         this.giTextures.set(gi, tex);
+        this.giVersions.set(gi, gi.version ?? 0);
         return tex;
     }
     constructor(canvas) {
@@ -975,6 +980,7 @@ class WebGPURenderer {
     envSampler;
     dummyEnv;
     giTextures = new WeakMap();
+    giVersions = new WeakMap();
     dummyGi;
     lastScene = null;
     lastError = null;
@@ -1251,7 +1257,8 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
         return tex;
     }
     /** GI probe-grid data texture (#234): 9 x probeCount rgba32float,
-     *  cached per grid object; dummy 9x1 without GI. */
+     *  cached per grid object, re-uploaded when `gi.version` changes
+     *  (dynamic relight); dummy 9x1 without GI. */
     giTexture(gi) {
         if (!this.dummyGi) {
             this.dummyGi = this.device.createTexture({
@@ -1264,7 +1271,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
         if (!gi)
             return this.dummyGi;
         let tex = this.giTextures.get(gi);
-        if (tex)
+        if (tex && this.giVersions.get(gi) === (gi.version ?? 0))
             return tex;
         const probeCount = gi.dims[0] * gi.dims[1] * gi.dims[2];
         const data = new Float32Array(9 * probeCount * 4);
@@ -1276,13 +1283,15 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
                 data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
                 data[dst + 3] = 1;
             }
-        tex = this.device.createTexture({
-            size: [9, probeCount],
-            format: "rgba32float",
-            usage: 0x04 | 0x02,
-        });
+        if (!tex)
+            tex = this.device.createTexture({
+                size: [9, probeCount],
+                format: "rgba32float",
+                usage: 0x04 | 0x02,
+            });
         this.device.queue.writeTexture({ texture: tex }, data, { bytesPerRow: 9 * 16, rowsPerImage: probeCount }, [9, probeCount, 1]);
         this.giTextures.set(gi, tex);
+        this.giVersions.set(gi, gi.version ?? 0);
         return tex;
     }
     draw(scene, target) {
@@ -1790,10 +1799,13 @@ function boxPositions(h) {
         ],
         [
             [0, -1, 0],
+            // Perimeter order, CCW from below — same -Y fix as
+            // scene-helpers cubeGeometry (non-perimeter order wound the
+            // second triangle +Y, backface-culled from below).
             [
+                [-h, -h, -h],
                 [h, -h, -h],
                 [h, -h, h],
-                [-h, -h, -h],
                 [-h, -h, h],
             ],
         ],
@@ -2171,30 +2183,48 @@ export async function webgpuShadowProof() {
 }
 
 // ---- packages/engine/src/gi.ts ----
+// biome-ignore-all lint/style/noNonNullAssertion: in-bounds typed-array reads in the GI hot loop (see note at giNow)
 /**
- * Scene-capture GI (#234): SH2 probe-grid bake from scene geometry.
+ * Scene-capture GI (#234) + real-time dynamic-light GI (DDGI-style
+ * cached-hit relighting): SH2 probe grid over box capture geometry.
  *
  * The M2 probe pipeline (#143/#146) bakes SH2 from a direction-only
  * radiance sampler (the IBL env), so it can never capture colour
  * bleeding from scene surfaces — a red wall is invisible to it.
- * This module closes that gap with the smallest honest mechanism:
+ * This module closes that gap, in two modes sharing one capture:
  *
- *   box scene (AABB albedos/emissive + point light)
- *     -> per-probe raycast capture: radiance(dir) is the outgoing
- *        radiance of the first box hit, shaded by direct light
- *        (shadow-ray occluded) plus the previous bounce iteration's
- *        probe-grid irradiance at the hit point
- *     -> projected onto the same SH2 basis as probes.ts
- *        (cosine-convolution factors per band), multi-bounce by
- *        iterating the grid bake
- *     -> `GIProbeGrid` consumed by the submission layer's `gi`
- *        shading mode with trilinear interpolation per fragment.
+ *   capture (once): raycast every probe x Fibonacci sample against
+ *     the box scene and cache the hit (point, normal, albedo,
+ *     emissive, box index, distance, miss flag) in flat typed
+ *     arrays. Geometry is assumed static between captures.
+ *   relight (per frame): shade every cached hit under the current
+ *     dynamic point lights — direct irradiance with a shadow ray
+ *     per hit per light against the capture boxes, plus indirect
+ *     irradiance sampled trilinearly from the previous frame's
+ *     probe grid at the hit point (temporal feedback, so bounces
+ *     accumulate over frames) — and project onto the same SH2
+ *     basis as probes.ts (cosine-convolution factors per band).
+ *     A hysteresis blend against history damps flicker; the fixed
+ *     point is the full multi-bounce solve, and creation runs that
+ *     solve synchronously so frame 1 is already correct.
+ *   -> `GIProbeGrid` consumed by the submission layer's `gi`
+ *      shading mode with trilinear interpolation per fragment.
+ *      Coefficients update in place; `grid.version` increments on
+ *      every relight so the renderer re-uploads the data texture
+ *      (identity alone would serve a stale texture forever).
  *
- * Limits, stated plainly: static-scene bake (dynamic objects
- * receive GI but do not contribute until re-bake), box-shaped
- * capture geometry, SH2 angular blur, no probe visibility term
- * (light can leak through thin occluders at grid resolution).
- * Tier 2 compute GI remains the post-v1 path (ADR-003).
+ * `bakeGIProbeGrid` is the static-light special case, implemented
+ * through the same capture+relight path.
+ *
+ * Limits, stated plainly: capture geometry is boxes and static
+ * between captures — dynamic objects receive GI but do not
+ * contribute until `refreshCapture(boxes)` re-raycasts (cost in
+ * `stats.captureMs`); point lights only in the relight (the
+ * submission direct term is still one point light); SH2 angular
+ * blur; no probe visibility term (light can leak through thin
+ * occluders at grid resolution); CPU relight on both lanes (no
+ * lane fork) — Tier 2 compute GI remains the post-v1 path
+ * (ADR-003). This is ADR-003 Tier 1 "dynamic probes", CPU edition.
  *
  * Self-contained (no imports) so scripts/build-engine-web.mjs can
  * transpile it verbatim into apps/web/engine.js alongside
@@ -2225,241 +2255,695 @@ const GI_CONVOLUTION = [
     Math.PI / 4,
     Math.PI / 4,
 ];
-/** Ray vs AABB slab test; null on miss. Origin inside counts as miss
- *  for that box (probes inside geometry are neighbour-filled). */
-function giRayBox(o, d, box) {
-    let tMin = 0;
-    let tMax = Infinity;
-    let axis = -1;
-    let sign = 0;
-    for (let i = 0; i < 3; i++) {
-        const oi = o[i] ?? 0;
-        const di = d[i] ?? 0;
-        const lo = box.min[i] ?? 0;
-        const hi = box.max[i] ?? 0;
-        if (Math.abs(di) < 1e-9) {
-            if (oi < lo || oi > hi)
-                return null;
-            continue;
-        }
-        let t1 = (lo - oi) / di;
-        let t2 = (hi - oi) / di;
-        let s = -1;
-        if (t1 > t2) {
-            const tmp = t1;
-            t1 = t2;
-            t2 = tmp;
-            s = 1;
-        }
-        if (t1 > tMin) {
-            tMin = t1;
-            axis = i;
-            sign = s;
-        }
-        if (t2 < tMax)
-            tMax = t2;
-        if (tMin > tMax)
-            return null;
-    }
-    if (axis < 0 || tMin <= 1e-6)
-        return null;
-    const normal = [0, 0, 0];
-    normal[axis] = sign;
-    return { t: tMin, box, normal };
+// Hot-loop note: typed-array reads below use `!` (erased at
+// transpile) rather than `?? 0` guards — in-bounds typed arrays
+// never yield undefined, and a guard per access measurably slows
+// the 61k-hit relight.
+function giNow() {
+    return typeof performance !== "undefined" ? performance.now() : Date.now();
 }
-function giRaycast(o, d, boxes) {
-    let best = null;
-    for (const box of boxes) {
-        const hit = giRayBox(o, d, box);
-        if (hit && (!best || hit.t < best.t))
-            best = hit;
-    }
-    return best;
-}
-/** Direct irradiance at a surface point, shadow-ray occluded.
- *  Attenuation matches the submission `lit` shader exactly so the
- *  bake and the direct term agree. */
-function giDirectIrradiance(p, n, light, boxes) {
-    const toLight = [
-        light.position[0] - p[0],
-        light.position[1] - p[1],
-        light.position[2] - p[2],
-    ];
-    const dist = Math.hypot(toLight[0], toLight[1], toLight[2]);
-    if (dist < 1e-6)
-        return [0, 0, 0];
-    const l = [
-        toLight[0] / dist,
-        toLight[1] / dist,
-        toLight[2] / dist,
-    ];
-    const ndl = n[0] * l[0] + n[1] * l[1] + n[2] * l[2];
-    if (ndl <= 0)
-        return [0, 0, 0];
-    const origin = [
-        p[0] + n[0] * 1e-4,
-        p[1] + n[1] * 1e-4,
-        p[2] + n[2] * 1e-4,
-    ];
-    const occluder = giRaycast(origin, l, boxes);
-    if (occluder && occluder.t < dist - 1e-4)
-        return [0, 0, 0];
-    const atten = (light.intensity * ndl) / (1 + 0.12 * dist * dist);
-    return [
-        light.color[0] * atten,
-        light.color[1] * atten,
-        light.color[2] * atten,
-    ];
-}
-function giProbePosition(grid, ix, iy, iz) {
-    return [
-        (grid.origin[0] ?? 0) + ix * (grid.spacing[0] ?? 1),
-        (grid.origin[1] ?? 0) + iy * (grid.spacing[1] ?? 1),
-        (grid.origin[2] ?? 0) + iz * (grid.spacing[2] ?? 1),
-    ];
-}
-function giInsideBox(p, box) {
-    return (p[0] > box.min[0] &&
-        p[0] < box.max[0] &&
-        p[1] > box.min[1] &&
-        p[1] < box.max[1] &&
-        p[2] > box.min[2] &&
-        p[2] < box.max[2]);
+function giInsideBox(px, py, pz, box) {
+    return (px > box.min[0] &&
+        px < box.max[0] &&
+        py > box.min[1] &&
+        py < box.max[1] &&
+        pz > box.min[2] &&
+        pz < box.max[2]);
 }
 /**
- * Bake a probe grid from scene geometry. Each bounce iteration
- * re-captures radiance with hit shading = direct + previous grid
- * irradiance, so colour bleeding compounds bounce over bounce
- * (iteration 1 already bleeds: red wall lit directly, seen by
- * probes near the floor). Deterministic Fibonacci sampling.
+ * Create a dynamic GI probe grid: raycast-capture the box scene
+ * once, solve synchronously under the initial lights, then relight
+ * per frame as lights move. See module header for limits.
  */
-export function bakeGIProbeGrid(input) {
+export function createGIProbeGrid(input) {
     const [dx, dy, dz] = input.dims;
     if (dx < 2 || dy < 2 || dz < 2)
-        throw new Error(`bakeGIProbeGrid: dims must be >= 2, got ${input.dims}`);
+        throw new Error(`createGIProbeGrid: dims must be >= 2, got ${input.dims}`);
     if (input.boxes.length === 0)
-        throw new Error("bakeGIProbeGrid: no capture boxes");
+        throw new Error("createGIProbeGrid: no capture boxes");
     const bounces = Math.max(1, Math.floor(input.bounces ?? 3));
     const samples = Math.max(16, Math.floor(input.samples ?? 256));
     const env = input.envRadiance ?? [0, 0, 0];
+    const hysteresis = Math.min(0.98, Math.max(0, input.hysteresis ?? 0.85));
     const probeCount = dx * dy * dz;
-    // Fibonacci directions + SH basis, shared by every probe.
-    const dirs = [];
-    const golden = Math.PI * (3 - Math.sqrt(5));
-    for (let i = 0; i < samples; i++) {
-        const y = 1 - (i / (samples - 1)) * 2;
-        const r = Math.sqrt(Math.max(0, 1 - y * y));
-        const theta = golden * i;
-        dirs.push([r * Math.cos(theta), y, r * Math.sin(theta)]);
+    const probesPerFrame = Math.min(probeCount, Math.max(1, Math.floor(input.probesPerFrame ?? probeCount)));
+    const origin = [
+        input.origin[0],
+        input.origin[1],
+        input.origin[2],
+    ];
+    const spacing = [
+        input.spacing[0],
+        input.spacing[1],
+        input.spacing[2],
+    ];
+    // Fibonacci directions + weighted SH basis (basis x dOmega x
+    // convolution), shared by every probe: projection is then a
+    // plain multiply-accumulate per hit.
+    const dirs = new Float32Array(samples * 3);
+    const basisW = new Float32Array(samples * 9);
+    {
+        const golden = Math.PI * (3 - Math.sqrt(5));
+        const tmp = new Float32Array(9);
+        const dOmega = (4 * Math.PI) / samples;
+        for (let i = 0; i < samples; i++) {
+            const y = 1 - (i / (samples - 1)) * 2;
+            const r = Math.sqrt(Math.max(0, 1 - y * y));
+            const theta = golden * i;
+            const x = r * Math.cos(theta);
+            const z = r * Math.sin(theta);
+            dirs[i * 3] = x;
+            dirs[i * 3 + 1] = y;
+            dirs[i * 3 + 2] = z;
+            giBasis(x, y, z, tmp);
+            for (let k = 0; k < 9; k++)
+                basisW[i * 9 + k] = tmp[k] * dOmega * GI_CONVOLUTION[k];
+        }
     }
-    const basis = new Float32Array(samples * 9);
-    const tmpBasis = new Float32Array(9);
-    dirs.forEach((d, i) => {
-        giBasis(d[0], d[1], d[2], tmpBasis);
-        basis.set(tmpBasis, i * 9);
-    });
-    const dOmega = (4 * Math.PI) / samples;
-    const gridShape = { origin: input.origin, spacing: input.spacing };
-    let coefficients = new Float32Array(probeCount * 27);
-    let previous = null;
-    for (let bounce = 0; bounce < bounces; bounce++) {
-        const next = new Float32Array(probeCount * 27);
-        const inside = new Uint8Array(probeCount);
+    // SH basis for the 6 axis normals (box faces): indirect irradiance
+    // per probe is precomputed for these once per update, so a hit's
+    // indirect term is an 8-corner trilinear blend, not a 27-float
+    // coefficient interpolation.
+    const axisBasis = new Float32Array(6 * 9);
+    {
+        const tmp = new Float32Array(9);
+        const axes = [
+            [-1, 0, 0],
+            [1, 0, 0],
+            [0, -1, 0],
+            [0, 1, 0],
+            [0, 0, -1],
+            [0, 0, 1],
+        ];
+        axes.forEach((a, i) => {
+            giBasis(a[0], a[1], a[2], tmp);
+            axisBasis.set(tmp, i * 9);
+        });
+    }
+    const grid = {
+        origin,
+        spacing,
+        dims: [dx, dy, dz],
+        coefficients: new Float32Array(probeCount * 27),
+        bounces,
+        version: 0,
+    };
+    const stats = {
+        probeCount,
+        hitCount: probeCount * samples,
+        solidHits: 0,
+        captureBytes: 0,
+        captureMs: 0,
+        updateMs: 0,
+        probesUpdated: 0,
+        shadowRays: 0,
+        hitsShaded: 0,
+        lightCount: 0,
+        version: 0,
+    };
+    // ---- capture cache (flat typed arrays, probe-major) ----
+    const hitCount = probeCount * samples;
+    const hitPos = new Float32Array(hitCount * 3);
+    const hitNormal = new Float32Array(hitCount * 3);
+    const hitAlbedoOverPi = new Float32Array(hitCount * 3);
+    const hitEmissive = new Float32Array(hitCount * 3);
+    const hitBox = new Int16Array(hitCount).fill(-1); // -1 = env miss
+    const hitDist = new Float32Array(hitCount);
+    const hitNormalDir = new Uint8Array(hitCount); // axis*2 + (sign>0)
+    // Trilinear corners of the hit point in the probe grid, for the
+    // indirect-feedback sample. Misses keep zero weights.
+    const hitCorners = new Int32Array(hitCount * 8);
+    const hitCornerW = new Float32Array(hitCount * 8);
+    const inside = new Uint8Array(probeCount);
+    // Neighbour-fill mapping for inside-geometry probes: up to 6
+    // valid face neighbours, averaged after every relight.
+    const fillNeighbours = new Int32Array(probeCount * 6).fill(-1);
+    const fillCount = new Uint8Array(probeCount);
+    // Per-probe irradiance for the 6 axis normals, refreshed from the
+    // coefficient snapshot at the start of each relight (Jacobi
+    // update: every probe reads the same previous grid).
+    const probeIrr = new Float32Array(probeCount * 6 * 3);
+    let boxFlat = new Float32Array(0); // per box: min xyz, max xyz
+    let boxCount = 0;
+    // Dynamic lights, flattened: position xyz, colour x intensity rgb.
+    let lightFlat = new Float32Array(0);
+    let lightCount = 0;
+    let cursor = 0; // round-robin start for probesPerFrame < all
+    function capture(boxes) {
+        const t0 = giNow();
+        boxCount = boxes.length;
+        boxFlat = new Float32Array(boxCount * 6);
+        boxes.forEach((b, i) => {
+            boxFlat.set([b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]], i * 6);
+        });
+        hitBox.fill(-1);
+        hitCornerW.fill(0);
+        let solid = 0;
         for (let iz = 0; iz < dz; iz++)
             for (let iy = 0; iy < dy; iy++)
                 for (let ix = 0; ix < dx; ix++) {
-                    const index = ix + dx * (iy + dy * iz);
-                    const pos = giProbePosition(gridShape, ix, iy, iz);
-                    if (input.boxes.some((b) => giInsideBox(pos, b))) {
-                        inside[index] = 1;
+                    const probe = ix + dx * (iy + dy * iz);
+                    const px = origin[0] + ix * spacing[0];
+                    const py = origin[1] + iy * spacing[1];
+                    const pz = origin[2] + iz * spacing[2];
+                    inside[probe] = boxes.some((b) => giInsideBox(px, py, pz, b)) ? 1 : 0;
+                    if (inside[probe])
                         continue;
-                    }
-                    const acc = new Float64Array(27);
                     for (let s = 0; s < samples; s++) {
-                        const dir = dirs[s];
-                        const hit = giRaycast(pos, dir, input.boxes);
-                        let radiance;
-                        if (!hit) {
-                            radiance = [env[0], env[1], env[2]];
+                        const dirx = dirs[s * 3];
+                        const diry = dirs[s * 3 + 1];
+                        const dirz = dirs[s * 3 + 2];
+                        // Flat ray-vs-AABB over all boxes; origin inside a box
+                        // counts as a miss for that box (entry behind origin).
+                        let bestT = Infinity;
+                        let bestBox = -1;
+                        let bestAxis = -1;
+                        let bestSign = 0;
+                        for (let b = 0; b < boxCount; b++) {
+                            const o = b * 6;
+                            let tMin = 0;
+                            let tMax = Infinity;
+                            let axis = -1;
+                            let sign = 0;
+                            // x slab
+                            if (Math.abs(dirx) < 1e-9) {
+                                if (px < boxFlat[o] || px > boxFlat[o + 3])
+                                    continue;
+                            }
+                            else {
+                                let t1 = (boxFlat[o] - px) / dirx;
+                                let t2 = (boxFlat[o + 3] - px) / dirx;
+                                let sg = -1;
+                                if (t1 > t2) {
+                                    const t = t1;
+                                    t1 = t2;
+                                    t2 = t;
+                                    sg = 1;
+                                }
+                                if (t1 > tMin) {
+                                    tMin = t1;
+                                    axis = 0;
+                                    sign = sg;
+                                }
+                                if (t2 < tMax)
+                                    tMax = t2;
+                                if (tMin > tMax)
+                                    continue;
+                            }
+                            if (Math.abs(diry) < 1e-9) {
+                                if (py < boxFlat[o + 1] || py > boxFlat[o + 4])
+                                    continue;
+                            }
+                            else {
+                                let t1 = (boxFlat[o + 1] - py) / diry;
+                                let t2 = (boxFlat[o + 4] - py) / diry;
+                                let sg = -1;
+                                if (t1 > t2) {
+                                    const t = t1;
+                                    t1 = t2;
+                                    t2 = t;
+                                    sg = 1;
+                                }
+                                if (t1 > tMin) {
+                                    tMin = t1;
+                                    axis = 1;
+                                    sign = sg;
+                                }
+                                if (t2 < tMax)
+                                    tMax = t2;
+                                if (tMin > tMax)
+                                    continue;
+                            }
+                            if (Math.abs(dirz) < 1e-9) {
+                                if (pz < boxFlat[o + 2] || pz > boxFlat[o + 5])
+                                    continue;
+                            }
+                            else {
+                                let t1 = (boxFlat[o + 2] - pz) / dirz;
+                                let t2 = (boxFlat[o + 5] - pz) / dirz;
+                                let sg = -1;
+                                if (t1 > t2) {
+                                    const t = t1;
+                                    t1 = t2;
+                                    t2 = t;
+                                    sg = 1;
+                                }
+                                if (t1 > tMin) {
+                                    tMin = t1;
+                                    axis = 2;
+                                    sign = sg;
+                                }
+                                if (t2 < tMax)
+                                    tMax = t2;
+                                if (tMin > tMax)
+                                    continue;
+                            }
+                            if (axis < 0 || tMin <= 1e-6 || tMin >= bestT)
+                                continue;
+                            bestT = tMin;
+                            bestBox = b;
+                            bestAxis = axis;
+                            bestSign = sign;
                         }
-                        else {
-                            const p = [
-                                pos[0] + dir[0] * hit.t,
-                                pos[1] + dir[1] * hit.t,
-                                pos[2] + dir[2] * hit.t,
-                            ];
-                            const direct = giDirectIrradiance(p, hit.normal, input.light, input.boxes);
-                            const indirect = previous
-                                ? sampleGIProbeGrid(previous, p, hit.normal)
-                                : [0, 0, 0];
-                            const emissive = hit.box.emissive ?? [0, 0, 0];
-                            radiance = [0, 1, 2].map((c) => ((hit.box.albedo[c] ?? 0) / Math.PI) *
-                                ((direct[c] ?? 0) + (indirect[c] ?? 0)) +
-                                (emissive[c] ?? 0));
-                        }
-                        for (let k = 0; k < 9; k++) {
-                            const w = (basis[s * 9 + k] ?? 0) * dOmega;
-                            for (let c = 0; c < 3; c++)
-                                acc[k * 3 + c] = (acc[k * 3 + c] ?? 0) + (radiance[c] ?? 0) * w;
-                        }
+                        if (bestBox < 0)
+                            continue; // env miss
+                        solid++;
+                        const hit = probe * samples + s;
+                        const hx = px + dirx * bestT;
+                        const hy = py + diry * bestT;
+                        const hz = pz + dirz * bestT;
+                        hitPos[hit * 3] = hx;
+                        hitPos[hit * 3 + 1] = hy;
+                        hitPos[hit * 3 + 2] = hz;
+                        hitNormal[hit * 3] = bestAxis === 0 ? bestSign : 0;
+                        hitNormal[hit * 3 + 1] = bestAxis === 1 ? bestSign : 0;
+                        hitNormal[hit * 3 + 2] = bestAxis === 2 ? bestSign : 0;
+                        const box = boxes[bestBox];
+                        hitAlbedoOverPi[hit * 3] = box.albedo[0] / Math.PI;
+                        hitAlbedoOverPi[hit * 3 + 1] = box.albedo[1] / Math.PI;
+                        hitAlbedoOverPi[hit * 3 + 2] = box.albedo[2] / Math.PI;
+                        const em = box.emissive ?? [0, 0, 0];
+                        hitEmissive[hit * 3] = em[0];
+                        hitEmissive[hit * 3 + 1] = em[1];
+                        hitEmissive[hit * 3 + 2] = em[2];
+                        hitBox[hit] = bestBox;
+                        hitDist[hit] = bestT;
+                        hitNormalDir[hit] = bestAxis * 2 + (bestSign > 0 ? 1 : 0);
+                        // Trilinear corners (same clamp as sampleGIProbeGrid).
+                        const gx = Math.min(Math.max((hx - origin[0]) / spacing[0], 0), dx - 1);
+                        const gy = Math.min(Math.max((hy - origin[1]) / spacing[1], 0), dy - 1);
+                        const gz = Math.min(Math.max((hz - origin[2]) / spacing[2], 0), dz - 1);
+                        const bx = Math.min(Math.floor(gx), dx - 2);
+                        const by = Math.min(Math.floor(gy), dy - 2);
+                        const bz = Math.min(Math.floor(gz), dz - 2);
+                        const fx = gx - bx;
+                        const fy = gy - by;
+                        const fz = gz - bz;
+                        let corner = 0;
+                        for (let cz = 0; cz < 2; cz++)
+                            for (let cy = 0; cy < 2; cy++)
+                                for (let cx = 0; cx < 2; cx++) {
+                                    hitCorners[hit * 8 + corner] =
+                                        bx + cx + dx * (by + cy + dy * (bz + cz));
+                                    hitCornerW[hit * 8 + corner] =
+                                        (cx ? fx : 1 - fx) *
+                                            (cy ? fy : 1 - fy) *
+                                            (cz ? fz : 1 - fz);
+                                    corner++;
+                                }
                     }
-                    for (let k = 0; k < 9; k++)
-                        for (let c = 0; c < 3; c++)
-                            next[index * 27 + k * 3 + c] =
-                                (acc[k * 3 + c] ?? 0) * (GI_CONVOLUTION[k] ?? 0);
                 }
-        // Probes inside geometry: fill from valid face neighbours so
-        // trilinear interpolation near surfaces stays sane.
+        // Neighbour-fill mapping for inside probes.
+        fillCount.fill(0);
+        fillNeighbours.fill(-1);
+        const offsets = [
+            [1, 0, 0],
+            [-1, 0, 0],
+            [0, 1, 0],
+            [0, -1, 0],
+            [0, 0, 1],
+            [0, 0, -1],
+        ];
         for (let iz = 0; iz < dz; iz++)
             for (let iy = 0; iy < dy; iy++)
                 for (let ix = 0; ix < dx; ix++) {
-                    const index = ix + dx * (iy + dy * iz);
-                    if (!inside[index])
+                    const probe = ix + dx * (iy + dy * iz);
+                    if (!inside[probe])
                         continue;
-                    const neighbours = [];
-                    const offsets = [
-                        [1, 0, 0],
-                        [-1, 0, 0],
-                        [0, 1, 0],
-                        [0, -1, 0],
-                        [0, 0, 1],
-                        [0, 0, -1],
-                    ];
+                    let n = 0;
                     for (const [ox, oy, oz] of offsets) {
                         const nx = ix + ox;
                         const ny = iy + oy;
                         const nz = iz + oz;
                         if (nx < 0 || ny < 0 || nz < 0 || nx >= dx || ny >= dy || nz >= dz)
                             continue;
-                        const nIndex = nx + dx * (ny + dy * nz);
-                        if (!inside[nIndex])
-                            neighbours.push(nIndex);
+                        const nProbe = nx + dx * (ny + dy * nz);
+                        if (!inside[nProbe])
+                            fillNeighbours[probe * 6 + n++] = nProbe;
                     }
-                    if (neighbours.length === 0)
-                        continue;
-                    for (let i = 0; i < 27; i++) {
-                        let sum = 0;
-                        for (const nIndex of neighbours)
-                            sum += next[nIndex * 27 + i] ?? 0;
-                        next[index * 27 + i] = sum / neighbours.length;
-                    }
+                    fillCount[probe] = n;
                 }
-        coefficients = next;
-        previous = {
-            origin: [input.origin[0], input.origin[1], input.origin[2]],
-            spacing: [input.spacing[0], input.spacing[1], input.spacing[2]],
-            dims: [dx, dy, dz],
-            coefficients,
-            bounces: bounce + 1,
-        };
+        stats.solidHits = solid;
+        stats.captureMs = giNow() - t0;
+        stats.captureBytes =
+            hitPos.byteLength +
+                hitNormal.byteLength +
+                hitAlbedoOverPi.byteLength +
+                hitEmissive.byteLength +
+                hitBox.byteLength +
+                hitDist.byteLength +
+                hitNormalDir.byteLength +
+                hitCorners.byteLength +
+                hitCornerW.byteLength +
+                inside.byteLength +
+                fillNeighbours.byteLength +
+                fillCount.byteLength +
+                probeIrr.byteLength +
+                grid.coefficients.byteLength +
+                boxFlat.byteLength +
+                basisW.byteLength +
+                dirs.byteLength;
     }
+    function refreshProbeIrradiance(useIndirect) {
+        if (!useIndirect) {
+            probeIrr.fill(0);
+            return;
+        }
+        const coeffs = grid.coefficients;
+        for (let probe = 0; probe < probeCount; probe++) {
+            const cBase = probe * 27;
+            for (let dir = 0; dir < 6; dir++) {
+                const bBase = dir * 9;
+                let r = 0;
+                let g = 0;
+                let b = 0;
+                for (let k = 0; k < 9; k++) {
+                    const w = axisBasis[bBase + k];
+                    r += w * coeffs[cBase + k * 3];
+                    g += w * coeffs[cBase + k * 3 + 1];
+                    b += w * coeffs[cBase + k * 3 + 2];
+                }
+                const dst = (probe * 6 + dir) * 3;
+                probeIrr[dst] = r;
+                probeIrr[dst + 1] = g;
+                probeIrr[dst + 2] = b;
+            }
+        }
+    }
+    // Shadow-ray occlusion against the capture boxes. The hit's own
+    // box is skipped by the tMin > eps rule (origin is offset along
+    // the normal, so its entry face is behind the ray), matching the
+    // bake's giRayBox semantics.
+    function occluded(ox, oy, oz, invLx, invLy, invLz, maxT, ownBox) {
+        for (let b = 0; b < boxCount; b++) {
+            if (b === ownBox)
+                continue;
+            const o = b * 6;
+            const tx1 = (boxFlat[o] - ox) * invLx;
+            const tx2 = (boxFlat[o + 3] - ox) * invLx;
+            const ty1 = (boxFlat[o + 1] - oy) * invLy;
+            const ty2 = (boxFlat[o + 4] - oy) * invLy;
+            const tz1 = (boxFlat[o + 2] - oz) * invLz;
+            const tz2 = (boxFlat[o + 5] - oz) * invLz;
+            const tMin = Math.max(Math.min(tx1, tx2), Math.min(ty1, ty2), Math.min(tz1, tz2));
+            const tMax = Math.min(Math.max(tx1, tx2), Math.max(ty1, ty2), Math.max(tz1, tz2));
+            if (tMin > 1e-6 && tMin <= tMax && tMin < maxT)
+                return true;
+        }
+        return false;
+    }
+    const acc = new Float64Array(27);
+    /** One relight pass over probes [start, start+count) wrapping. */
+    function relight(start, count, blend, useIndirect) {
+        refreshProbeIrradiance(useIndirect);
+        const coeffs = grid.coefficients;
+        const envR = env[0];
+        const envG = env[1];
+        const envB = env[2];
+        const envBlack = envR === 0 && envG === 0 && envB === 0;
+        let shadowRays = 0;
+        let hitsShaded = 0;
+        for (let i = 0; i < count; i++) {
+            const probe = (start + i) % probeCount;
+            if (inside[probe])
+                continue;
+            // SH accumulator in locals: 27 multiply-adds per hit is the
+            // relight's inner loop, array indexing there costs real ms.
+            let a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0, a8 = 0, a9 = 0, a10 = 0, a11 = 0, a12 = 0, a13 = 0, a14 = 0, a15 = 0, a16 = 0, a17 = 0, a18 = 0, a19 = 0, a20 = 0, a21 = 0, a22 = 0, a23 = 0, a24 = 0, a25 = 0, a26 = 0;
+            const hitBase = probe * samples;
+            for (let s = 0; s < samples; s++) {
+                const hit = hitBase + s;
+                let radR;
+                let radG;
+                let radB;
+                if (hitBox[hit] < 0) {
+                    if (envBlack)
+                        continue; // zero radiance projects to zero
+                    radR = envR;
+                    radG = envG;
+                    radB = envB;
+                }
+                else {
+                    hitsShaded++;
+                    const hx = hitPos[hit * 3];
+                    const hy = hitPos[hit * 3 + 1];
+                    const hz = hitPos[hit * 3 + 2];
+                    const nx = hitNormal[hit * 3];
+                    const ny = hitNormal[hit * 3 + 1];
+                    const nz = hitNormal[hit * 3 + 2];
+                    // Direct: every dynamic light, shadow-ray occluded.
+                    // Attenuation matches the submission `lit`/`gi` shader.
+                    let directR = 0;
+                    let directG = 0;
+                    let directB = 0;
+                    for (let l = 0; l < lightCount; l++) {
+                        const lo = l * 6;
+                        const tx = lightFlat[lo] - hx;
+                        const ty = lightFlat[lo + 1] - hy;
+                        const tz = lightFlat[lo + 2] - hz;
+                        const dist2 = tx * tx + ty * ty + tz * tz;
+                        if (dist2 < 1e-12)
+                            continue;
+                        const dist = Math.sqrt(dist2);
+                        const lx = tx / dist;
+                        const ly = ty / dist;
+                        const lz = tz / dist;
+                        // Normal is axis-aligned: ndl is one signed component.
+                        const ndl = nx !== 0 ? nx * lx : ny !== 0 ? ny * ly : nz * lz;
+                        if (ndl <= 0)
+                            continue; // back-facing: no shadow ray
+                        shadowRays++;
+                        if (occluded(hx + nx * 1e-4, hy + ny * 1e-4, hz + nz * 1e-4, 
+                        // Clamp zero components: branchless slab needs
+                        // finite reciprocals (parallel ray => huge t).
+                        lx === 0 ? 1e9 : 1 / lx, ly === 0 ? 1e9 : 1 / ly, lz === 0 ? 1e9 : 1 / lz, dist - 1e-4, hitBox[hit]))
+                            continue;
+                        const atten = ndl / (1 + 0.12 * dist2);
+                        directR += lightFlat[lo + 3] * atten;
+                        directG += lightFlat[lo + 4] * atten;
+                        directB += lightFlat[lo + 5] * atten;
+                    }
+                    // Indirect: previous grid at the hit point (temporal
+                    // feedback). Clamp after the blend, like sampleGIProbeGrid.
+                    let indR = 0;
+                    let indG = 0;
+                    let indB = 0;
+                    if (useIndirect) {
+                        const ndir = hitNormalDir[hit];
+                        for (let c = 0; c < 8; c++) {
+                            const w = hitCornerW[hit * 8 + c];
+                            if (w === 0)
+                                continue;
+                            const src = (hitCorners[hit * 8 + c] * 6 + ndir) * 3;
+                            indR += w * probeIrr[src];
+                            indG += w * probeIrr[src + 1];
+                            indB += w * probeIrr[src + 2];
+                        }
+                        if (indR < 0)
+                            indR = 0;
+                        if (indG < 0)
+                            indG = 0;
+                        if (indB < 0)
+                            indB = 0;
+                    }
+                    radR =
+                        hitAlbedoOverPi[hit * 3] * (directR + indR) +
+                            hitEmissive[hit * 3];
+                    radG =
+                        hitAlbedoOverPi[hit * 3 + 1] * (directG + indG) +
+                            hitEmissive[hit * 3 + 1];
+                    radB =
+                        hitAlbedoOverPi[hit * 3 + 2] * (directB + indB) +
+                            hitEmissive[hit * 3 + 2];
+                }
+                const bBase = s * 9;
+                {
+                    const w = basisW[bBase + 0];
+                    a0 += radR * w;
+                    a1 += radG * w;
+                    a2 += radB * w;
+                }
+                {
+                    const w = basisW[bBase + 1];
+                    a3 += radR * w;
+                    a4 += radG * w;
+                    a5 += radB * w;
+                }
+                {
+                    const w = basisW[bBase + 2];
+                    a6 += radR * w;
+                    a7 += radG * w;
+                    a8 += radB * w;
+                }
+                {
+                    const w = basisW[bBase + 3];
+                    a9 += radR * w;
+                    a10 += radG * w;
+                    a11 += radB * w;
+                }
+                {
+                    const w = basisW[bBase + 4];
+                    a12 += radR * w;
+                    a13 += radG * w;
+                    a14 += radB * w;
+                }
+                {
+                    const w = basisW[bBase + 5];
+                    a15 += radR * w;
+                    a16 += radG * w;
+                    a17 += radB * w;
+                }
+                {
+                    const w = basisW[bBase + 6];
+                    a18 += radR * w;
+                    a19 += radG * w;
+                    a20 += radB * w;
+                }
+                {
+                    const w = basisW[bBase + 7];
+                    a21 += radR * w;
+                    a22 += radG * w;
+                    a23 += radB * w;
+                }
+                {
+                    const w = basisW[bBase + 8];
+                    a24 += radR * w;
+                    a25 += radG * w;
+                    a26 += radB * w;
+                }
+            }
+            acc.set([
+                a0,
+                a1,
+                a2,
+                a3,
+                a4,
+                a5,
+                a6,
+                a7,
+                a8,
+                a9,
+                a10,
+                a11,
+                a12,
+                a13,
+                a14,
+                a15,
+                a16,
+                a17,
+                a18,
+                a19,
+                a20,
+                a21,
+                a22,
+                a23,
+                a24,
+                a25,
+                a26,
+            ]);
+            const cBase = probe * 27;
+            if (blend <= 0) {
+                for (let i2 = 0; i2 < 27; i2++)
+                    coeffs[cBase + i2] = acc[i2];
+            }
+            else {
+                const keep = blend;
+                const fresh = 1 - blend;
+                for (let i2 = 0; i2 < 27; i2++)
+                    coeffs[cBase + i2] = keep * coeffs[cBase + i2] + fresh * acc[i2];
+            }
+        }
+        // Inside-geometry probes follow their valid neighbours so
+        // trilinear interpolation near surfaces stays sane.
+        for (let probe = 0; probe < probeCount; probe++) {
+            const n = fillCount[probe];
+            if (n === 0)
+                continue;
+            const cBase = probe * 27;
+            for (let i2 = 0; i2 < 27; i2++) {
+                let sum = 0;
+                for (let j = 0; j < n; j++)
+                    sum += coeffs[fillNeighbours[probe * 6 + j] * 27 + i2];
+                coeffs[cBase + i2] = sum / n;
+            }
+        }
+        stats.shadowRays = shadowRays;
+        stats.hitsShaded = hitsShaded;
+        stats.version = (grid.version ?? 0) + 1;
+        grid.version = stats.version;
+    }
+    function solveSynchronously() {
+        for (let bounce = 0; bounce < bounces; bounce++)
+            relight(0, probeCount, 0, bounce > 0);
+        cursor = 0;
+    }
+    function setLights(lights) {
+        lightCount = lights.length;
+        lightFlat = new Float32Array(lightCount * 6);
+        lights.forEach((light, i) => {
+            lightFlat.set([
+                light.position[0],
+                light.position[1],
+                light.position[2],
+                light.color[0] * light.intensity,
+                light.color[1] * light.intensity,
+                light.color[2] * light.intensity,
+            ], i * 6);
+        });
+        stats.lightCount = lightCount;
+    }
+    capture(input.boxes);
+    setLights(input.lights ?? (input.light ? [input.light] : []));
+    solveSynchronously();
     return {
-        origin: [input.origin[0], input.origin[1], input.origin[2]],
-        spacing: [input.spacing[0], input.spacing[1], input.spacing[2]],
-        dims: [dx, dy, dz],
-        coefficients,
-        bounces,
+        grid,
+        stats,
+        setLights,
+        update(dtSeconds) {
+            const t0 = giNow();
+            // Hysteresis is specified per 60 Hz frame; scale to dt so
+            // the time constant is frame-rate independent.
+            const frames = Math.min(8, Math.max(0.05, (dtSeconds ?? 1 / 60) * 60));
+            // With amortization a probe is revisited every
+            // probeCount/probesPerFrame frames; scale the blend so its
+            // wall-clock time constant is unchanged.
+            const blend = hysteresis ** (frames * (probeCount / probesPerFrame));
+            relight(cursor, probesPerFrame, blend, true);
+            cursor = (cursor + probesPerFrame) % probeCount;
+            stats.probesUpdated = probesPerFrame;
+            stats.updateMs = giNow() - t0;
+            return stats;
+        },
+        refreshCapture(boxes) {
+            if (boxes.length === 0)
+                throw new Error("refreshCapture: no capture boxes");
+            capture(boxes);
+            solveSynchronously();
+            stats.probesUpdated = probeCount;
+            return stats;
+        },
     };
+}
+/**
+ * Bake a probe grid from scene geometry under one static light.
+ * Implemented through the dynamic capture+relight path (capture
+ * once, synchronous multi-bounce solve), so bake and real-time
+ * relight agree by construction. Deterministic Fibonacci sampling.
+ */
+export function bakeGIProbeGrid(input) {
+    return createGIProbeGrid({
+        boxes: input.boxes,
+        light: input.light,
+        origin: input.origin,
+        spacing: input.spacing,
+        dims: input.dims,
+        ...(input.bounces !== undefined ? { bounces: input.bounces } : {}),
+        ...(input.samples !== undefined ? { samples: input.samples } : {}),
+        ...(input.envRadiance !== undefined
+            ? { envRadiance: input.envRadiance }
+            : {}),
+        hysteresis: 0,
+    }).grid;
 }
 /**
  * Trilinear probe-grid irradiance for a surface point + normal.
@@ -2532,8 +3016,9 @@ export function packGIProbeTexture(grid) {
 // Shared helpers for the M2 demos (#158): math (mat4, vec), cube/ground
 // geometry, gradient environment (equirect/cubemap mip chain, SH2 probes),
 // and SSAO kernel. Extracted verbatim from the per-demo copies — behaviour
-// unchanged except cubeGeometry's -Y face now uses the geometrically correct
-// corner order (was a stray y=+h vertex in the ssao/combined copies) and
+// unchanged except cubeGeometry's -Y face corner order (a stray y=+h
+// vertex in the ssao/combined copies, then a non-perimeter order whose
+// second triangle wound +Y — fixed to mirror primitives.ts) and
 // sampleSH2 takes a unit vector (probes copy re-normalised redundantly).
 /** Per-face debug colours for the unit cube. */
 export const FACE_COLORS = {
@@ -2668,10 +3153,15 @@ export function cubeGeometry(h) {
         [
             "-Y",
             [0, -1, 0],
+            // Perimeter order, CCW from below (mirrors primitives.ts
+            // createBoxGeometry). The old order [h,-h,-h],[h,-h,h],
+            // [-h,-h,-h],[-h,-h,h] was not perimeter: its second triangle
+            // crossed +Y against the stored -Y normal and was backface-
+            // culled from below — Brady's missing bottom-face triangle.
             [
+                [-h, -h, -h],
                 [h, -h, -h],
                 [h, -h, h],
-                [-h, -h, -h],
                 [-h, -h, h],
             ],
         ],

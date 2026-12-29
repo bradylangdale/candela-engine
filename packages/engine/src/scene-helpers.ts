@@ -11,8 +11,9 @@
 // Shared helpers for the M2 demos (#158): math (mat4, vec), cube/ground
 // geometry, gradient environment (equirect/cubemap mip chain, SH2 probes),
 // and SSAO kernel. Extracted verbatim from the per-demo copies — behaviour
-// unchanged except cubeGeometry's -Y face now uses the geometrically correct
-// corner order (was a stray y=+h vertex in the ssao/combined copies) and
+// unchanged except cubeGeometry's -Y face corner order (a stray y=+h
+// vertex in the ssao/combined copies, then a non-perimeter order whose
+// second triangle wound +Y — fixed to mirror primitives.ts) and
 // sampleSH2 takes a unit vector (probes copy re-normalised redundantly).
 
 /** Per-face debug colours for the unit cube. */
@@ -157,10 +158,15 @@ export function cubeGeometry(h) {
     [
       "-Y",
       [0, -1, 0],
+      // Perimeter order, CCW from below (mirrors primitives.ts
+      // createBoxGeometry). The old order [h,-h,-h],[h,-h,h],
+      // [-h,-h,-h],[-h,-h,h] was not perimeter: its second triangle
+      // crossed +Y against the stored -Y normal and was backface-
+      // culled from below — Brady's missing bottom-face triangle.
       [
+        [-h, -h, -h],
         [h, -h, -h],
         [h, -h, h],
-        [-h, -h, -h],
         [-h, -h, h],
       ],
     ],

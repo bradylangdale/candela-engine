@@ -117,11 +117,14 @@ export interface SubmissionScene {
 }
 
 /**
- * Baked GI probe grid (#234, see gi.ts bakeGIProbeGrid): direct
+ * GI probe grid (#234 bake / dynamic relight, see gi.ts): direct
  * point light (`light`) plus trilinearly interpolated SH2 probe
  * irradiance. `coefficients` is probes x 27 floats, x-fastest;
- * the renderer packs it into a float data texture once per grid
- * object. Intensity 0 = direct-only (the GI-off comparison).
+ * the renderer packs it into a float data texture per grid object
+ * and re-uploads whenever `version` changes (dynamic grids mutate
+ * coefficients in place and bump `version` every relight; a static
+ * bake leaves it absent and uploads once). Intensity 0 =
+ * direct-only (the GI-off comparison).
  */
 export interface SubmissionGI {
   /** Position of probe (0,0,0). */
@@ -134,6 +137,9 @@ export interface SubmissionGI {
   coefficients: Float32Array;
   /** GI intensity multiplier; 1 when omitted. */
   intensity?: number;
+  /** Coefficient version: bump after mutating `coefficients` in
+   *  place so the renderer re-uploads the data texture. */
+  version?: number;
 }
 
 /** PBR scene lighting: point-light cluster, env, fill directional. */
@@ -837,6 +843,7 @@ class WebGL2Renderer implements EngineRenderer {
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
   private envTextures = new WeakMap<object, any>();
   private giTextures = new WeakMap<object, any>();
+  private giVersions = new WeakMap<object, number>();
   private dummyGi: any;
   private depthProgram: any;
   private depthUniforms = new Map<string, any>();
@@ -885,8 +892,10 @@ class WebGL2Renderer implements EngineRenderer {
   }
 
   /** GI probe-grid data texture (#234): 9 x probeCount RGBA32F.
-   *  Cached per grid object; dummy 9x1 when the scene has no GI so
-   *  the sampler never shares unit 0 with the env cube. */
+   *  Cached per grid object, re-uploaded when `gi.version` changes
+   *  (dynamic relight mutates coefficients in place); dummy 9x1
+   *  when the scene has no GI so the sampler never shares unit 0
+   *  with the env cube. */
   private giTexture(gi: SubmissionGI | undefined) {
     const gl = this.gl;
     if (!this.dummyGi) {
@@ -910,7 +919,7 @@ class WebGL2Renderer implements EngineRenderer {
     }
     if (!gi) return this.dummyGi;
     let tex = this.giTextures.get(gi);
-    if (tex) return tex;
+    if (tex && this.giVersions.get(gi) === (gi.version ?? 0)) return tex;
     const probeCount = gi.dims[0] * gi.dims[1] * gi.dims[2];
     const data = new Float32Array(9 * probeCount * 4);
     for (let probe = 0; probe < probeCount; probe++)
@@ -921,7 +930,7 @@ class WebGL2Renderer implements EngineRenderer {
         data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
         data[dst + 3] = 1;
       }
-    tex = gl.createTexture();
+    if (!tex) tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(
       gl.TEXTURE_2D,
@@ -939,6 +948,7 @@ class WebGL2Renderer implements EngineRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.giTextures.set(gi, tex);
+    this.giVersions.set(gi, gi.version ?? 0);
     return tex;
   }
 
@@ -1322,6 +1332,7 @@ class WebGPURenderer implements EngineRenderer {
   private envSampler: any;
   private dummyEnv: any;
   private giTextures = new WeakMap<object, any>();
+  private giVersions = new WeakMap<object, number>();
   private dummyGi: any;
   private lastScene: SubmissionScene | null = null;
   private lastError: string | null = null;
@@ -1622,7 +1633,8 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
   }
 
   /** GI probe-grid data texture (#234): 9 x probeCount rgba32float,
-   *  cached per grid object; dummy 9x1 without GI. */
+   *  cached per grid object, re-uploaded when `gi.version` changes
+   *  (dynamic relight); dummy 9x1 without GI. */
   private giTexture(gi: SubmissionGI | undefined) {
     if (!this.dummyGi) {
       this.dummyGi = this.device.createTexture({
@@ -1639,7 +1651,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
     }
     if (!gi) return this.dummyGi;
     let tex = this.giTextures.get(gi);
-    if (tex) return tex;
+    if (tex && this.giVersions.get(gi) === (gi.version ?? 0)) return tex;
     const probeCount = gi.dims[0] * gi.dims[1] * gi.dims[2];
     const data = new Float32Array(9 * probeCount * 4);
     for (let probe = 0; probe < probeCount; probe++)
@@ -1650,11 +1662,12 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
         data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
         data[dst + 3] = 1;
       }
-    tex = this.device.createTexture({
-      size: [9, probeCount],
-      format: "rgba32float",
-      usage: 0x04 | 0x02,
-    });
+    if (!tex)
+      tex = this.device.createTexture({
+        size: [9, probeCount],
+        format: "rgba32float",
+        usage: 0x04 | 0x02,
+      });
     this.device.queue.writeTexture(
       { texture: tex },
       data,
@@ -1662,6 +1675,7 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
       [9, probeCount, 1],
     );
     this.giTextures.set(gi, tex);
+    this.giVersions.set(gi, gi.version ?? 0);
     return tex;
   }
 
@@ -2206,10 +2220,13 @@ function boxPositions(h: number): { data: Float32Array; indices: Uint16Array } {
     ],
     [
       [0, -1, 0],
+      // Perimeter order, CCW from below — same -Y fix as
+      // scene-helpers cubeGeometry (non-perimeter order wound the
+      // second triangle +Y, backface-culled from below).
       [
+        [-h, -h, -h],
         [h, -h, -h],
         [h, -h, h],
-        [-h, -h, -h],
         [-h, -h, h],
       ],
     ],
