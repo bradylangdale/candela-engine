@@ -24,11 +24,10 @@
 //   python3 scripts/build-docs.py --out _site
 //   node scripts/static-demo-check.mjs --site _site [--out static-demo-check.json]
 // No repo dependency: puppeteer-core + preinstalled Chrome (CHROME_PATH).
-import { createServer } from 'node:http';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, serveDir } from './harness.mjs';
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm', '.gltf': 'application/json', '.bin': 'application/octet-stream', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg' };
 
@@ -112,26 +111,18 @@ async function main() {
   demos.sort();
   undiscovered.sort();
 
-  // Strict static server: exact file, or index.html for a trailing-slash
-  // directory URL (Pages behaviour). No extensionless resolution.
-  const server = createServer((req, res) => {
-    const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '');
-    let file = join(site, urlPath);
-    if (urlPath.endsWith('/')) file = join(file, 'index.html');
-    if (!file.startsWith(site) || !existsSync(file) || statSync(file).isDirectory()) {
-      res.writeHead(404); res.end('not found'); return;
-    }
-    res.writeHead(200, { 'Content-Type': MIME['.' + file.split('.').pop()] || 'application/octet-stream' });
-    res.end(readFileSync(file));
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  // #254 batch 5: shared harness server (was a hand-rolled
+  // createServer). serveDir is strict — exact file, or index.html
+  // for a trailing-slash directory URL (Pages behaviour) — no
+  // extensionless resolution.
+  const served = await serveDir(site);
+  const base = served.base;
 
   async function checkDemo(browser, path) {
     const rel = path.slice(join(site, 'demos').length + 1).replaceAll('\\', '/');
     const entry = { demo: `demos/${rel}`, ok: false, failures: [], out: null, lumenKeys: [] };
     const page = await browser.newPage();
-    const pageErrors = [];
+    const pageErrors = collectPageErrors(page);
     const badRequests = [];
     // Any local request is gate-fatal except the known data fallbacks:
     // demos fetch .gltf/.bin by design (smoke tries
@@ -143,7 +134,6 @@ async function main() {
       const pathOnly = u.split(/[?#]/)[0];
       return !/\.(gltf|bin)$/.test(pathOnly) && !pathOnly.endsWith('favicon.ico');
     };
-    page.on('pageerror', (e) => pageErrors.push(String(e.message || e)));
     page.on('requestfailed', (r) => {
       if (r.url().startsWith(base) && isFatalRequest(r.url())) badRequests.push(`${r.url()} (${r.failure()?.errorText || 'failed'})`);
     });
@@ -207,7 +197,7 @@ async function main() {
     console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${r.demo}${r.failures.length ? ' — ' + r.failures.join('; ') : ''}`);
   }
   await browser.close();
-  server.close();
+  await served.close();
   const record = { when: new Date().toISOString(), site, demos: results, ok: results.length > 0 && results.every((r) => r.ok) };
   writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
   console.log(`static-demo-check: ${results.filter((r) => r.ok).length}/${results.length} demos ok`);
