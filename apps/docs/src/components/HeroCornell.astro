@@ -66,13 +66,13 @@
       { min: [-1.25, 0, -1.1], max: [-0.45, 1.7, -0.3], albedo: PALE },
       { min: [0.45, 0, -0.55], max: [1.25, 0.8, 0.25], albedo: PALE },
       { min: [-0.55, 2.94, -0.55], max: [0.55, 3, 0.55], albedo: PALE,
-        emissive: [0.98, 0.97, 0.95] },
+        emissive: [0.98, 0.69, 0.71] },
     ];
     const settings = {
       giOn: true,
       shadowsOn: true,
       animate: !still,
-      lightColor: [1, 0.98, 0.96],
+      lightColor: [1, 0.70, 0.72],
       lightIntensity: 1.7,
       lightPosition: [0, 2.55, 0.6],
     };
@@ -99,7 +99,7 @@
         model: engine.multiply(
           engine.translation(...settings.lightPosition),
           engine.scale(0.14, 0.14, 0.14)),
-        color: [1, 1, 1],
+        color: [1, 0.70, 0.72],
         emissive: settings.lightColor.map((v) => v * 1.4),
       };
       meshes.push(marker);

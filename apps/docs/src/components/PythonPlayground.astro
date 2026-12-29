@@ -99,7 +99,7 @@ const highlighted = highlightCode(code, 'python');
 
     let objects = [];
     let bodies = [];
-    let light = { intensity: 1, color: [1, 1, 1], position: [0, 2, 0] };
+    let light = { intensity: 1, color: [1, 0.70, 0.72], position: [0, 2, 0] };
     let runCount = 0;
     let tickCount = 0;
     let running = false;
@@ -131,7 +131,7 @@ const highlighted = highlightCode(code, 'python');
       'candela.scene.clear()',
       'candela.physics.clear()',
       'candela.light.set_intensity(1.0)',
-      'candela.light.set_color((1.0, 1.0, 1.0))',
+      'candela.light.set_color((1.0, 0.70, 0.72))',
       'candela.light.set_position((0.0, 2.0, 0.0))',
     ].join('\n');
 

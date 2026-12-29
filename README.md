@@ -37,7 +37,7 @@ candela.physics.add_body("sphere", [0.45], position=(1.6, 3.5, 0.0),
                          restitution=0.7)
 
 # One point source, orbiting. Edit the colour and hit Run.
-candela.light.set_color((1.0, 0.98, 0.96))
+candela.light.set_color((1.0, 0.70, 0.72))
 candela.light.set_intensity(2.6)
 
 _state = {"t": 0.0}
@@ -90,7 +90,7 @@ function frame(dt: number) {
     ],
     viewProj, cameraPosition: eye,
     clearColor: [0, 0, 0, 1], shading: "lit", ambient: 0.16,
-    light: { position: [3, 2.4, 0], color: [1, 0.98, 0.96],
+    light: { position: [3, 2.4, 0], color: [1, 0.70, 0.72],
              intensity: 2.6, shadow: true },
   });
 }

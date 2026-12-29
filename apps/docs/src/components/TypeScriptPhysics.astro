@@ -135,7 +135,7 @@ const highlighted = highlightCode(code.replace(/\n$/, ''), 'ts');
         const stats = renderer.render({
           meshes, viewProj: vp, cameraPosition: eye,
           clearColor: [0, 0, 0, 1], shading: 'lit', ambient: 0.16,
-          light: { position: lightPos, color: [1, 0.98, 0.96],
+          light: { position: lightPos, color: [1, 0.70, 0.72],
             intensity: 2.6, shadow: shadowOpts(16) },
         });
         frame++;
