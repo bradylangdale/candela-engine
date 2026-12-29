@@ -8,29 +8,20 @@
 // probes, 6 cascades, checksum ok, up > down), and that a sample
 // pixel readback actually contains non-background colour.
 //   node scripts/m2-demo-check.mjs [--out m2-demo-check.json]
-import { createServer } from 'node:http';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, opt, serveRepo } from './harness.mjs';
 
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1] : 'm2-demo-check.json';
+const out = opt('out', 'm2-demo-check.json');
 const minFrames = 30, timeoutMs = 30000, webgpuTimeoutMs = 120000;
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json' };
-const server = createServer((req, res) => {
-  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 1: shared harness server/opt/pageerror (was own MIME table + server).
+const served = await serveRepo();
+const base = served.base;
 
 async function runLane(browser, api, timeout) {
   const entry = { api, ok: false, failures: [], candela: null, bake: null, sample: null };
   const page = await browser.newPage();
+  const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout }, minFrames);
@@ -65,6 +56,7 @@ async function runLane(browser, api, timeout) {
     entry.sample.brightPixels = bright;
     if (bright < 100) entry.failures.push(`bright pixels=${bright} < 100 (scene not rendering?)`);
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
   entry.ok = entry.failures.length === 0;
   return entry;
@@ -75,7 +67,7 @@ let wg;
 try { wg = await runLane(webgl2, 'webgl2', timeoutMs); } finally { await webgl2.close(); }
 const webgpu = await puppeteer.launch(launchOptions('webgpu-vulkan', process.env.CHROME_PATH));
 let wgp;
-try { wgp = await runLane(webgpu, 'webgpu', webgpuTimeoutMs); } finally { await webgpu.close(); server.close(); }
+try { wgp = await runLane(webgpu, 'webgpu', webgpuTimeoutMs); } finally { await webgpu.close(); await served.close(); }
 const record = { when: new Date().toISOString(), url: `${base}/apps/web/m2-demo.html`, webgl2: wg, webgpu: wgp, ok: wg.ok && wgp.ok };
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record, null, 2));

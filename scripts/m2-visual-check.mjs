@@ -33,17 +33,13 @@
 //   git-ignored scratch — screenshots live in the PR, not the repo).
 // Needs: npm install --no-save --no-package-lock puppeteer-core pixelmatch pngjs
 // Chrome via CHROME_PATH or the harness profile resolution.
-import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
-import { launchOptions } from './harness.mjs';
+import { join } from 'node:path';
+import { collectPageErrors, hasFlag as hasFlagH, launchOptions, opt as optH, serveRepo } from './harness.mjs';
 
 const args = process.argv.slice(2);
-const opt = (name, dflt) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] ? args[i + 1] : dflt;
-};
-const has = (name) => args.includes(`--${name}`);
+const opt = (name, dflt) => optH(name, dflt, args);
+const has = (name) => hasFlagH(name, args);
 const laneArg = opt('lane', 'all');
 const apiArg = opt('api', 'all');
 const goldenDir = opt('golden-dir', 'tests/visual/golden');
@@ -78,18 +74,10 @@ try {
   process.exit(2);
 }
 
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
-  '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg',
-  '.css': 'text/css', '.svg': 'image/svg+xml' };
-const server = createServer((req, res) => {
-  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 4: shared harness server (serveRepo is exact-file only,
+// GitHub Pages parity).
+const served = await serveRepo();
+const base = served.base;
 
 // Compare two PNG buffers; returns {ratio, pixels, total, diffBuffer}.
 function diffPng(aBuf, bBuf) {
@@ -118,16 +106,17 @@ async function capture(browser, api, lane) {
   await page.setViewport(LANES[lane].viewport);
   const timeout = api === 'webgpu' ? webgpuTimeoutMs : timeoutMs;
   const entry = { name: `m2-${api}-${lane}`, api, lane, viewport: LANES[lane].viewport,
-                  ok: false, failures: [], candela: null, bake: null, sample: null };
+                  ok: false, failures: [], lumen: null, bake: null, sample: null };
+  const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/m2-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}${lane === 'phone' ? `${api === 'webgpu' ? '&' : '?'}canvas=390x844` : ''}`,
                     { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError),
                                { timeout }, minFrames);
     const frameBefore = await page.evaluate(() => window.__candelaFrame ?? 0);
-    entry.candela = await page.evaluate(() => window.__candela);
+    entry.lumen = await page.evaluate(() => window.__candela);
     entry.bake = await page.evaluate(() => window.__candelaBake ?? null);
-    const L = entry.candela || {};
+    const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     const expectDraws = api === 'webgpu' ? 9 : 8; // +1 AO pass on WebGPU (engine counts 2 scene + 6 cascade + 1 AO)
     if (L.drawCalls !== expectDraws) entry.failures.push(`drawCalls=${L.drawCalls} != ${expectDraws}`);
@@ -186,6 +175,7 @@ async function capture(browser, api, lane) {
   } catch (e) {
     entry.failures.push(`exception: ${e.message}`);
   }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
   return entry;
 }
@@ -201,12 +191,12 @@ for (const api of apis) {
       const goldenPath = join(goldenDir, `m2-${api}-${lane}.png`);
       const actualPath = join(outDir, `m2-${api}-${lane}-actual.png`);
       const entry = { name: `m2-${api}-${lane}`, api, lane, viewport: LANES[lane].viewport,
-                      ok: false, failures: [], candela: null, bake: null, sample: null,
+                      ok: false, failures: [], lumen: null, bake: null, sample: null,
                       diffRatio: null, diffPixels: null, totalPixels: null,
                       stabilityRatio: null, actual: actualPath, golden: goldenPath,
                       expected: null, diff: null, updateGolden: updateGolden || null };
       const first = await capture(browser, api, lane);
-      entry.candela = first.candela;
+      entry.lumen = first.lumen;
       entry.bake = first.bake;
       entry.sample = first.sample;
       entry.failures.push(...first.failures);
@@ -260,7 +250,7 @@ for (const api of apis) {
     await browser.close();
   }
 }
-server.close();
+await served.close();
 const record = { when: new Date().toISOString(), url: `${base}/apps/web/m2-demo.html`, updateGolden, threshold,
                  maxDiffRatio, results,
                  ok: results.length > 0 && results.every((r) => r.ok) };

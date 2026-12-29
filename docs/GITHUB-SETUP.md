@@ -1,12 +1,12 @@
 # GitHub setup: two accounts, protected main
 
-Goal: **Brady** owns the repo and reviews. **Agent** (`lumen-engine-agent`)
+Goal: **Brady** owns the repo and reviews. **Agent** (`candela-engine-agent`)
 opens issues, branches, and PRs. Nobody pushes to `main` directly —
 not even the owner. Every change is: branch → PR → 1 approval → merge.
 
 ## 1. Create the agent account (2 min, in a private/incognito window)
 
-1. https://github.com/signup — username: **`lumen-engine-agent`**
+1. https://github.com/signup — username: **`candela-engine-agent`**
    (checked 2026-12-23: free; `candela-agent` is taken)
 2. Email: a distinct address/alias, e.g. `bradylangdale+agent@gmail.com`
    (Gmail `+agent` is treated as a separate mailbox — GitHub allows
@@ -51,7 +51,7 @@ Run once with Brady's token active:
 ```bash
 cd ~/candela-engine
 gh repo create candela-engine --public --description "WebGPU/WebGL2 3D engine with tiered GI, physics, and Python scripting" --license MIT --source . --push
-gh api -X PUT repos/{owner}/candela-engine/collaborators/lumen-engine-agent -f permission=write
+gh api -X PUT repos/{owner}/candela-engine/collaborators/candela-engine-agent -f permission=write
 ```
 
 Then protect `main` (via API — `gh` has no branch-protection verb):

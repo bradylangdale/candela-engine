@@ -91,3 +91,26 @@ chosen, awaiting Brady's sign-off; **Accepted** = locked.
 - Issues + Projects (board) + Milestones + labels + PR templates
   + Actions CI. `docs/` holds the narrative (scope/ADRs/roadmap);
   GitHub holds the tasks. No external PM tool until the team > 1.
+
+## ADR-009 — Phase 4: virtualized geometry + radiance-cache GI (Nanite/Lumen-like)
+- **Status:** Proposed (Brady direction 2026-12-29: "our own unreal
+  engine 5 nanite+lumen like system"; architecture + roadmap only,
+  no implementation authorized by this ADR alone)
+- Full design: [PHASE4-VIRTUALIZED-GEOMETRY-GI.md](PHASE4-VIRTUALIZED-GEOMETRY-GI.md).
+  Geometry: offline cluster DAG (~128-tri meshlets, screen-space
+  error cut, paged streaming); GPU culling + HZB + indirect draws
+  on Tier 2, CPU selection on Tier 1/0; hardware raster first,
+  software rasterizer is an evaluation slice with kill criteria.
+  GI: existing DDGI-style probe grid gains depth/visibility
+  (Chebyshev, kills light leak), then Tier 2 compute re-trace
+  against mesh distance fields into an octahedral radiance cache
+  (dynamic emissive + sky), screen-space cache, probe/SSR glossy;
+  WebGL2 ceiling stays CPU cached-hit relighting. Sponza is the
+  proving ground; targets (60 fps 1080p Tier 2, ≤750k drawn of
+  ~3.75M source triangles, GI ≤1.5 ms) are targets to measure
+  against, not results. Amends ADR-008's ≤1024-probe budget for
+  Tier 2 only (≤8192 in cascades). ADR-003 stands: no full path
+  tracing, no hardware-RT assumption.
+- Alternatives rejected: conventional LOD/instancing as the
+  destination, baked-only GI, screen-space-only GI, waiting for
+  WebGPU ray tracing/mesh shaders (see companion doc §10).

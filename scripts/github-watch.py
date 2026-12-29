@@ -11,7 +11,7 @@ Ignores: comments by bradylangdale-agent (my own replies loop).
 import argparse, json, subprocess, sys
 from pathlib import Path
 
-REPO = "bradylangdale/lumen-engine"
+REPO = "bradylangdale/candela-engine"
 STATE = Path.home() / "AppData/Local/hermes/cache/scratch/github-watch-state.json"
 GH = str(Path.home() / "AppData/Local/hermes/bin/gh.exe")
 

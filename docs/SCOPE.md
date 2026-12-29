@@ -74,7 +74,7 @@ Stretch (post-v1): compute GI pass, editor MVP, iOS, audio.
 ## Open questions (owner: Brady)
 
 1. Name: **Candela** (decided 2026-12-29, #266; repo rename
-   `lumen-engine` → `candela-engine` is Brady's Settings step).
+   `candela-engine` → `candela-engine` is Brady's Settings step).
 2. Python first: Pyodide (real CPython, heavy) vs MicroPython (light,
    subset)? Recommendation: Pyodide.
 3. Desktop shell: Tauri (Rust, ~10 MB) vs Electron (Node, heavier,

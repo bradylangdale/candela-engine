@@ -27,7 +27,7 @@ Status: scoped 2026-12-24, implemented in `.github/workflows/`.
 |---|---|
 | Last commit on `main` | `f93955a` — feat(ci/cd): docs build + GitHub Pages deploy (#7) |
 | CI runs | All green (CI `check` + `docs` jobs, run 51510927335 on PR #7) |
-| Pages | Enabled (`build_type: workflow`); live at https://bradylangdale.github.io/lumen-engine/ |
+| Pages | Enabled (`build_type: workflow`); live at https://bradylangdale.github.io/candela-engine/ |
 | Deploy job | Live — run 51510991942, `site.json` stamped with the full `main` SHA |
 
 ## CI — `.github/workflows/ci.yml`
@@ -51,11 +51,11 @@ contexts — keep them stable; renames require a protection update.
 Permissions: `pages: write`, `id-token: write`. Enable once with:
 
 ```bash
-gh api -X POST repos/bradylangdale/lumen-engine/pages \
+gh api -X POST repos/bradylangdale/candela-engine/pages \
   -f build_type=workflow
 ```
 
-URL: https://bradylangdale.github.io/lumen-engine/
+URL: https://bradylangdale.github.io/candela-engine/
 
 ## Android nightly — `.github/workflows/android-nightly.yml` (#57)
 

@@ -7,8 +7,7 @@ generated from packages/*/src/*.ts by starlight-typedoc). This script
 orchestrates that build, themes the demo/spike pages, and validates:
 
 1. Every internal href in every built HTML file resolves to a file in the
-   output tree (with the /lumen-engine base applied; #266: flip
-   BASE with astro.config.mjs base when Brady renames the repo).
+   output tree (with the /candela-engine base applied).
 2. Every demo/spike source exists and lands in the output tree.
 3. The API reference actually contains the package exports.
 4. Every export in packages/*/src/*.ts carries a JSDoc summary (TypeDoc
@@ -31,9 +30,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# Pages base follows repo name (#266): flip with astro.config.mjs
-# base + sync-content.mjs when Brady renames lumen-engine -> candela-engine.
-BASE = "/lumen-engine"
+# Pages base follows repo name (#266, renamed 2026-12-29); keep in
+# sync with astro.config.mjs base + sync-content.mjs.
+BASE = "/candela-engine"
 
 # (source, destination, title, description, issue)
 DEMOS = [
@@ -422,7 +421,7 @@ def main(argv=None):
     if not args.check:
         import json
         (out / "site.json").write_text(json.dumps({
-            "site": "https://bradylangdale.github.io/lumen-engine/",
+            "site": "https://bradylangdale.github.io/candela-engine/",
             "builtAt": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
             "pages": pages,
         }, indent=2))

@@ -10,7 +10,7 @@ skips the agent.
 import json, subprocess
 from pathlib import Path
 
-REPO = "bradylangdale/lumen-engine"
+REPO = "bradylangdale/candela-engine"
 GH = str(Path.home() / "AppData/Local/hermes/bin/gh.exe")
 
 

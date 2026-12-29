@@ -1,6 +1,6 @@
 # Project management
 
-Setup: GitHub only — repo `bradylangdale/lumen-engine` (→
+Setup: GitHub only — repo `bradylangdale/candela-engine` (→
 `candela-engine` when Brady renames it in Settings, #266), Issues,
 Projects board,
 Milestones (M0–M6), labels, and Actions CI. `docs/` is the narrative
@@ -69,7 +69,7 @@ double-encodes `-f` values and the API wants `restrictions: null`):
 #   "contexts":["check","docs","docker"]},
 #   "required_pull_request_reviews":{"required_approving_review_count":1},
 #   "enforce_admins":false,"restrictions":null}
-gh api -X PUT repos/bradylangdale/lumen-engine/branches/main/protection \
+gh api -X PUT repos/bradylangdale/candela-engine/branches/main/protection \
   --input protection.json
 ```
 

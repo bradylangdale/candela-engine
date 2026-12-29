@@ -36,16 +36,13 @@
 //   git-ignored scratch — screenshots live in the PR, not the repo).
 // Needs: npm install --no-save --no-package-lock puppeteer-core pixelmatch pngjs
 // Chrome via CHROME_PATH or the usual candidate list.
-import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { join } from 'node:path';
+import { collectPageErrors, hasFlag as hasFlagH, launchOptions, opt as optH, serveRepo } from './harness.mjs';
 
 const args = process.argv.slice(2);
-const opt = (name, dflt) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] ? args[i + 1] : dflt;
-};
-const has = (name) => args.includes(`--${name}`);
+const opt = (name, dflt) => optH(name, dflt, args);
+const has = (name) => hasFlagH(name, args);
 const laneArg = opt('lane', 'all');
 const goldenDir = opt('golden-dir', 'tests/visual/golden');
 const outDir = opt('out-dir', 'visual-check');
@@ -74,29 +71,11 @@ try {
   process.exit(2);
 }
 
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
-  '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg',
-  '.css': 'text/css', '.svg': 'image/svg+xml' };
-const server = createServer((req, res) => {
-  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 4: shared harness server (serveRepo is exact-file only,
+// GitHub Pages parity).
+const served = await serveRepo();
+const base = served.base;
 const url = `${base}/apps/web/demo.html`;
-
-const chromeCandidates = [
-  process.env.CHROME_PATH, 'google-chrome-stable', 'google-chrome',
-  'chromium-browser', 'chromium', '/usr/bin/google-chrome-stable',
-  '/usr/bin/google-chrome', '/usr/bin/chromium-browser', '/usr/bin/chromium',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-].filter(Boolean);
-const executablePath = chromeCandidates.find((p) => existsSync(p))
-  || chromeCandidates.find((p) => !p.includes('/') && !p.includes('\\'))
-  || chromeCandidates[0];
 
 // Compare two PNG buffers; returns {ratio, pixels, total, diffBuffer}.
 function diffPng(aBuf, bBuf) {
@@ -148,7 +127,8 @@ async function capture(browser, lane) {
   const spec = LANES[lane];
   const page = await browser.newPage();
   await page.setViewport(spec.viewport);
-  const entry = { name: lane, viewport: spec.viewport, ok: false, failures: [], candela: null };
+  const entry = { name: lane, viewport: spec.viewport, ok: false, failures: [], lumen: null };
+  const pageErrors = collectPageErrors(page);
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForFunction((n) => window.__candelaFrame >= n, { timeout: timeoutMs }, minFrames);
@@ -157,8 +137,8 @@ async function capture(browser, lane) {
     const frameBefore = await page.evaluate(() => window.__candelaFrame);
     await page.evaluate((v) => window.__candelaSetCamera(v.azimuth, v.polar, v.distance), THREE_FACE_VIEW);
     await page.waitForFunction((n) => window.__candelaFrame > n, { timeout: timeoutMs }, frameBefore + 5);
-    entry.candela = await page.evaluate(() => window.__candela);
-    const L = entry.candela || {};
+    entry.lumen = await page.evaluate(() => window.__candela);
+    const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (!(L.fps > 0)) entry.failures.push(`fps=${L.fps} not >0`);
     if (L.drawCalls !== 4) entry.failures.push(`drawCalls=${L.drawCalls} != 4`);
@@ -178,28 +158,24 @@ async function capture(browser, lane) {
   } catch (e) {
     entry.failures.push(`exception: ${e.message}`);
   }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
   return entry;
 }
 
 const results = [];
-const browser = await puppeteer.launch({
-  executablePath, headless: true,
-  args: ['--no-sandbox', '--disable-gpu', '--use-angle=swiftshader',
-         '--enable-unsafe-swiftshader', '--enable-unsafe-webgpu',
-         '--window-size=1280,800'],
-});
+const browser = await puppeteer.launch(launchOptions('webgl2', undefined, '1280,800'));
 try {
   const lanes = laneArg === 'all' ? ['desktop', 'phone'] : [laneArg];
   for (const lane of lanes) {
     const goldenPath = join(goldenDir, `${lane}.png`);
     const actualPath = join(outDir, `${lane}-actual.png`);
     const entry = { name: lane, viewport: LANES[lane].viewport, ok: false, failures: [],
-                    candela: null, diffRatio: null, diffPixels: null, totalPixels: null,
+                    lumen: null, diffRatio: null, diffPixels: null, totalPixels: null,
                     stabilityRatio: null, actual: actualPath, golden: goldenPath,
                     expected: null, diff: null, updateGolden: updateGolden || null };
     const first = await capture(browser, lane);
-    entry.candela = first.candela;
+    entry.lumen = first.lumen;
     entry.faceTones = first.faceTones ?? null;
     entry.failures.push(...first.failures);
     if (!first.png) {
@@ -251,7 +227,7 @@ try {
   }
 } finally {
   await browser.close();
-  server.close();
+  await served.close();
 }
 const record = { when: new Date().toISOString(), url, updateGolden, threshold,
                  maxDiffRatio, results,

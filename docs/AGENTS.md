@@ -1,6 +1,6 @@
 # Three-agent workflow
 
-Three Hermes agents work `bradylangdale/lumen-engine`; PM gives
+Three Hermes agents work `bradylangdale/candela-engine`; PM gives
 final approval after the reviewer thumbs up, in Brady's place
 unless unsure. All act as `bradylangdale-agent` on GitHub — the
 split is by prompt (skills), not by login.

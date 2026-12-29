@@ -7,33 +7,23 @@
 // per-tick overhead < 1 ms, warm second load reported, error drain
 // clean apart from the deliberate error leg.
 //   node scripts/m4-demo-check.mjs [--out m4-demo-check.json]
-import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, opt, REPO_ROOT, serveRepo } from './harness.mjs';
 
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1] : 'm4-demo-check.json';
-const profile = process.argv.includes('--profile')
-  ? process.argv[process.argv.indexOf('--profile') + 1] : 'webgl2';
+const out = opt('out', 'm4-demo-check.json');
+const profile = opt('profile', 'webgl2');
 const timeoutMs = 120000; // Pyodide CDN load is the long pole
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.py': 'text/plain', '.wasm': 'application/wasm' };
-const server = createServer((req, res) => {
-  const reqPath = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '');
-  // gate page fetches sibling .py files; serve them from examples/ here
-  if (['physics-sandbox.py', 'light-playground.py'].includes(reqPath.split('/').pop())) {
-    const ex = join(root, 'examples', reqPath.split('/').pop());
-    if (existsSync(ex)) { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(readFileSync(ex)); return; }
-  }
-  const path = normalize(join(root, reqPath));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 3: shared harness server. The gate page fetches bare
+// 'physics-sandbox.py' / 'light-playground.py' relative to
+// /apps/web/, but they live in examples/ — alias them (was a
+// special case in the hand-rolled server).
+const served = await serveRepo({ aliases: {
+  '/apps/web/physics-sandbox.py': join(REPO_ROOT, 'examples', 'physics-sandbox.py'),
+  '/apps/web/light-playground.py': join(REPO_ROOT, 'examples', 'light-playground.py'),
+} });
+const base = served.base;
 
 async function runOnce() {
   const record = { url: `${base}/apps/web/m4-demo.html`, profile, ok: false, failures: [], report: null };
@@ -42,9 +32,10 @@ const fail = (msg) => record.failures.push(msg);
 const browser = await puppeteer.launch(launchOptions(profile));
 try {
   const page = await browser.newPage();
-  // Offline/sandboxed runners: CANDELA_PYODIDE_DIR points at a local
+  const pageErrors = collectPageErrors(page);
+  // Offline/sandboxed runners: LUMEN_PYODIDE_DIR points at a local
   // pyodide npm package; CDN requests are served from it (#217).
-  const pyodideDir = process.env.CANDELA_PYODIDE_DIR;
+  const pyodideDir = process.env.LUMEN_PYODIDE_DIR;
   if (pyodideDir) {
     await page.setRequestInterception(true);
     page.on('request', (req) => {
@@ -122,6 +113,7 @@ try {
   if (r.lane !== expectedLane) fail(`lane=${r.lane} != ${expectedLane} (profile ${profile})`);
   if (!(typeof r.drawCalls === 'number' && r.drawCalls > 0)) fail(`drawCalls=${r.drawCalls}`);
   if (!(typeof r.fps === 'number' && r.fps > 0)) fail(`fps=${r.fps}`);
+  if (pageErrors.length) fail(`pageerror: ${pageErrors.join('; ')}`);
 } finally {
   await browser.close();
 }
@@ -162,6 +154,7 @@ if (!record.ok && record.failures.length > 0
 }
 
 writeFileSync(out, JSON.stringify(record, null, 2));
+await served.close();
 console.log(JSON.stringify({ ok: record.ok, failures: record.failures, canvasNonBgPixels: record.canvasNonBgPixels, retried: record.retried ?? false }));
 if (!record.ok) console.log(`::error::m4-demo-check failures: ${record.failures.join('; ')}`);
 process.exit(record.ok ? 0 : 1);
