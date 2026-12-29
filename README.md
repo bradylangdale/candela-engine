@@ -154,7 +154,7 @@ pnpm install
 
 # Docs site (Astro Starlight + TypeDoc), demos embedded under demos/
 pnpm docs:dev          # local dev server
-pnpm docs              # production build
+pnpm run docs          # production build
 
 # Validate the docs build + demo embedding without a server
 python3 scripts/build-docs.py --check
