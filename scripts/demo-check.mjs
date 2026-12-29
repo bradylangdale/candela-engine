@@ -135,37 +135,59 @@ async function webgpuLane() {
 // m2-ibl-check). No sample() unlock. Gate is presentedMeanLum of
 // non-clear pixels (m2-ibl precedent); distinct/ratio recorded for
 // the tightening decision (see header).
+async function webgpuPresentedOnce(browser) {
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1000, height: 1000 });
+  const pageErrors = collectPageErrors(page);
+  const sep = url.includes('?') ? '&' : '?';
+  await page.goto(`${url}${sep}api=webgpu`,
+    { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await page.waitForFunction(
+    (n) => window.__lumenFrame >= n || window.__lumen?.ok === false,
+    { timeout: timeoutMs }, minFrames);
+  const lumen = await page.evaluate(() => window.__lumen);
+  await waitForFrames(page, 3);
+  const presented = await presentedCanvasStats(page, '#gl',
+    { bg: [5, 10, 31], tolerance: 8 });
+  // Mean lum of non-clear pixels, m2-ibl style: approximate from
+  // recorded stats (clear pixels contribute ~0.05 lum).
+  const presentedMeanLum = presented.nonBg
+    ? Math.max(0, (presented.meanLum * presented.total -
+        13 * (presented.total - presented.nonBg)) / presented.nonBg / 255)
+    : 0;
+  const entry = {
+    frame: lumen?.frame, ok: lumen?.ok, error: lumen?.error ?? null,
+    presented, presentedMeanLum: +presentedMeanLum.toFixed(4), pageErrors,
+  };
+  await page.close();
+  return entry;
+}
+
 async function webgpuPresentedLane() {
   const browser = await puppeteer.launch(launchOptions('webgpu'));
   try {
-    const page = await browser.newPage();
-    await page.setViewport({ width: 1000, height: 1000 });
-    const pageErrors = collectPageErrors(page);
-    const sep = url.includes('?') ? '&' : '?';
-    await page.goto(`${url}${sep}api=webgpu`,
-      { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction(
-      (n) => window.__lumenFrame >= n || window.__lumen?.ok === false,
-      { timeout: timeoutMs }, minFrames);
-    const lumen = await page.evaluate(() => window.__lumen);
-    await waitForFrames(page, 3);
-    const presented = await presentedCanvasStats(page, '#gl',
-      { bg: [5, 10, 31], tolerance: 8 });
-    // Mean lum of non-clear pixels, m2-ibl style: approximate from
-    // recorded stats (clear pixels contribute ~0.05 lum).
-    const presentedMeanLum = presented.nonBg
-      ? Math.max(0, (presented.meanLum * presented.total -
-          13 * (presented.total - presented.nonBg)) / presented.nonBg / 255)
-      : 0;
-    record.lanes.webgpuPresented = {
-      frame: lumen?.frame, ok: lumen?.ok, presented,
-      presentedMeanLum: +presentedMeanLum.toFixed(4),
-    };
-    if (lumen?.ok !== true)
-      fail(`webgpu presented: ok=${lumen?.ok} error=${lumen?.error ?? 'none'}`);
-    if (!(presentedMeanLum > 0.02))
-      fail(`webgpu presented: presentedMeanLum=${presentedMeanLum.toFixed(4)} <= 0.02 — presented canvas blank?`);
-    if (pageErrors.length) fail(`webgpu presented pageerror: ${pageErrors.join(' | ')}`);
+    // Cold SwiftShader adapter enumeration can miss the first load
+    // (m2-ibl-check warmup/retry precedent): one fresh page retry
+    // before declaring the leg dead. Failures are recorded, never
+    // an uncaught crash that loses the whole record.
+    let entry;
+    try {
+      entry = await webgpuPresentedOnce(browser);
+      if (entry.ok !== true) {
+        const first = entry;
+        entry = await webgpuPresentedOnce(browser);
+        entry.firstAttempt = { ok: first.ok, error: first.error };
+      }
+    } catch (e) {
+      entry = { ok: false, error: `exception: ${e.message}`, pageErrors: [] };
+    }
+    record.lanes.webgpuPresented = entry;
+    if (entry.ok !== true)
+      fail(`webgpu presented: ok=${entry.ok} error=${entry.error ?? 'none'}`);
+    if (!(entry.presentedMeanLum > 0.02))
+      fail(`webgpu presented: presentedMeanLum=${entry.presentedMeanLum} <= 0.02 — presented canvas blank?`);
+    if (entry.pageErrors?.length)
+      fail(`webgpu presented pageerror: ${entry.pageErrors.join(' | ')}`);
   } finally { await browser.close(); }
 }
 
