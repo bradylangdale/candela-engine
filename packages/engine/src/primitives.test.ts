@@ -195,3 +195,48 @@ describe("geometry area coverage (#244 S5)", () => {
     expect(total).toBeCloseTo(15, 6);
   });
 });
+
+describe("box face coverage is exact, not just area (#244 mutation)", () => {
+  it("each face: 4 corners used, diagonal pair shared, no overlap/gap", () => {
+    // Area sums alone cannot see a duplicated triangle (0,1,2)+(0,1,2):
+    // total area is preserved while half the face is uncovered and the
+    // other half double-drawn — verified by mutation. The index
+    // structure can: a correct quad split uses all 4 corners with the
+    // two diagonal corners shared between triangles.
+    const g = createBoxGeometry(2, 3, 4);
+    for (let f = 0; f < 6; f++) {
+      const idx = [...g.indices.subarray(f * 6, f * 6 + 6)];
+      const counts = new Map<number, number>();
+      for (const i of idx) counts.set(i, (counts.get(i) ?? 0) + 1);
+      expect(counts.size, `face ${f} distinct corners`).toBe(4);
+      const shared = [...counts.entries()]
+        .filter(([, n]) => n === 2)
+        .map(([i]) => i);
+      expect(shared.length, `face ${f} shared diagonal corners`).toBe(2);
+      const pos = (i: number) => [
+        g.positions[i * 3] ?? 0,
+        g.positions[i * 3 + 1] ?? 0,
+        g.positions[i * 3 + 2] ?? 0,
+      ];
+      const [a, b] = [pos(shared[0] ?? 0), pos(shared[1] ?? 0)];
+      const dist = Math.hypot(
+        (a[0] ?? 0) - (b[0] ?? 0),
+        (a[1] ?? 0) - (b[1] ?? 0),
+        (a[2] ?? 0) - (b[2] ?? 0),
+      );
+      // Shared pair must be opposite corners: distance is the face
+      // diagonal, strictly greater than either edge.
+      const corners = [...counts.keys()].map(pos);
+      const edges = corners.flatMap((c, i) =>
+        corners.slice(i + 1).map((d) =>
+          Math.hypot(
+            (c[0] ?? 0) - (d[0] ?? 0),
+            (c[1] ?? 0) - (d[1] ?? 0),
+            (c[2] ?? 0) - (d[2] ?? 0),
+          ),
+        ),
+      );
+      expect(dist).toBeCloseTo(Math.max(...edges), 6);
+    }
+  });
+});
