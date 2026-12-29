@@ -85,13 +85,27 @@ describe("submission packing: all shading modes (#244 S4)", () => {
     expect(modeFor("combined")).toBe(4);
     expect(modeFor("pbr")).toBe(5);
     expect(modeFor("gi")).toBe(6);
+    expect(modeFor("merged")).toBe(7);
   });
 
-  it("mode numbers are pairwise distinct across the 7 modes", () => {
-    const modes = ["lit", "unlit", "sh2", "ibl", "combined", "pbr", "gi"].map(
-      (m) => modeFor(m),
-    );
-    expect(new Set(modes).size).toBe(7);
+  it("mode numbers are pairwise distinct across the 8 modes", () => {
+    const modes = [
+      "lit",
+      "unlit",
+      "sh2",
+      "ibl",
+      "combined",
+      "pbr",
+      "gi",
+      "merged",
+    ].map((m) => modeFor(m));
+    expect(new Set(modes).size).toBe(8);
+  });
+
+  it("mutation guard: merged stays 7, distinct from gi 6 (swap -> red)", () => {
+    expect(modeFor("merged")).toBe(7);
+    expect(modeFor("gi")).toBe(6);
+    expect(modeFor("merged")).not.toBe(modeFor("gi"));
   });
 
   it("packs viewProj, model, camera at layout offsets 0/16/32", () => {
