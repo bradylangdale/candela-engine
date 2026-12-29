@@ -15,19 +15,32 @@
 //    Then window.__lumenWebGPUShadowProof() (#144): a real WGSL render —
 //    shadow pass + PCF4 ground + occluder cube into an offscreen target,
 //    copyTextureToBuffer readback, counts shadowed/lit/cube pixels.
+// #244 S2/S3: self-serves the repo when --url is omitted (the external
+// http.server step is why two workflows duplicated this check), both
+// lanes collect pageerror, and each lane gets a PRESENTED-canvas leg
+// (element screenshot of #gl — compositor output, not readback):
+//  - WebGL2: hard gate, non-clear ratio >= 5% of the canvas element
+//    (measured 46.9% / 1094 distinct colours locally; the old floor
+//    was 100px of 960x540 = 0.019% — a 100px triangle passed).
+//  - WebGPU (?api=webgpu, surface-enabled 'webgpu' profile, no
+//    sample() unlock): presentedMeanLum gate as in m2-ibl-check, plus
+//    full stats recorded. Distinct-colour/ratio hard gate deferred:
+//    headless SwiftShader in some environments composites the WebGPU
+//    canvas solid white (observed locally, distinct=1) while CI's
+//    Chrome flushes it (m2-ibl presented leg) — recorded stats from
+//    CI runs are the evidence needed before tightening (waiver item).
 // Usage: node scripts/demo-check.mjs [--url URL] [--profile webgpu|webgpu-vulkan|webgpu-native]
 //        [--out FILE] [--min-frames N] [--timeout-ms N]
-// No repo dependency: puppeteer-core + preinstalled Chrome (CHROME_PATH).
+// No repo dependency: puppeteer-core + pngjs + preinstalled Chrome.
 import puppeteer from 'puppeteer-core';
 import { writeFileSync } from 'node:fs';
-import { launchOptions, classifyAdapterNull } from './harness.mjs';
+import {
+  collectPageErrors, launchOptions, classifyAdapterNull, opt,
+  presentedCanvasStats, serveRepo, waitForFrames,
+} from './harness.mjs';
 
-const args = process.argv.slice(2);
-const opt = (name, dflt) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] ? args[i + 1] : dflt;
-};
-const url = opt('url', 'http://127.0.0.1:8000/apps/web/demo.html');
+const served = opt('url', null) ? null : await serveRepo();
+const url = opt('url', `${served.base}/apps/web/demo.html`);
 const out = opt('out', 'demo-check.json');
 const minFrames = Number(opt('min-frames', '30'));
 const timeoutMs = Number(opt('timeout-ms', '60000'));
@@ -40,6 +53,7 @@ async function webgl2Lane() {
   const browser = await puppeteer.launch(launchOptions('webgl2'));
   try {
     const page = await browser.newPage();
+    const pageErrors = collectPageErrors(page);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForFunction(
       (n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
@@ -73,8 +87,19 @@ async function webgl2Lane() {
       fail(`webgl2: monkey material=${JSON.stringify(monkey?.material)} != violet metalness 0.3 / roughness 0.5`);
     if (monkey?.offset?.[0] !== -1.6) fail(`webgl2: monkey offset=${JSON.stringify(monkey?.offset)} (expected x=-1.6, left of cube)`);
     if (pixelCheck?.error) fail(`webgl2: readPixels ${pixelCheck.error}`);
-    else if (pixelCheck.nonClearPixels < 100) fail(`webgl2: only ${pixelCheck.nonClearPixels} non-clear pixels — blank/one-triangle frame`);
+    else if (pixelCheck.nonClearPixels / (960 * 540) < 0.05)
+      fail(`webgl2: non-clear ratio=${(pixelCheck.nonClearPixels / (960 * 540)).toFixed(4)} < 0.05 — blank/one-triangle frame (#244 S3 relative floor; measured ~0.47 presented)`);
     else if (pixelCheck.distinctColours < 4) fail(`webgl2: only ${pixelCheck.distinctColours} distinct colours (clear + box + quad + shading expected)`);
+    // Presented-canvas leg (#244 S3): screenshot what a visitor sees.
+    await waitForFrames(page, 3);
+    const presented = await presentedCanvasStats(page, '#gl',
+      { bg: [5, 10, 31], tolerance: 8 });
+    record.lanes.webgl2.presented = presented;
+    if (presented.nonBgRatio < 0.05)
+      fail(`webgl2 presented: non-clear ratio=${presented.nonBgRatio.toFixed(4)} < 0.05 — presented canvas blank (readback can pass while presentation is broken)`);
+    if (presented.distinct < 4)
+      fail(`webgl2 presented: only ${presented.distinct} distinct colours`);
+    if (pageErrors.length) fail(`webgl2 pageerror: ${pageErrors.join(' | ')}`);
   } finally { await browser.close(); }
 }
 
@@ -82,6 +107,7 @@ async function webgpuLane() {
   const browser = await puppeteer.launch(launchOptions(webgpuProfile));
   try {
     const page = await browser.newPage();
+    const pageErrors = collectPageErrors(page);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     const probe = await page.evaluate(() => window.__lumenWebGPUProbe());
     record.lanes.webgpu = { profile: webgpuProfile, probe };
@@ -99,11 +125,54 @@ async function webgpuLane() {
     if (!(shadow.shadowedPixels > 0)) fail(`webgpu shadow: shadowedPixels=${shadow.shadowedPixels} — PCF4 shadow pass produced no shadowed ground`);
     if (!(shadow.litPixels > 0)) fail(`webgpu shadow: litPixels=${shadow.litPixels} — no lit ground`);
     if (!(shadow.cubePixels > 0)) fail(`webgpu shadow: cubePixels=${shadow.cubePixels} — occluder cube not drawn`);
+    if (pageErrors.length) fail(`webgpu pageerror: ${pageErrors.join(' | ')}`);
+  } finally { await browser.close(); }
+}
+
+// Presented WebGPU leg (#244 S3): visitor path ?api=webgpu on the
+// surface-enabled 'webgpu' profile (webgpu-vulkan disables the Vulkan
+// surface — compositor canvas is solid white there by design, see
+// m2-ibl-check). No sample() unlock. Gate is presentedMeanLum of
+// non-clear pixels (m2-ibl precedent); distinct/ratio recorded for
+// the tightening decision (see header).
+async function webgpuPresentedLane() {
+  const browser = await puppeteer.launch(launchOptions('webgpu'));
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1000, height: 1000 });
+    const pageErrors = collectPageErrors(page);
+    const sep = url.includes('?') ? '&' : '?';
+    await page.goto(`${url}${sep}api=webgpu`,
+      { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.waitForFunction(
+      (n) => window.__lumenFrame >= n || window.__lumen?.ok === false,
+      { timeout: timeoutMs }, minFrames);
+    const lumen = await page.evaluate(() => window.__lumen);
+    await waitForFrames(page, 3);
+    const presented = await presentedCanvasStats(page, '#gl',
+      { bg: [5, 10, 31], tolerance: 8 });
+    // Mean lum of non-clear pixels, m2-ibl style: approximate from
+    // recorded stats (clear pixels contribute ~0.05 lum).
+    const presentedMeanLum = presented.nonBg
+      ? Math.max(0, (presented.meanLum * presented.total -
+          13 * (presented.total - presented.nonBg)) / presented.nonBg / 255)
+      : 0;
+    record.lanes.webgpuPresented = {
+      frame: lumen?.frame, ok: lumen?.ok, presented,
+      presentedMeanLum: +presentedMeanLum.toFixed(4),
+    };
+    if (lumen?.ok !== true)
+      fail(`webgpu presented: ok=${lumen?.ok} error=${lumen?.error ?? 'none'}`);
+    if (!(presentedMeanLum > 0.02))
+      fail(`webgpu presented: presentedMeanLum=${presentedMeanLum.toFixed(4)} <= 0.02 — presented canvas blank?`);
+    if (pageErrors.length) fail(`webgpu presented pageerror: ${pageErrors.join(' | ')}`);
   } finally { await browser.close(); }
 }
 
 await webgl2Lane();
 await webgpuLane();
+await webgpuPresentedLane();
+if (served) await served.close();
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record));

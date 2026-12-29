@@ -14,47 +14,25 @@
 // No repo dependency: npm install --no-save --no-package-lock
 // puppeteer-core; CHROME_PATH overrides the executable.
 import puppeteer from 'puppeteer-core';
-import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  collectPageErrors, hasFlag, launchOptions, opt, serveRepo,
+} from './harness.mjs';
 
-const args = process.argv.slice(2);
-const opt = (name, dflt) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] ? args[i + 1] : dflt;
-};
-const has = (name) => args.includes(`--${name}`);
 const out = opt('out', 'integration-check.json');
 const shotDir = opt('screenshot-dir', 'integration-check');
 const timeoutMs = Number(opt('timeout-ms', '60000'));
 const minFrames = Number(opt('min-frames', '30'));
-const dropGround = has('drop-ground');
-const determinism = !has('no-determinism');
+const dropGround = hasFlag('drop-ground');
+const determinism = !hasFlag('no-determinism');
 mkdirSync(shotDir, { recursive: true });
 
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
-  '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg',
-  '.css': 'text/css', '.svg': 'image/svg+xml' };
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const server = createServer((req, res) => {
-  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #244 S2: shared harness server/launch (was own MIME table, server,
+// and Chrome-candidate list — drift risk vs the profile constants).
+const served = await serveRepo();
+const base = served.base;
 const url = `${base}/apps/web/demo.html${dropGround ? '?drop=ground' : ''}`;
-
-const chromeCandidates = [
-  process.env.CHROME_PATH, 'google-chrome-stable', 'google-chrome',
-  'chromium-browser', 'chromium', '/usr/bin/google-chrome-stable',
-  '/usr/bin/google-chrome', '/usr/bin/chromium-browser', '/usr/bin/chromium',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-].filter(Boolean);
-const executablePath = chromeCandidates.find((p) => existsSync(p))
-  || chromeCandidates.find((p) => !p.includes('/') && !p.includes('\\'))
-  || chromeCandidates[0];
 
 // In-page pixel scan of the presented frame. GL y is bottom-up; bboxes are
 // reported flipped to page coordinates (y=0 at top).
@@ -110,6 +88,7 @@ const PIXEL_SCAN = () => {
 
 async function run(browser, name, viewport) {
   const page = await browser.newPage();
+  const pageErrors = collectPageErrors(page);
   await page.setViewport(viewport);
   const entry = { name, viewport, url, ok: false, failures: [], lumen: null, pixels: null, screenshot: null };
   try {
@@ -172,6 +151,7 @@ async function run(browser, name, viewport) {
       if (!(c[0] > 150 && c[0] < 230 && c[1] > 150 && c[1] < 230 && c[2] > 150 && c[2] < 230))
         entry.failures.push(`corner ${k}=${c} not ground-pale`);
     }
+    if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join(' | ')}`);
     const el = await page.$('#gl');
     const shot = join(shotDir, `${name}${dropGround ? '-drop-ground' : ''}.png`);
     await el.screenshot({ path: shot });
@@ -185,12 +165,8 @@ async function run(browser, name, viewport) {
 }
 
 const results = [];
-const browser = await puppeteer.launch({
-  executablePath, headless: true,
-  args: ['--no-sandbox', '--disable-gpu', '--use-angle=swiftshader',
-         '--enable-unsafe-swiftshader', '--enable-unsafe-webgpu',
-         '--window-size=1280,800'],
-});
+const browser = await puppeteer.launch(
+  launchOptions('webgl2', undefined, '1280,800', ['--enable-unsafe-webgpu']));
 try {
   results.push(await run(browser, 'desktop', { width: 1280, height: 800 }));
   results.push(await run(browser, 'phone', { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true }));
@@ -204,7 +180,7 @@ try {
   }
 } finally {
   await browser.close();
-  server.close();
+  await served.close();
 }
 const record = { when: new Date().toISOString(), url, dropGround, determinism,
   results, ok: results.length > 0 && results.every((r) => r.ok) };

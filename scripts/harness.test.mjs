@@ -94,3 +94,53 @@ test('PROFILES: every profile has non-empty args and ignoreDefaultArgs', () => {
     assert.ok(Array.isArray(p.ignoreDefaultArgs), name);
   }
 });
+
+// #244 S2: shared harness helpers.
+import { hasFlag, opt, pixelStats, serveDir } from './harness.mjs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('opt/hasFlag parse argv', () => {
+  const argv = ['--url', 'http://x', '--drop-ground'];
+  assert.equal(opt('url', 'dflt', argv), 'http://x');
+  assert.equal(opt('missing', 'dflt', argv), 'dflt');
+  assert.equal(opt('drop-ground', 'dflt', argv), 'dflt'); // flag, no value
+  assert.ok(hasFlag('drop-ground', argv));
+  assert.ok(!hasFlag('nope', argv));
+});
+
+test('pixelStats: nonBg ratio, distinct, tones, meanLum', () => {
+  // 2x2: clear, clear-ish (within tolerance), red, green.
+  const data = new Uint8Array([
+    5, 10, 31, 255, 8, 12, 35, 255,
+    255, 0, 0, 255, 0, 255, 0, 255,
+  ]);
+  const s = pixelStats(data, 2, 2, { bg: [5, 10, 31], tolerance: 8 });
+  assert.equal(s.total, 4);
+  assert.equal(s.nonBg, 2);
+  assert.equal(s.nonBgRatio, 0.5);
+  assert.equal(s.distinct, 4);
+  assert.ok(s.meanLum > 0);
+  const blank = pixelStats(new Uint8Array(4 * 4).fill(0), 2, 2);
+  assert.equal(blank.nonBg, 0);
+  assert.equal(blank.distinct, 1);
+});
+
+test('serveDir serves exact files, 404s missing, blocks traversal', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lumen-harness-'));
+  writeFileSync(join(dir, 'index.html'), '<html>hi</html>');
+  writeFileSync(join(dir, 'a.js'), 'export {}');
+  const { base, close } = await serveDir(dir);
+  try {
+    const ok = await fetch(`${base}/a.js`);
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers.get('content-type'), /text\/javascript/);
+    assert.equal((await fetch(`${base}/missing.js`)).status, 404);
+    assert.equal((await fetch(`${base}/..%2fsecret`)).status, 404);
+    const idx = await fetch(`${base}/`);
+    assert.equal(idx.status, 200);
+  } finally {
+    await close();
+  }
+});

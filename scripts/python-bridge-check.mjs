@@ -7,25 +7,16 @@
 // load hook ran exactly once across two loads, and a script error
 // surfaced as a bridge error with the worker still answering after.
 //   node scripts/python-bridge-check.mjs [--out python-bridge-check.json]
-import { createServer } from 'node:http';
-import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, opt, serveRepo } from './harness.mjs';
 
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1] : 'python-bridge-check.json';
+const out = opt('out', 'python-bridge-check.json');
 const timeoutMs = 120000; // Pyodide CDN load is the long pole
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
-const server = createServer((req, res) => {
-  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #244 S2/S6: shared harness server (was own MIME table + server).
+const served = await serveRepo();
+const base = served.base;
 
 const record = { url: `${base}/apps/web/python-bridge.html`, ok: false, failures: [], report: null };
 const fail = (msg) => record.failures.push(msg);
@@ -33,6 +24,7 @@ const fail = (msg) => record.failures.push(msg);
 const browser = await puppeteer.launch(launchOptions('webgl2'));
 try {
   const page = await browser.newPage();
+  const pageErrors = collectPageErrors(page);
   // Offline/sandboxed runners: LUMEN_PYODIDE_DIR points at a local
   // pyodide npm package; CDN requests are served from it (#217).
   const pyodideDir = process.env.LUMEN_PYODIDE_DIR;
@@ -82,7 +74,18 @@ try {
   if (r.inputHandlerCount !== 1) fail(`inputHandlerCount=${r.inputHandlerCount} != 1`);
   if (r.tickCount !== 2) fail(`tickCount=${r.tickCount} != 2`);
   if (!(typeof r.tickOverheadMs === 'number' && r.tickOverheadMs >= 0)) fail(`tickOverheadMs=${r.tickOverheadMs}`);
-  if (!(r.tickOverheadMs < 25)) fail(`tickOverheadMs=${r.tickOverheadMs} >= 25ms budget (#217: tick now steps real Rapier)`);
+  // #244 S6: wall-clock budget gets the #228 bounded-retry pattern —
+  // one reload/re-measure before failing, both values recorded. A
+  // genuinely slow tick fails twice; a loaded runner fails once.
+  let tickOverheadMs = r.tickOverheadMs;
+  if (!(tickOverheadMs < 25)) {
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
+    const retry = await page.evaluate(() => window.__lumenPython);
+    record.tickRetry = { first: tickOverheadMs, second: retry?.tickOverheadMs };
+    tickOverheadMs = retry?.tickOverheadMs;
+  }
+  if (!(tickOverheadMs < 25)) fail(`tickOverheadMs=${tickOverheadMs} >= 25ms budget after retry (#217: tick now steps real Rapier)`);
   // Canvas readback: the drawn box must be present (non-background pixels).
   const pixels = await page.evaluate(async () => {
     // Engine renderer canvas (#204): read back via renderer.sample(),
@@ -96,9 +99,10 @@ try {
   });
   record.canvasNonBgPixels = pixels;
   if (pixels < 100) fail(`canvas non-background pixels=${pixels} < 100`);
+  if (pageErrors.length) fail(`pageerror: ${pageErrors.join(' | ')}`);
 } finally {
   await browser.close();
-  server.close();
+  await served.close();
 }
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2));
