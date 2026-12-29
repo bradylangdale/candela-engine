@@ -8,7 +8,7 @@
  *     `GIBox`-shaped, so it feeds capture directly (`toGIBoxes`).
  *   - Physics: `packages/physics/src/proxies.ts` `addProxyColliders`
  *     converts the same `{min, max}` corners into Rapier fixed box
- *     colliders (centre + half extents) — same data, same transforms.
+ *     colliders (centre + full extents) — same data, same transforms.
  *
  * Layout (y up, metres, hall x[-10,10] z[-8,8] height 6 — authored
  * for the Intel CC-BY derivative, #263; the Khronos asset is never
@@ -155,7 +155,29 @@ export function proxyContains(
   );
 }
 
-/** Coverage summary for a proxy set: count, union vs scene bounds, uncovered fraction and largest uncovered region. */
+/** Per-role coverage summary: how much of a set one role contributes. */
+export interface RoleCoverage {
+  /** Structural role. */
+  role: ProxyBox["role"];
+  /** Box count with this role. */
+  count: number;
+  /** Sum of box volumes (m^3) for this role. */
+  totalVolume: number;
+  /** Union bounds of this role's boxes. */
+  bounds: ReturnType<typeof proxyUnionBounds>;
+}
+
+/** One authored opening, probed at a passable point. */
+export interface OpeningProbe {
+  /** Authoring name, e.g. "doorway" or "nave-crossing". */
+  name: string;
+  /** Probe point, inside the opening, below any lintel/arch. */
+  point: [number, number, number];
+  /** True when no proxy box contains the probe point. */
+  open: boolean;
+}
+
+/** Coverage summary for a proxy set: count, union vs scene bounds, surface coverage, per-role volumes, openings. */
 export interface CoverageReport {
   /** Proxy count in the set. */
   count: number;
@@ -163,118 +185,165 @@ export interface CoverageReport {
   unionBounds: ReturnType<typeof proxyUnionBounds>;
   /** Declared scene bounds. */
   sceneBounds: typeof SPONZA_SCENE_BOUNDS;
-  /** Fraction of scene-bound sample points (grid centres) inside no proxy. */
+  /**
+   * Fraction of scene-bounds *surface* sample points (grid centres on
+   * the six envelope faces) inside no proxy. The envelope is shell
+   * geometry (0.2 m walls), so volume sampling mostly measures air;
+   * surface sampling measures whether the hall shell is represented,
+   * and the only legitimately uncovered patch is an opening.
+   */
   uncoveredFraction: number;
-  /** Largest connected uncovered grid region (bounding box), or null if none. */
+  /** Largest connected uncovered surface component (bounding box), or null if none. */
   largestUncoveredRegion: {
     min: [number, number, number];
     max: [number, number, number];
   } | null;
+  /** Per-role count / total volume / union bounds, first-seen role order. */
+  perRole: RoleCoverage[];
+  /** Authored openings probed at passable points; all should be open. */
+  openings: OpeningProbe[];
 }
 
 /**
- * Coverage report: count, union vs scene bounds, and the largest
- * uncovered region found by flood-filling a `divisions`-per-axis grid
- * of scene-bound cell centres. Openings (doorway, arcade gaps) are
- * legitimately uncovered — the report names them, it does not hide them.
+ * Coverage report: count, union vs scene bounds, and surface coverage
+ * of the scene-bounds envelope, plus per-role volumes and opening
+ * probes. Openings (doorway, arcade gaps) are legitimately uncovered
+ * on the surface grid — the report names them, it does not hide them.
+ * A volume-centre grid is degenerate for this set (thin shell, mostly
+ * air), so the primary measure is surface, not volume.
  */
 export function proxyCoverageReport(
   boxes: readonly ProxyBox[],
   divisions = 8,
 ): CoverageReport {
   const { min, max } = SPONZA_SCENE_BOUNDS;
-  const dims: [number, number, number] = [divisions, divisions, divisions];
-  const inside = new Uint8Array(dims[0] * dims[1] * dims[2]);
+  // Six envelope faces: [normal axis, at-min?, tangential axes].
+  // Points sit exactly on the face coordinate; proxyContains is
+  // boundary-inclusive, so a 0.2 m slab touching the face covers it.
+  const faces: { axis: 0 | 1 | 2; atMin: boolean; axes: [number, number] }[] = [
+    { axis: 1, atMin: true, axes: [0, 2] },
+    { axis: 1, atMin: false, axes: [0, 2] },
+    { axis: 0, atMin: true, axes: [1, 2] },
+    { axis: 0, atMin: false, axes: [1, 2] },
+    { axis: 2, atMin: true, axes: [0, 1] },
+    { axis: 2, atMin: false, axes: [0, 1] },
+  ];
   let uncovered = 0;
-  for (let ix = 0; ix < dims[0]; ix++) {
-    for (let iy = 0; iy < dims[1]; iy++) {
-      for (let iz = 0; iz < dims[2]; iz++) {
-        const p: [number, number, number] = [
-          min[0] + ((ix + 0.5) / dims[0]) * (max[0] - min[0]),
-          min[1] + ((iy + 0.5) / dims[1]) * (max[1] - min[1]),
-          min[2] + ((iz + 0.5) / dims[2]) * (max[2] - min[2]),
-        ];
-        const idx = (ix * dims[1] + iy) * dims[2] + iz;
+  let total = 0;
+  let largest: CoverageReport["largestUncoveredRegion"] = null;
+  let largestCells = 0;
+  for (const face of faces) {
+    // 2D grid over this face; flood-fill uncovered cells (4-neighbour).
+    const inside = new Uint8Array(divisions * divisions);
+    for (let a = 0; a < divisions; a++) {
+      for (let b = 0; b < divisions; b++) {
+        const p: [number, number, number] = [0, 0, 0];
+        p[face.axis] = face.atMin ? min[face.axis]! : max[face.axis]!;
+        p[face.axes[0]] =
+          min[face.axes[0]]! +
+          ((a + 0.5) / divisions) * (max[face.axes[0]]! - min[face.axes[0]]!);
+        p[face.axes[1]] =
+          min[face.axes[1]]! +
+          ((b + 0.5) / divisions) * (max[face.axes[1]]! - min[face.axes[1]]!);
+        total++;
         if (!proxyContains(boxes, p)) {
-          inside[idx] = 1;
+          inside[a * divisions + b] = 1;
           uncovered++;
         }
       }
     }
-  }
-  // Flood-fill uncovered cells; largest connected component bbox.
-  const seen = new Uint8Array(inside.length);
-  let largest: CoverageReport["largestUncoveredRegion"] = null;
-  let largestCells = 0;
-  for (let start = 0; start < inside.length; start++) {
-    if (!inside[start] || seen[start]) continue;
-    const stack = [start];
-    seen[start] = 1;
-    const cells: number[] = [];
-    while (stack.length) {
-      const c = stack.pop()!;
-      cells.push(c);
-      const cx = Math.floor(c / (dims[1] * dims[2]));
-      const cy = Math.floor((c % (dims[1] * dims[2])) / dims[2]);
-      const cz = c % dims[2];
-      const neighbours: [number, number, number][] = [
-        [cx - 1, cy, cz],
-        [cx + 1, cy, cz],
-        [cx, cy - 1, cz],
-        [cx, cy + 1, cz],
-        [cx, cy, cz - 1],
-        [cx, cy, cz + 1],
-      ];
-      for (const [nx, ny, nz] of neighbours) {
-        if (
-          nx < 0 ||
-          ny < 0 ||
-          nz < 0 ||
-          nx >= dims[0] ||
-          ny >= dims[1] ||
-          nz >= dims[2]
-        )
-          continue;
-        const nIdx = (nx * dims[1] + ny) * dims[2] + nz;
-        if (inside[nIdx] && !seen[nIdx]) {
-          seen[nIdx] = 1;
-          stack.push(nIdx);
+    const seen = new Uint8Array(inside.length);
+    for (let start = 0; start < inside.length; start++) {
+      if (!inside[start] || seen[start]) continue;
+      const stack = [start];
+      seen[start] = 1;
+      const cells: number[] = [];
+      while (stack.length) {
+        const c = stack.pop()!;
+        cells.push(c);
+        const ca = Math.floor(c / divisions);
+        const cb = c % divisions;
+        for (const [na, nb] of [
+          [ca - 1, cb],
+          [ca + 1, cb],
+          [ca, cb - 1],
+          [ca, cb + 1],
+        ] as const) {
+          if (na < 0 || nb < 0 || na >= divisions || nb >= divisions) continue;
+          const nIdx = na * divisions + nb;
+          if (inside[nIdx] && !seen[nIdx]) {
+            seen[nIdx] = 1;
+            stack.push(nIdx);
+          }
         }
       }
-    }
-    const lo: [number, number, number] = [Infinity, Infinity, Infinity];
-    const hi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
-    for (const c of cells) {
-      const cx = Math.floor(c / (dims[1] * dims[2]));
-      const cy = Math.floor((c % (dims[1] * dims[2])) / dims[2]);
-      const cz = c % dims[2];
-      lo[0] = Math.min(lo[0], min[0] + (cx / dims[0]) * (max[0] - min[0]));
-      hi[0] = Math.max(
-        hi[0],
-        min[0] + ((cx + 1) / dims[0]) * (max[0] - min[0]),
-      );
-      lo[1] = Math.min(lo[1], min[1] + (cy / dims[1]) * (max[1] - min[1]));
-      hi[1] = Math.max(
-        hi[1],
-        min[1] + ((cy + 1) / dims[1]) * (max[1] - min[1]),
-      );
-      lo[2] = Math.min(lo[2], min[2] + (cz / dims[2]) * (max[2] - min[2]));
-      hi[2] = Math.max(
-        hi[2],
-        min[2] + ((cz + 1) / dims[2]) * (max[2] - min[2]),
-      );
-    }
-    if (cells.length > largestCells) {
-      largestCells = cells.length;
-      largest = { min: lo, max: hi };
+      if (cells.length > largestCells) {
+        largestCells = cells.length;
+        const lo: [number, number, number] = [Infinity, Infinity, Infinity];
+        const hi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+        lo[face.axis] = face.atMin ? min[face.axis]! : max[face.axis]!;
+        hi[face.axis] = face.atMin ? min[face.axis]! : max[face.axis]!;
+        for (const c of cells) {
+          const ca = Math.floor(c / divisions);
+          const cb = c % divisions;
+          const a0 = face.axes[0];
+          const b0 = face.axes[1];
+          lo[a0] = Math.min(
+            lo[a0]!,
+            min[a0]! + (ca / divisions) * (max[a0]! - min[a0]!),
+          );
+          hi[a0] = Math.max(
+            hi[a0]!,
+            min[a0]! + ((ca + 1) / divisions) * (max[a0]! - min[a0]!),
+          );
+          lo[b0] = Math.min(
+            lo[b0]!,
+            min[b0]! + (cb / divisions) * (max[b0]! - min[b0]!),
+          );
+          hi[b0] = Math.max(
+            hi[b0]!,
+            min[b0]! + ((cb + 1) / divisions) * (max[b0]! - min[b0]!),
+          );
+        }
+        largest = { min: lo, max: hi };
+      }
     }
   }
+  const perRole: RoleCoverage[] = [];
+  for (const role of new Set(boxes.map((b) => b.role))) {
+    const group = boxes.filter((b) => b.role === role);
+    perRole.push({
+      role,
+      count: group.length,
+      totalVolume: group.reduce(
+        (s, b) =>
+          s +
+          (b.max[0] - b.min[0]) * (b.max[1] - b.min[1]) * (b.max[2] - b.min[2]),
+        0,
+      ),
+      bounds: proxyUnionBounds(group),
+    });
+  }
+  const probes: [string, [number, number, number]][] = [
+    ["doorway", [0, 1.5, 7.9]],
+    ["arcade-gap-1", [-5, 2, -2]],
+    ["arcade-gap-2", [-3, 2, -2]],
+    ["nave-crossing", [0, 2, -2]],
+    ["arcade-gap-3", [3, 2, -2]],
+    ["arcade-gap-4", [5, 2, -2]],
+  ];
   return {
     count: boxes.length,
     unionBounds: proxyUnionBounds(boxes),
     sceneBounds: SPONZA_SCENE_BOUNDS,
-    uncoveredFraction: uncovered / inside.length,
+    uncoveredFraction: uncovered / total,
     largestUncoveredRegion: largest,
+    perRole,
+    openings: probes.map(([name, point]) => ({
+      name,
+      point,
+      open: !proxyContains(boxes, point),
+    })),
   };
 }
 

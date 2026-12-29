@@ -3,7 +3,7 @@
  *
  * Deliberately imports nothing from the engine: a proxy is just
  * `{min, max}` corners, converted here to a Rapier fixed box
- * collider (centre + half extents). The physics test imports
+ * collider (centre + full extents). The physics test imports
  * `SPONZA_PROXIES` from `packages/engine/src/proxies` and passes
  * the same array through — one set, two consumers, proven by the
  * test rather than by a second hand-maintained copy.

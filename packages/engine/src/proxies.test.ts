@@ -54,17 +54,41 @@ describe("Sponza proxy set (#264) — one set, two consumers", () => {
     expect(u.max[0]).toBeLessThanOrEqual(SPONZA_SCENE_BOUNDS.max[0]);
   });
 
-  it("coverage report names count, union, and a largest uncovered region", () => {
+  it("coverage report: surface-based, non-degenerate, names openings per role", () => {
     const report = proxyCoverageReport(SPONZA_PROXIES);
     expect(report.count).toBe(23);
     expect(report.unionBounds.min).toEqual([-10, -0.2, -8]);
+    // Surface sampling: only the doorway is uncovered on the envelope,
+    // so the fraction is small and the largest region is the doorway,
+    // not the whole scene (volume-centre sampling was 0.996).
     expect(report.uncoveredFraction).toBeGreaterThan(0);
-    expect(report.uncoveredFraction).toBeLessThan(1);
+    expect(report.uncoveredFraction).toBeLessThan(0.05);
     expect(report.largestUncoveredRegion).not.toBeNull();
     const r = report.largestUncoveredRegion!;
-    expect(r.max[0]).toBeLessThanOrEqual(SPONZA_SCENE_BOUNDS.max[0]);
-    expect(r.min[1]).toBeGreaterThanOrEqual(SPONZA_SCENE_BOUNDS.min[1]);
-    expect(r.max[1]).toBeLessThanOrEqual(SPONZA_SCENE_BOUNDS.max[1]);
+    expect(r.max[0] - r.min[0]).toBeLessThan(
+      SPONZA_SCENE_BOUNDS.max[0] - SPONZA_SCENE_BOUNDS.min[0],
+    );
+    expect(r.max[1] - r.min[1]).toBeLessThan(
+      SPONZA_SCENE_BOUNDS.max[1] - SPONZA_SCENE_BOUNDS.min[1],
+    );
+    expect(r.max[2]).toBe(SPONZA_SCENE_BOUNDS.max[2]);
+    // Per-role volumes: 6 piers + 4 arches + 2 pedestals + floor/ceiling.
+    const byRole = new Map(report.perRole.map((x) => [x.role, x]));
+    expect(byRole.get("pier")!.count).toBe(6);
+    expect(byRole.get("pier")!.totalVolume).toBeCloseTo(6 * 0.6 * 4.2 * 0.6, 6);
+    expect(byRole.get("wall")!.count).toBe(5);
+    expect(byRole.get("floor")!.totalVolume).toBeCloseTo(20 * 0.2 * 16, 6);
+    expect(report.perRole.reduce((s, x) => s + x.count, 0)).toBe(23);
+    // All authored openings probed open.
+    expect(report.openings.map((o) => o.name)).toEqual([
+      "doorway",
+      "arcade-gap-1",
+      "arcade-gap-2",
+      "nave-crossing",
+      "arcade-gap-3",
+      "arcade-gap-4",
+    ]);
+    expect(report.openings.every((o) => o.open)).toBe(true);
   });
 
   it("debug geometry: one solid box per proxy, all vertices in union bounds", () => {
