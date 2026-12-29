@@ -298,7 +298,12 @@ function tangentSec(values: number[]): SecDef {
 }
 function idxSec(values: number[], type: 5121 | 5123 | 5125): SecDef {
   return {
-    bytes: type === 5121 ? u8Bytes(values) : type === 5123 ? u16Bytes(values) : u32Bytes(values),
+    bytes:
+      type === 5121
+        ? u8Bytes(values)
+        : type === 5123
+          ? u16Bytes(values)
+          : u32Bytes(values),
     accessor: { componentType: type, count: values.length, type: "SCALAR" },
   };
 }
@@ -387,17 +392,14 @@ describe("importGltfScene #259", () => {
   });
 
   it("computes parent/child world matrices with non-uniform and negative scale", () => {
-    const { text, buffer } = assemble(
-      [posSec(TRI_POS), normSec(TRI_NORM)],
-      {
-        scenes: [{ nodes: [0] }],
-        nodes: [
-          { children: [1], translation: [5, 0, 0], scale: [-2, 3, 1] },
-          { mesh: 0, translation: [1, 0, 0] },
-        ],
-        meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
-      },
-    );
+    const { text, buffer } = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [
+        { children: [1], translation: [5, 0, 0], scale: [-2, 3, 1] },
+        { mesh: 0, translation: [1, 0, 0] },
+      ],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+    });
     const scene = importGltfScene(text, { 0: buffer });
     const prim = scene.meshes[0]!;
     // Child offset 1 scaled by -2 -> world translation 5 - 2 = 3.
@@ -415,34 +417,26 @@ describe("importGltfScene #259", () => {
 
   it("honours quaternion rotation in world matrices", () => {
     const half = Math.SQRT1_2; // 90 deg about Z
-    const { text, buffer } = assemble(
-      [posSec(TRI_POS), normSec(TRI_NORM)],
-      {
-        scenes: [{ nodes: [0] }],
-        nodes: [
-          { children: [1], rotation: [0, 0, half, half] },
-          { mesh: 0, translation: [1, 0, 0] },
-        ],
-        meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
-      },
-    );
+    const { text, buffer } = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [
+        { children: [1], rotation: [0, 0, half, half] },
+        { mesh: 0, translation: [1, 0, 0] },
+      ],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+    });
     const prim = importGltfScene(text, { 0: buffer }).meshes[0]!;
     expect(prim.worldMatrix[12]).toBeCloseTo(0, 5);
     expect(prim.worldMatrix[13]).toBeCloseTo(1, 5);
   });
 
   it("prefers node.matrix over TRS and warns when both are present", () => {
-    const matrix: number[] = [
-      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1,
-    ];
-    const { text, buffer } = assemble(
-      [posSec(TRI_POS), normSec(TRI_NORM)],
-      {
-        scenes: [{ nodes: [0] }],
-        nodes: [{ mesh: 0, matrix, translation: [99, 99, 99] }],
-        meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
-      },
-    );
+    const matrix: number[] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1];
+    const { text, buffer } = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0, matrix, translation: [99, 99, 99] }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+    });
     const scene = importGltfScene(text, { 0: buffer });
     expect(scene.meshes[0]!.worldMatrix[12]).toBe(7);
     expect(scene.meshes[0]!.worldMatrix[13]).toBe(8);
@@ -450,43 +444,45 @@ describe("importGltfScene #259", () => {
   });
 
   it("parses material texture refs, alphaCutoff, emissive, and samplers", () => {
-    const { text, buffer } = assemble(
-      [posSec(TRI_POS), normSec(TRI_NORM)],
-      {
-        scenes: [{ nodes: [0] }],
-        nodes: [{ mesh: 0 }],
-        meshes: [
-          {
-            primitives: [
-              { attributes: { POSITION: 0, NORMAL: 1 }, material: 0 },
-            ],
+    const { text, buffer } = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [
+        {
+          primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, material: 0 }],
+        },
+      ],
+      materials: [
+        {
+          name: "leaf",
+          alphaMode: "MASK",
+          alphaCutoff: 0.6,
+          doubleSided: true,
+          emissiveFactor: [0.1, 0.2, 0.3],
+          pbrMetallicRoughness: {
+            baseColorTexture: { index: 0, texCoord: 1 },
           },
-        ],
-        materials: [
-          {
-            name: "leaf",
-            alphaMode: "MASK",
-            alphaCutoff: 0.6,
-            doubleSided: true,
-            emissiveFactor: [0.1, 0.2, 0.3],
-            pbrMetallicRoughness: {
-              baseColorTexture: { index: 0, texCoord: 1 },
-            },
-            normalTexture: { index: 1, scale: 0.5 },
-            emissiveTexture: { index: 2 },
-            occlusionTexture: { index: 3 },
-          },
-        ],
-        textures: [
-          { sampler: 0, source: 0 },
-          { sampler: 0, source: 1 },
-          { source: 2 },
-          { source: 3 },
-        ],
-        samplers: [{ wrapS: 33071, wrapT: 33069, magFilter: 9728, minFilter: 9728 }],
-        images: [{ uri: "a.png" }, { uri: "b.png" }, { uri: "c.png" }, { uri: "d.png" }],
-      },
-    );
+          normalTexture: { index: 1, scale: 0.5 },
+          emissiveTexture: { index: 2 },
+          occlusionTexture: { index: 3 },
+        },
+      ],
+      textures: [
+        { sampler: 0, source: 0 },
+        { sampler: 0, source: 1 },
+        { source: 2 },
+        { source: 3 },
+      ],
+      samplers: [
+        { wrapS: 33071, wrapT: 33069, magFilter: 9728, minFilter: 9728 },
+      ],
+      images: [
+        { uri: "a.png" },
+        { uri: "b.png" },
+        { uri: "c.png" },
+        { uri: "d.png" },
+      ],
+    });
     const scene = importGltfScene(text, { 0: buffer });
     const mat = scene.meshes[0]!.material;
     expect(mat.alphaMode).toBe("MASK");
@@ -494,8 +490,18 @@ describe("importGltfScene #259", () => {
     expect(mat.doubleSided).toBe(true);
     expect(mat.emissiveFactor).toEqual([0.1, 0.2, 0.3]);
     expect(mat.normalScale).toBe(0.5);
-    expect(mat.textures.baseColor).toEqual({ index: 0, texCoord: 1, sampler: 0, image: 0 });
-    expect(mat.textures.normal).toEqual({ index: 1, texCoord: 0, sampler: 0, image: 1 });
+    expect(mat.textures.baseColor).toEqual({
+      index: 0,
+      texCoord: 1,
+      sampler: 0,
+      image: 0,
+    });
+    expect(mat.textures.normal).toEqual({
+      index: 1,
+      texCoord: 0,
+      sampler: 0,
+      image: 1,
+    });
     expect(mat.textures.emissive).toEqual({ index: 2, texCoord: 0, image: 2 });
     expect(mat.textures.occlusion).toEqual({ index: 3, texCoord: 0, image: 3 });
     expect(scene.samplers[0]).toEqual({
@@ -528,21 +534,25 @@ describe("importGltfScene #259", () => {
         ],
       },
     );
-    const primA = importGltfScene(withTangent.text, { 0: withTangent.buffer }).meshes[0]!;
+    const primA = importGltfScene(withTangent.text, { 0: withTangent.buffer })
+      .meshes[0]!;
     expect(primA.tangentSource).toBe("accessor");
     expect(Array.from(primA.tangents)).toEqual(tangentValues);
 
     const noTangent = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
       scenes: [{ nodes: [0] }],
       nodes: [{ mesh: 0 }],
-      meshes: [
-        { primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] },
-      ],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
     });
-    const primB = importGltfScene(noTangent.text, { 0: noTangent.buffer }).meshes[0]!;
+    const primB = importGltfScene(noTangent.text, { 0: noTangent.buffer })
+      .meshes[0]!;
     expect(primB.tangentSource).toBe("generated");
     for (let v = 0; v < 3; v++) {
-      const len = Math.hypot(primB.tangents[v * 4]!, primB.tangents[v * 4 + 1]!, primB.tangents[v * 4 + 2]!);
+      const len = Math.hypot(
+        primB.tangents[v * 4]!,
+        primB.tangents[v * 4 + 1]!,
+        primB.tangents[v * 4 + 2]!,
+      );
       expect(len).toBeCloseTo(1, 5);
       expect(Math.abs(primB.tangents[v * 4 + 3]!)).toBe(1);
     }
@@ -571,29 +581,23 @@ describe("importGltfScene #259", () => {
 
   it("computes exact local bounds", () => {
     const positions = [-1, 0, 0, 2, 0, 0, 0, 1, 0];
-    const { text, buffer } = assemble(
-      [posSec(positions), normSec(TRI_NORM)],
-      {
-        scenes: [{ nodes: [0] }],
-        nodes: [{ mesh: 0 }],
-        meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
-      },
-    );
+    const { text, buffer } = assemble([posSec(positions), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+    });
     const prim = importGltfScene(text, { 0: buffer }).meshes[0]!;
     expect(prim.bounds.min).toEqual([-1, 0, 0]);
     expect(prim.bounds.max).toEqual([2, 1, 0]);
   });
 
   it("honours scene selection", () => {
-    const { text, buffer } = assemble(
-      [posSec(TRI_POS), normSec(TRI_NORM)],
-      {
-        scene: 1,
-        scenes: [{ nodes: [0] }, { nodes: [1] }],
-        nodes: [{ mesh: 0 }, { mesh: 0, translation: [3, 0, 0] }],
-        meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
-      },
-    );
+    const { text, buffer } = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scene: 1,
+      scenes: [{ nodes: [0] }, { nodes: [1] }],
+      nodes: [{ mesh: 0 }, { mesh: 0, translation: [3, 0, 0] }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+    });
     const scene = importGltfScene(text, { 0: buffer });
     expect(scene.sceneIndex).toBe(1);
     expect(scene.meshes).toHaveLength(1);
@@ -601,24 +605,21 @@ describe("importGltfScene #259", () => {
   });
 
   it("reports skin, morphs, extra TEXCOORD sets, extensions, and sparse loudly", () => {
-    const sparseDoc = assemble(
-      [posSec(TRI_POS), normSec(TRI_NORM)],
-      {
-        scenes: [{ nodes: [0] }],
-        nodes: [{ mesh: 0, skin: 0 }],
-        meshes: [
-          {
-            primitives: [
-              {
-                attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_1: 2 },
-                targets: { POSITION: 0 },
-              },
-            ],
-          },
-        ],
-        extensionsUsed: ["KHR_materials_x"],
-      },
-    );
+    const sparseDoc = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0, skin: 0 }],
+      meshes: [
+        {
+          primitives: [
+            {
+              attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_1: 2 },
+              targets: { POSITION: 0 },
+            },
+          ],
+        },
+      ],
+      extensionsUsed: ["KHR_materials_x"],
+    });
     // Add TEXCOORD_1 accessor (section 2) so the reference resolves.
     const sparseFull = assemble(
       [posSec(TRI_POS), normSec(TRI_NORM), uvSec([0, 0, 1, 0, 0, 1])],
@@ -643,7 +644,9 @@ describe("importGltfScene #259", () => {
     expect(scene.meshes[0]!.extraTexcoordSets).toBe(1);
     expect(scene.warnings.some((w) => w.includes("skin"))).toBe(true);
     expect(scene.warnings.some((w) => w.includes("morph"))).toBe(true);
-    expect(scene.warnings.some((w) => w.includes("KHR_materials_x"))).toBe(true);
+    expect(scene.warnings.some((w) => w.includes("KHR_materials_x"))).toBe(
+      true,
+    );
     expect(scene.warnings.some((w) => w.includes("TEXCOORD_1"))).toBe(true);
 
     const sparseAccessor = assemble(
@@ -672,7 +675,11 @@ describe("importGltfScene #259", () => {
 
   it("reads uint8 indices and normalized unsigned-byte normals", () => {
     const { text, buffer } = assemble(
-      [posSec(TRI_POS), normU8Sec([0, 0, 255, 0, 0, 255, 0, 0, 255]), idxSec([0, 1, 2], 5121)],
+      [
+        posSec(TRI_POS),
+        normU8Sec([0, 0, 255, 0, 0, 255, 0, 0, 255]),
+        idxSec([0, 1, 2], 5121),
+      ],
       {
         scenes: [{ nodes: [0] }],
         nodes: [{ mesh: 0 }],
@@ -722,9 +729,7 @@ describe("importGltfScene #259", () => {
       {
         scenes: [{ nodes: [0] }],
         nodes: [{ mesh: 0 }],
-        meshes: [
-          { primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] },
-        ],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
       },
     );
     const prim = importGltfScene(text, { 0: buffer }).meshes[0]!;

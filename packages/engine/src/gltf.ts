@@ -38,15 +38,10 @@
  * (see `decodeBaseColor` for the sRGB -> linear step).
  */
 
+import { type AABB, aabbFromPoints, transformAABB } from "./bounds";
 import type { Vec3 } from "./math";
-import {
-  mat4Identity,
-  mat4Multiply,
-  mat4Scale,
-  mat4Translation,
-} from "./math";
+import { mat4Identity, mat4Multiply, mat4Scale, mat4Translation } from "./math";
 import type { GeometryData } from "./primitives";
-import { aabbFromPoints, transformAABB, type AABB } from "./bounds";
 
 /** A texture reference inside a material (index into `doc.textures`). */
 export interface GltfTextureRef {
@@ -430,7 +425,9 @@ function readAccessorVec(
         ? 3
         : accessor.type === "VEC4"
           ? 4
-          : fail(`accessor ${accessorIndex}: unsupported type ${accessor.type}`);
+          : fail(
+              `accessor ${accessorIndex}: unsupported type ${accessor.type}`,
+            );
   const size = COMPONENT_SIZES[accessor.componentType];
   if (!size) {
     fail(
@@ -496,13 +493,24 @@ function computeGeneratedTangents(
   const bitangentAcc = new Float32Array(vertexCount * 3);
   if (uvs) {
     for (let t = 0; t + 2 < indices.length; t += 3) {
-      const a = indices[t]!, b = indices[t + 1]!, c = indices[t + 2]!;
-      const ax = positions[a * 3]!, ay = positions[a * 3 + 1]!, az = positions[a * 3 + 2]!;
-      const bx = positions[b * 3]!, by = positions[b * 3 + 1]!, bz = positions[b * 3 + 2]!;
-      const cx = positions[c * 3]!, cy = positions[c * 3 + 1]!, cz = positions[c * 3 + 2]!;
-      const u1 = uvs[a * 2]!, v1 = uvs[a * 2 + 1]!;
-      const u2 = uvs[b * 2]!, v2 = uvs[b * 2 + 1]!;
-      const u3 = uvs[c * 2]!, v3 = uvs[c * 2 + 1]!;
+      const a = indices[t]!,
+        b = indices[t + 1]!,
+        c = indices[t + 2]!;
+      const ax = positions[a * 3]!,
+        ay = positions[a * 3 + 1]!,
+        az = positions[a * 3 + 2]!;
+      const bx = positions[b * 3]!,
+        by = positions[b * 3 + 1]!,
+        bz = positions[b * 3 + 2]!;
+      const cx = positions[c * 3]!,
+        cy = positions[c * 3 + 1]!,
+        cz = positions[c * 3 + 2]!;
+      const u1 = uvs[a * 2]!,
+        v1 = uvs[a * 2 + 1]!;
+      const u2 = uvs[b * 2]!,
+        v2 = uvs[b * 2 + 1]!;
+      const u3 = uvs[c * 2]!,
+        v3 = uvs[c * 2 + 1]!;
       const det = (u1 - u3) * (v2 - v3) - (u2 - u3) * (v1 - v3);
       if (det === 0) continue;
       const f = 1 / det;
@@ -530,11 +538,17 @@ function computeGeneratedTangents(
     }
   }
   for (let v = 0; v < vertexCount; v++) {
-    const nx = normals[v * 3]!, ny = normals[v * 3 + 1]!, nz = normals[v * 3 + 2]!;
-    let tx = tangentAcc[v * 3]!, ty = tangentAcc[v * 3 + 1]!, tz = tangentAcc[v * 3 + 2]!;
+    const nx = normals[v * 3]!,
+      ny = normals[v * 3 + 1]!,
+      nz = normals[v * 3 + 2]!;
+    let tx = tangentAcc[v * 3]!,
+      ty = tangentAcc[v * 3 + 1]!,
+      tz = tangentAcc[v * 3 + 2]!;
     let w = 1;
     if (uvs) {
-      const bx = bitangentAcc[v * 3]!, by = bitangentAcc[v * 3 + 1]!, bz = bitangentAcc[v * 3 + 2]!;
+      const bx = bitangentAcc[v * 3]!,
+        by = bitangentAcc[v * 3 + 1]!,
+        bz = bitangentAcc[v * 3 + 2]!;
       // w = sign(dot(cross(normal, tangent), bitangent))
       const cx = ny * tz - nz * ty;
       const cy = nz * tx - nx * tz;
@@ -576,19 +590,39 @@ function mat4FromQuatTRS(
   scale: [number, number, number],
 ): Float32Array {
   const [x, y, z, w] = rotation;
-  const xx = x * x, yy = y * y, zz = z * z;
-  const xy = x * y, xz = x * z, yz = y * z;
-  const xw = x * w, yw = y * w, zw = z * w;
+  const xx = x * x,
+    yy = y * y,
+    zz = z * z;
+  const xy = x * y,
+    xz = x * z,
+    yz = y * z;
+  const xw = x * w,
+    yw = y * w,
+    zw = z * w;
   // Rotation matrix (row-major values), then scale columns.
-  const r00 = 1 - 2 * (yy + zz), r01 = 2 * (xy - zw), r02 = 2 * (xz + yw);
-  const r10 = 2 * (xy + zw), r11 = 1 - 2 * (xx + zz), r12 = 2 * (yz - xw);
-  const r20 = 2 * (xz - yw), r21 = 2 * (yz + xw), r22 = 1 - 2 * (xx + yy);
+  const r00 = 1 - 2 * (yy + zz),
+    r01 = 2 * (xy - zw),
+    r02 = 2 * (xz + yw);
+  const r10 = 2 * (xy + zw),
+    r11 = 1 - 2 * (xx + zz),
+    r12 = 2 * (yz - xw);
+  const r20 = 2 * (xz - yw),
+    r21 = 2 * (yz + xw),
+    r22 = 1 - 2 * (xx + yy);
   const m = mat4Identity();
   // Column-major: column j scaled by scale[j].
-  m[0] = r00 * scale[0]; m[1] = r10 * scale[0]; m[2] = r20 * scale[0];
-  m[4] = r01 * scale[1]; m[5] = r11 * scale[1]; m[6] = r21 * scale[1];
-  m[8] = r02 * scale[2]; m[9] = r12 * scale[2]; m[10] = r22 * scale[2];
-  m[12] = position[0]; m[13] = position[1]; m[14] = position[2];
+  m[0] = r00 * scale[0];
+  m[1] = r10 * scale[0];
+  m[2] = r20 * scale[0];
+  m[4] = r01 * scale[1];
+  m[5] = r11 * scale[1];
+  m[6] = r21 * scale[1];
+  m[8] = r02 * scale[2];
+  m[9] = r12 * scale[2];
+  m[10] = r22 * scale[2];
+  m[12] = position[0];
+  m[13] = position[1];
+  m[14] = position[2];
   return m;
 }
 
@@ -771,19 +805,49 @@ function materialFromDoc(
     normalScale: mat.normalTexture?.scale ?? 1,
     textures: {
       ...(pbr?.baseColorTexture
-        ? { baseColor: textureRef(doc, pbr.baseColorTexture.index, pbr.baseColorTexture.texCoord) }
+        ? {
+            baseColor: textureRef(
+              doc,
+              pbr.baseColorTexture.index,
+              pbr.baseColorTexture.texCoord,
+            ),
+          }
         : {}),
       ...(pbr?.metallicRoughnessTexture
-        ? { metallicRoughness: textureRef(doc, pbr.metallicRoughnessTexture.index, pbr.metallicRoughnessTexture.texCoord) }
+        ? {
+            metallicRoughness: textureRef(
+              doc,
+              pbr.metallicRoughnessTexture.index,
+              pbr.metallicRoughnessTexture.texCoord,
+            ),
+          }
         : {}),
       ...(mat.normalTexture
-        ? { normal: textureRef(doc, mat.normalTexture.index, mat.normalTexture.texCoord) }
+        ? {
+            normal: textureRef(
+              doc,
+              mat.normalTexture.index,
+              mat.normalTexture.texCoord,
+            ),
+          }
         : {}),
       ...(mat.emissiveTexture
-        ? { emissive: textureRef(doc, mat.emissiveTexture.index, mat.emissiveTexture.texCoord) }
+        ? {
+            emissive: textureRef(
+              doc,
+              mat.emissiveTexture.index,
+              mat.emissiveTexture.texCoord,
+            ),
+          }
         : {}),
       ...(mat.occlusionTexture
-        ? { occlusion: textureRef(doc, mat.occlusionTexture.index, mat.occlusionTexture.texCoord) }
+        ? {
+            occlusion: textureRef(
+              doc,
+              mat.occlusionTexture.index,
+              mat.occlusionTexture.texCoord,
+            ),
+          }
         : {}),
     },
     ...(mat.name !== undefined ? { name: mat.name } : {}),
@@ -823,7 +887,9 @@ function buildPrimitive(
   if (!mesh) fail(`mesh ${meshIndex} not found`);
   const positionAccessor = primitive.attributes.POSITION;
   if (positionAccessor === undefined)
-    fail(`mesh ${meshIndex} primitive ${primitiveIndex} has no POSITION attribute`);
+    fail(
+      `mesh ${meshIndex} primitive ${primitiveIndex} has no POSITION attribute`,
+    );
   let positions: Float32Array;
   positions = readAccessorVec(doc, buffers, positionAccessor).data;
   const vertexCount = positions.length / 3;
@@ -951,11 +1017,13 @@ export function importGltfScene(
   const buffers = resolveBuffers(doc, externalBuffers);
   const warnings: string[] = [];
   for (const ext of doc.extensionsUsed ?? []) {
-    warnings.push(`extension "${ext}" used but not implemented (reported, not applied)`);
+    warnings.push(
+      `extension "${ext}" used but not implemented (reported, not applied)`,
+    );
   }
   const sceneIndex = doc.scene ?? 0;
   const scene = doc.scenes?.[sceneIndex];
-  let rootIds: number[] = scene?.nodes ?? [];
+  const rootIds: number[] = scene?.nodes ?? [];
   if (rootIds.length === 0 && doc.nodes) {
     doc.nodes.forEach((node, i) => {
       if (node.mesh !== undefined) rootIds.push(i);
@@ -970,7 +1038,9 @@ export function importGltfScene(
   const visited = new Set<number>();
   const visit = (nodeIndex: number, parentWorld: Float32Array): void => {
     if (visited.has(nodeIndex)) {
-      warnings.push(`node ${nodeIndex} visited twice — cycle or shared child, skipped`);
+      warnings.push(
+        `node ${nodeIndex} visited twice — cycle or shared child, skipped`,
+      );
       return;
     }
     visited.add(nodeIndex);
