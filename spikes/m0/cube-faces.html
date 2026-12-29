@@ -15,13 +15,13 @@
      Interleaved position+normal+color (9 floats/vertex), Uint16 indices.
      Backface culling is ON, matching the engine lanes: a wrongly wound
      triangle must disappear here exactly as it does in the demos.
-     Debug contract: window.__lumenCubeFaces = { ready, face, glError }
+     Debug contract: window.__candelaCubeFaces = { ready, face, glError }
      after each draw; setFace(name) redraws once for that face. -->
-<html lang="en"><head><meta charset="utf-8"><title>Lumen M0 — cube faces</title>
+<html lang="en"><head><meta charset="utf-8"><title>Candela M0 — cube faces</title>
 <style>body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}pre{background:#161b22;color:#e6edf3;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}canvas{display:block;background:#000}.site-header,.site-footer{border:1px solid #30363d;border-radius:8px;padding:.6rem 1rem;margin:1rem 0;background:#161b22}.site-header a,.site-footer a{color:#58a6ff}</style></head>
 <body>
-<header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Lumen Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/">Docs</a></header>
-<h1>Lumen M0 — cube, one known color per face</h1>
+<header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Candela Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/">Docs</a></header>
+<h1>Candela M0 — cube, one known color per face</h1>
 <canvas id="gl" width="480" height="480"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
@@ -29,7 +29,7 @@ const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 import { cubeGeometry, lookAt, perspective, multiply } from '../../apps/web/engine.js';
 const gl = document.querySelector('#gl').getContext('webgl2', { preserveDrawingBuffer: true });
-if (!gl) { log('NO_WEBGL2'); window.__lumenCubeFaces = { ready: false, error: 'no webgl2' }; }
+if (!gl) { log('NO_WEBGL2'); window.__candelaCubeFaces = { ready: false, error: 'no webgl2' }; }
 else {
   const vs = `attribute vec3 position; attribute vec3 faceColor;
     uniform mat4 viewProj; varying vec3 vColor;
@@ -79,13 +79,13 @@ else {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
     gl.drawElements(gl.TRIANGLES, geo.indices.length, gl.UNSIGNED_SHORT, 0);
     let err = null; while ((err = gl.getError()) !== gl.NO_ERROR) {}
-    window.__lumenCubeFaces = { ready: true, face, glError: err === gl.NO_ERROR ? null : '0x' + err.toString(16) };
-    log('FACE ' + face + ' drawn, glError=' + window.__lumenCubeFaces.glError);
+    window.__candelaCubeFaces = { ready: true, face, glError: err === gl.NO_ERROR ? null : '0x' + err.toString(16) };
+    log('FACE ' + face + ' drawn, glError=' + window.__candelaCubeFaces.glError);
   }
-  window.__lumenCubeFacesSet = (face) => { if (VIEWS[face]) draw(face); };
+  window.__candelaCubeFacesSet = (face) => { if (VIEWS[face]) draw(face); };
   draw('+Z'); // initial view
   log('READY');
 }
 </script>
-<footer class="site-footer">Lumen Engine &mdash; <a href="https://bradylangdale.github.io/lumen-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/lumen-engine">GitHub</a></footer>
+<footer class="site-footer">Candela Engine &mdash; <a href="https://bradylangdale.github.io/lumen-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/lumen-engine">GitHub</a></footer>
 </body></html>

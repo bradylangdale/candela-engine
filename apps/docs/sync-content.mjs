@@ -24,6 +24,8 @@ function rewriteLinks(md) {
     if (!p.endsWith('.md')) return `](${target})`;
     // Route URL with the fixed Pages base (Astro does not rewrite .md links here).
     const base = path.basename(p).toLowerCase();
+    // #266: base path stays /lumen-engine until Brady renames the repo;
+    // flip together with astro.config.mjs base + build-docs.py BASE.
     const dest = base === 'readme.md' ? '/lumen-engine/' : `/lumen-engine/${base.replace(/\.md$/, '')}/`;
     return `](${dest}${frag.length ? '#' + frag.join('#') : ''})`;
   });
@@ -46,7 +48,7 @@ for (const name of fs.readdirSync(docsDir)) {
 let readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
 readme = readme.replace(/^# .*\n+/, '');
 const indexFrontmatter = `---
-title: Lumen Engine
+title: Candela Engine
 template: splash
 hero:
   tagline: >-

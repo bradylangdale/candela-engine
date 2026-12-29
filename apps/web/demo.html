@@ -27,13 +27,13 @@
      as specified — only the PBR factors differ.
      Headless CI check lives in packages/engine/src/smoke-demo.test.ts;
      this page is the visual proof. Machine-readable result every
-     frame: window.__lumen / __lumenFps / __lumenDrawCalls /
-     __lumenFrame / __lumenTriangles (debug contract, cf.
+     frame: window.__candela / __candelaFps / __candelaDrawCalls /
+     __candelaFrame / __candelaTriangles (debug contract, cf.
      ForwardPlusRenderer: main-pass drawCalls=4, triangles=3952 —
      box 12 + quad 2 + ground 2 + monkey 3936; the shadow pass draws
      box+quad+monkey again for depth only and is not counted), plus
-     window.__lumenMonkey (loader proof: name, vertex/triangle
-     counts, material used) and window.__lumenDemo__ + a final
+     window.__candelaMonkey (loader proof: name, vertex/triangle
+     counts, material used) and window.__candelaDemo__ + a final
      DEMO_JSON / PERF_JSON line in #out at frame 30. Counters are
      counted, not literals (#87): drawMesh() increments per-frame
      main-pass drawCalls/triangles (index count / 3, asserting
@@ -42,13 +42,13 @@
      (2 calls / 14 triangles); PR #85 adds the ground (3 calls / 16);
      the monkey adds 1 call / 3936 triangles (4 calls / 3952).
      Any count change after this is a deliberate, reviewed mesh
-     change. A GL error after the main pass publishes __lumen.ok
+     change. A GL error after the main pass publishes __candela.ok
      === false. -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Lumen M1 — smoke demo (#46)</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Candela M1 — smoke demo (#46)</title>
 <style>body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}pre{background:#161b22;color:#e6edf3;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}canvas{width:min(960px,100%);height:auto;aspect-ratio:16/9;background:#000;display:block;margin:1rem 0;touch-action:none}.site-header,.site-footer{border:1px solid #30363d;border-radius:8px;padding:.6rem 1rem;margin:1rem 0;background:#161b22}.site-header a,.site-footer a{color:#58a6ff}</style></head>
 <body>
-<header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Lumen Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/">Docs</a></header>
-<h1>Lumen M1 — smoke demo (#46)</h1>
+<header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Candela Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/">Docs</a></header>
+<h1>Candela M1 — smoke demo (#46)</h1>
 <p>The <b>PBR box</b> (per-face colors from PR #120 — +Z red, -Z green,
 +X blue, -X yellow, +Y magenta, -Y cyan; metalness 0.9) sits at the origin; the
 <b>glTF quad</b> (teal dielectric, metalness 0) is the fixture plane at
@@ -94,7 +94,7 @@ const MONKEY_MATERIAL = { baseColor: [0.55, 0.10, 0.90], metalness: 0.3, roughne
 
 // Orbit camera (distance 5, equator default).
 const cam = { distance: 5, polar: Math.PI/2, azimuth: 0, target: [0,0,0] };
-window.__lumenSetCamera = (azimuth, polar, distance = 5) => {
+window.__candelaSetCamera = (azimuth, polar, distance = 5) => {
   cam.azimuth = azimuth;
   cam.polar = Math.min(Math.PI - 1e-3, Math.max(1e-3, polar));
   cam.distance = Math.min(100, Math.max(0.5, distance));
@@ -106,8 +106,8 @@ function cameraPosition() {
           cam.target[2] + cam.distance*sp*Math.cos(cam.azimuth)];
 }
 // WebGPU probe + shadow proof live in the engine (#204).
-window.__lumenWebGPUProbe = () => probeWebGPU();
-window.__lumenWebGPUShadowProof = () => webgpuShadowProof();
+window.__candelaWebGPUProbe = () => probeWebGPU();
+window.__candelaWebGPUShadowProof = () => webgpuShadowProof();
 
 const canvas = document.querySelector('#gl');
 const api = new URLSearchParams(location.search).get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
@@ -118,7 +118,7 @@ try {
   result.webgl2 = info.version ?? renderer.backend;
   if (info.vendor) result.webgl2Vendor = info.vendor;
   if (info.renderer) result.webgl2Renderer = info.renderer;
-  window.__lumenSample = () => renderer.sample();
+  window.__candelaSample = () => renderer.sample();
 } catch (e) {
   setupError = String(e?.message ?? e);
   result.webgl2 = 'missing';
@@ -198,16 +198,16 @@ function frame() {
   result.ok = ok; result.fps = Math.round(fps); result.frames = frames;
   result.error = ok ? null : 'GL error ' + err;
   result.errors = ok ? [] : [result.error];
-  window.__lumen = { fps: Math.round(fps), drawCalls: stats.mainDrawCalls,
+  window.__candela = { fps: Math.round(fps), drawCalls: stats.mainDrawCalls,
     frame: frames, triangles: stats.mainTriangles, ok, shadow: true, csm: CSM_COUNT,
     error: result.error, errors: result.errors,
-    monkey: window.__lumenMonkey ?? null };
-  window.__lumenFps = Math.round(fps);
-  window.__lumenDrawCalls = stats.mainDrawCalls;
-  window.__lumenFrame = frames;
-  window.__lumenTriangles = stats.mainTriangles;
+    monkey: window.__candelaMonkey ?? null };
+  window.__candelaFps = Math.round(fps);
+  window.__candelaDrawCalls = stats.mainDrawCalls;
+  window.__candelaFrame = frames;
+  window.__candelaTriangles = stats.mainTriangles;
   if (frames === 30) {
-    window.__lumenDemo__ = result;
+    window.__candelaDemo__ = result;
     log('DEMO_JSON ' + JSON.stringify(result));
     log('PERF_JSON ' + JSON.stringify({ fps: result.fps, drawCalls: stats.mainDrawCalls,
       triangles: stats.mainTriangles, ok, browser: result.browser,
@@ -222,7 +222,7 @@ function frame() {
     const parsed = await loadGltfMesh(['../../packages/engine/fixtures/suzanne.gltf', 'suzanne.gltf']);
     const offset = [MONKEY_X, -1.2 - MONKEY_SCALE * parsed.bounds.min[1], 0];
     monkeyGeo = { ...parsed, offset };
-    window.__lumenMonkey = { name: parsed.name, vertexCount: parsed.vertexCount,
+    window.__candelaMonkey = { name: parsed.name, vertexCount: parsed.vertexCount,
       triangleCount: parsed.triangleCount, scale: MONKEY_SCALE, offset,
       parsedMaterial: parsed.parsedMaterial, material: MONKEY_MATERIAL };
     const boxGeo = cubeGeometry(0.5);
@@ -231,16 +231,16 @@ function frame() {
       drawnNormals.add([boxGeo.data[idx*9+3], boxGeo.data[idx*9+4], boxGeo.data[idx*9+5]].join(','));
       drawnFaceColors.add([boxGeo.data[idx*9+6], boxGeo.data[idx*9+7], boxGeo.data[idx*9+8]].join(','));
     }
-    window.__lumenBox = { maxIndex: Math.max(...boxGeo.indices),
+    window.__candelaBox = { maxIndex: Math.max(...boxGeo.indices),
       distinctNormals: drawnNormals.size, distinctFaceColors: drawnFaceColors.size };
   } catch (e) {
     setupError = setupError || ('GLTF: ' + (e.message ?? String(e)));
     log('GLTF_ERROR ' + setupError);
   }
   if (setupError || !renderer) {
-    window.__lumen = { fps: 0, drawCalls: 0, frame: 0, triangles: 0, ok: false, error: setupError };
-    window.__lumenFps = 0; window.__lumenDrawCalls = 0;
-    window.__lumenFrame = 0; window.__lumenTriangles = 0;
+    window.__candela = { fps: 0, drawCalls: 0, frame: 0, triangles: 0, ok: false, error: setupError };
+    window.__candelaFps = 0; window.__candelaDrawCalls = 0;
+    window.__candelaFrame = 0; window.__candelaTriangles = 0;
     log('SETUP_ERROR ' + setupError);
   } else {
     log('READY ' + api + '=' + result.webgl2);
@@ -250,7 +250,7 @@ function frame() {
 
 canvas.addEventListener('webglcontextlost', e => {
   e.preventDefault(); contextLost = true;
-  window.__lumen = { fps: 0, drawCalls: 0, frame: frames, triangles: 0, ok: false, error: 'webglcontextlost' };
+  window.__candela = { fps: 0, drawCalls: 0, frame: frames, triangles: 0, ok: false, error: 'webglcontextlost' };
   log('WEBGLCONTEXTLOST');
 });
 canvas.addEventListener('webglcontextrestored', () => {
@@ -310,10 +310,10 @@ addEventListener('keydown', e => {
 document.querySelector('#reset').addEventListener('click', () => {
   cam.distance = 5; cam.polar = Math.PI/2; cam.azimuth = 0; });
 document.querySelector('#tier1').addEventListener('click', async () => {
-  const probe = await window.__lumenWebGPUProbe();
+  const probe = await window.__candelaWebGPUProbe();
   result.webgpu = probe.present ? 'present' : 'absent';
   log('WEBGPU_JSON ' + JSON.stringify(probe));
 });
 </script>
-<footer class="site-footer">Lumen Engine &mdash; <a href="https://bradylangdale.github.io/lumen-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/lumen-engine">GitHub</a></footer>
+<footer class="site-footer">Candela Engine &mdash; <a href="https://bradylangdale.github.io/lumen-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/lumen-engine">GitHub</a></footer>
 </body></html>

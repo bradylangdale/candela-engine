@@ -4,11 +4,15 @@ import starlightTypeDocPlugin, { typeDocSidebarGroup } from 'starlight-typedoc';
 
 export default defineConfig({
   site: 'https://bradylangdale.github.io',
+  // #266: Pages base follows the repo name. Flip to '/candela-engine'
+  // in the same change that lands after Brady renames the repo
+  // lumen-engine -> candela-engine in GitHub Settings (and update
+  // the github.io/lumen-engine links + build-docs.py site URL).
   base: '/lumen-engine',
   outDir: process.env.DOCS_OUT || 'dist',
   integrations: [
     starlight({
-      title: 'Lumen Engine',
+      title: 'Candela Engine',
       description:
         'Cross-platform 3D engine: WebGPU primary / WebGL2 fallback, PBR with tiered global illumination, rigid-body physics, and a real Python interpreter for runtime scripting.',
       customCss: ['./src/styles/starlight.css'],
