@@ -38,7 +38,7 @@ candela.physics.add_body("sphere", [0.45], position=(1.6, 3.5, 0.0),
 
 # One point source, orbiting. Edit the colour and hit Run.
 candela.light.set_color((1.0, 0.70, 0.72))
-candela.light.set_intensity(2.6)
+candela.light.set_intensity(4.2)
 
 _state = {"t": 0.0}
 
@@ -70,6 +70,10 @@ import { PhysicsWorld } from "./physics.js";
 const renderer = await createEngineRenderer(canvas, { api: "webgl2" });
 const world = new PhysicsWorld({ gravity: [0, -9.81, 0] });
 
+// Real-time GI over the whitish floor; box colour is a random pick
+// from the red-to-blue gradient, refreshed into the probe capture.
+const gi = createGIProbeGrid({ boxes: [floorBox], light, /* … */ });
+
 world.addBody("box", [10, 0.2, 10],
   { position: [0, -0.6, 0], fixed: true });
 const box = world.addBody("box", [1, 1, 1], {
@@ -89,9 +93,9 @@ function frame(dt: number) {
         model: modelMatrixQuat(pose.position, pose.rotation, 1) },
     ],
     viewProj, cameraPosition: eye,
-    clearColor: [0, 0, 0, 1], shading: "lit", ambient: 0.16,
+    clearColor: [0, 0, 0, 1], shading: "gi", ambient: 0.07, gi: giSubmission,
     light: { position: [3, 2.4, 0], color: [1, 0.70, 0.72],
-             intensity: 2.6, shadow: true },
+             intensity: 4.2, shadow: true },
   });
 }
 ```

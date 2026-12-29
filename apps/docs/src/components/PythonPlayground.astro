@@ -54,8 +54,9 @@ const highlighted = highlightCode(code, 'python');
 <script>
   // @ts-nocheck — runtime engine artifacts are untyped JS siblings.
   import {
-    dragOrbit, loadEngine, orbitCamera, publishLanding, shadowOpts,
-    visibleLoop, whenNear,
+    albedoCube, dragOrbit, FLOOR_ALBEDO, loadEngine, makeSceneGI, orbitCamera,
+    publishLanding, randomGradientColor, shadowOpts, visibleLoop,
+    whenNear,
   } from './landing-runtime.js';
   import {
     PHYSICS_BACKEND_JS, PRELUDE, PYODIDE_CDN,
@@ -103,6 +104,7 @@ const highlighted = highlightCode(code, 'python');
     let tickCount = 0;
     let running = false;
     let addedBoxes = 0;
+    const bodyColors = new Map();
     let ticking = false;
     let send = null;
 
@@ -113,6 +115,8 @@ const highlighted = highlightCode(code, 'python');
       bodyCount: bodies.length,
       boxCount: objects.length + bodies.filter((b) => !b.fixed).length,
       addedBoxes,
+      giOn: true,
+      boxColors: [...bodyColors.values()],
       camera: cam ? { yaw: +cam.yaw.toFixed(3),
         pitch: +cam.pitch.toFixed(3), dist: +cam.dist.toFixed(3) } : null,
       light,
@@ -142,6 +146,7 @@ const highlighted = highlightCode(code, 'python');
       try {
         await send({ kind: 'clear-handlers' });
         addedBoxes = 0;
+        bodyColors.clear();
         const reset = await send({ kind: 'run', source: RESET_SRC });
         if (!reset.ok) throw new Error(reset.error);
         applyState(reset);
@@ -229,8 +234,11 @@ const highlighted = highlightCode(code, 'python');
       const engine = await loadEngine();
       const renderer = await engine.createEngineRenderer(
         canvas, { api: 'webgl2' });
-      const boxGeometry = engine.cubeGeometry(0.5);
+      const boxGeometry = albedoCube(engine);
       const ground = engine.groundGeometry();
+      const sceneGI = makeSceneGI(engine,
+        { position: light.position, color: light.color,
+          intensity: light.intensity });
 
       // Worker twin of the bridge worker (same shape as the M5 demo):
       // state + light ride every reply; print() captured per run.
@@ -368,36 +376,52 @@ async function handle(e) {
 
       let tickInFlight = false;
       let lastTickAt = performance.now();
-      visibleLoop(canvas, (now) => {
+      visibleLoop(canvas, (now, dt) => {
         const { eye, vp } = orbitCamera(
           engine, canvas, [0, 0.2, 0], 6.5 * cam.dist,
           cam.yaw, cam.pitch, Math.PI / 3);
-        // Mockup pastel cycle for dynamic bodies; cream statics.
-        const PASTEL = [[0.49, 0.55, 1.0], [1.0, 0.30, 0.38],
-          [0.72, 0.23, 0.43], [0.56, 0.81, 1.0],
-          [0.95, 0.92, 0.85]];
+        // Random red-to-blue gradient colour per body (new pick on
+        // load / Run / Add box); whitish floor catches GI bleeding.
         /** @type {any[]} */
-        const meshes = [{ geometry: ground, color: [0.3, 0.33, 0.62],
+        const meshes = [{ geometry: ground, color: FLOOR_ALBEDO,
           castShadow: false }];
+        const captureBoxes = [];
+        const colorFor = (id) => {
+          if (!bodyColors.has(id)) {
+            bodyColors.set(id, randomGradientColor());
+          }
+          return bodyColors.get(id);
+        };
         for (const o of objects) {
-          meshes.push({ geometry: boxGeometry, color: [0.95, 0.92, 0.85],
+          const color = colorFor('obj:' + o.id);
+          meshes.push({ geometry: boxGeometry, color,
             model: modelMatrix(o.position, o.rotation, 1) });
+          captureBoxes.push({
+            min: o.position.map((v) => v - 0.5),
+            max: o.position.map((v) => v + 0.5), albedo: color });
         }
-        let bodyIndex = 0;
         for (const b of bodies.filter((x) => !x.fixed)) {
           const size = b.kind === 'box' ? b.size
             : b.kind === 'capsule'
               ? [b.size[1] * 2, (b.size[0] + b.size[1]) * 2, b.size[1] * 2]
               : [b.size[0] * 2, b.size[0] * 2, b.size[0] * 2];
-          meshes.push({ geometry: boxGeometry,
-            color: PASTEL[bodyIndex++ % PASTEL.length],
+          const color = colorFor('body:' + b.id);
+          meshes.push({ geometry: boxGeometry, color,
             model: modelMatrix(b.position, b.eulerDeg || [0, 0, 0], size) });
+          captureBoxes.push({
+            min: b.position.map((v, i) => v - size[i] / 2),
+            max: b.position.map((v, i) => v + size[i] / 2),
+            albedo: color });
         }
+        sceneGI.update(now, dt,
+          { position: light.position, color: light.color,
+            intensity: light.intensity }, captureBoxes);
         meshes.push({ geometry: boxGeometry, castShadow: false,
           model: modelMatrix(light.position, [0, 0, 0], 0.18),
           emissive: light.color.map((c) => c * 1.6) });
         renderer.render({ meshes, viewProj: vp, cameraPosition: eye,
-          clearColor: [0, 0, 0, 1], shading: 'lit', ambient: 0.16,
+          clearColor: [0, 0, 0, 1], shading: 'gi', ambient: 0.07,
+          gi: sceneGI.submission,
           light: { position: light.position, color: light.color,
             intensity: light.intensity,
             shadow: shadowOpts(16) } });

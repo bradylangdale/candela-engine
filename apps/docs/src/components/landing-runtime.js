@@ -220,3 +220,57 @@ export function dragOrbit(canvas, state, yawLimit = 0.85) {
 export const shadowOpts = (far = 14) => ({
   mapSize: 1024, bias: 0.0015, normalBias: 0.02, near: 0.05, far,
 });
+
+/** Red-to-blue poster gradient stops (sRGB-ish albedo values). */
+export const GRADIENT_STOPS = [
+  [0.90, 0.23, 0.31], [0.72, 0.23, 0.43],
+  [0.49, 0.55, 1.0], [0.56, 0.81, 1.0],
+];
+
+/** Random colour sampled along the red-to-blue gradient. */
+export function randomGradientColor() {
+  const t = Math.random() * (GRADIENT_STOPS.length - 1);
+  const i = Math.min(GRADIENT_STOPS.length - 2, Math.floor(t));
+  const f = t - i;
+  return GRADIENT_STOPS[i].map(
+    (c, k) => c + (GRADIENT_STOPS[i + 1][k] - c) * f);
+}
+
+/** Whitish floor albedo for the physics demos (catches GI bleeding). */
+export const FLOOR_ALBEDO = [0.93, 0.92, 0.90];
+
+/**
+ * Real-time GI for the open physics demos: probe grid over the
+ * whitish floor, capture refreshed (throttled) with the dynamic
+ * boxes' AABBs + gradient albedos so colour bleeding tracks the
+ * bodies. Same midpoint point light as the hero.
+ */
+export function makeSceneGI(engine, light) {
+  const floor = { min: [-5, -0.7, -5], max: [5, -0.5, 5],
+    albedo: FLOOR_ALBEDO };
+  const gi = engine.createGIProbeGrid({
+    boxes: [floor],
+    light,
+    origin: [-3, -0.25, -3], spacing: [0.75, 0.75, 0.75],
+    dims: [9, 5, 9], bounces: 2, samples: 96, probesPerFrame: 160,
+  });
+  const grid = gi.grid;
+  const submission = {
+    origin: grid.origin, spacing: grid.spacing, dims: grid.dims,
+    coefficients: grid.coefficients, version: grid.version,
+    intensity: 1.3,
+  };
+  let lastCapture = 0;
+  return {
+    submission,
+    update(now, dt, lightNow, dynamicBoxes) {
+      if (now - lastCapture > 700) {
+        lastCapture = now;
+        gi.refreshCapture([floor, ...dynamicBoxes]);
+      }
+      gi.setLights([lightNow]);
+      gi.update(dt);
+      submission.version = grid.version;
+    },
+  };
+}
