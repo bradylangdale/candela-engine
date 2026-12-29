@@ -1010,6 +1010,12 @@ export class UniformPool {
  */
 
 
+
+
+
+/** Sentinel key for the shared 1x1 fallback texture in WebGPU caches. */
+const FALLBACK_TEX_KEY = { fallback: true };
+
 class WebGL2Renderer {
     backend = "webgl2";
     format = "rgba8unorm";

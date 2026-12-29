@@ -44,12 +44,13 @@ for (const rel of SOURCES) {
   // submission-shaders.ts (both concatenated immediately before it); strip
   // those module statements from the single-file output so engine.js stays
   // import-free.
+  // Bound the brace list with [^;] so the match cannot cross a
+  // semicolon-terminated statement: with [\s\S]*? the shaders strip
+  // matched from the first remaining `import {` (uniform-pool) through
+  // the shaders import, swallowing the FALLBACK_TEX_KEY const and the
+  // renderer class header between them.
   const text = rel.endsWith('submission.ts')
-    ? outputText.replace(/^import \{[\s\S]*?\} from "\.\/submission-uniforms";/m, '')
-        .replace(/^export \{[\s\S]*?\} from "\.\/submission-uniforms";/m, '')
-        .replace(/^import \{[\s\S]*?\} from "\.\/submission-shaders";/m, '')
-        .replace(/^import \{[\s\S]*?\} from "\.\/uniform-pool";/m, '')
-        .replace(/^export \{[\s\S]*?\} from "\.\/uniform-pool";/m, '')
+    ? outputText.replace(/^(?:import|export) \{[^;]*?\} from "\.\/(?:submission-uniforms|submission-shaders|uniform-pool|textures)";/gm, '')
     : outputText;
   parts.push(`// ---- ${rel} ----`, text.trim(), '');
 }
