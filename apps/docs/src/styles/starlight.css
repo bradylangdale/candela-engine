@@ -393,32 +393,101 @@ header.header {
   word-break: break-word;
 }
 
-.candela-editor {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 17rem;
-  padding: 0.85rem;
+/* Code boxes: one contained terminal treatment for the Python
+ * editor and the TypeScript listing. The box never widens the
+ * page — long lines scroll inside it on both axes, capped at the
+ * same height — and Starlight's inline-code boxing (background,
+ * padding, gold text) is reset so tokens carry the colour. */
+.candela-terminal {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.candela-terminal code {
+  background: transparent;
+  padding: 0;
   border: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.candela-editor-wrap {
+  position: relative;
   border-top: 1px solid var(--candela-line);
   background: #030208;
-  color: var(--candela-paper);
+  min-width: 0;
+}
+
+.candela-editor,
+.candela-editor-highlight,
+.candela-code {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0.85rem;
   font-family: var(--sl-font-mono);
   font-size: var(--sl-text-sm);
   line-height: 1.6;
+  tab-size: 2;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.candela-editor-highlight {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--candela-paper);
+}
+
+.candela-editor {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 17rem;
+  min-height: 10rem;
+  max-height: 70vh;
+  border: 0;
+  background: transparent;
+  /* Text itself is transparent: the highlight layer behind shows
+   * through, the caret and selection stay visible. */
+  color: transparent;
+  caret-color: var(--candela-peach);
   resize: vertical;
+  overflow: auto;
+}
+
+.candela-editor::selection {
+  background: rgba(125, 140, 255, 0.35);
 }
 
 .candela-code {
-  margin: 0;
-  padding: 0.85rem;
-  overflow-x: auto;
+  max-width: 100%;
+  max-height: 24rem;
+  overflow: auto;
   background: #030208;
   color: var(--candela-paper);
-  font-family: var(--sl-font-mono);
-  font-size: var(--sl-text-sm);
-  line-height: 1.6;
+  border-top: 1px solid var(--candela-line);
 }
+
+.candela-code:focus-visible,
+.candela-editor:focus-visible {
+  outline: 2px solid var(--candela-periwinkle);
+  outline-offset: -2px;
+}
+
+/* Syntax tokens (highlight.js) — pastel poster palette, shared by
+ * the Python editor and the TypeScript listing. */
+.tok-kw { color: var(--candela-pastel-pink); font-weight: 700; }
+.tok-type { color: var(--candela-sky); }
+.tok-str { color: var(--candela-peach); }
+.tok-num { color: var(--candela-flame); }
+.tok-fn { color: var(--candela-periwinkle); }
+.tok-prop { color: #d9a7c7; }
+.tok-com { color: #8f96c4; }
+.tok-punct { color: var(--candela-muted); }
 
 .candela-output {
   margin: 0;

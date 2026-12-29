@@ -14,10 +14,13 @@
  * light carries the point-light shadow map (#250), and the
  * camera drag-orbits / pinch-zooms like every landing demo.
  */
+import { highlightCode } from './highlight.js';
+
 interface Props {
   code: string;
 }
 const { code } = Astro.props;
+const highlighted = highlightCode(code, 'python');
 ---
 
 <div class="candela-terminal" data-candela-python>
@@ -37,8 +40,13 @@ const { code } = Astro.props;
   <label class="candela-code-label" for="candela-python-script">
     Python script — edit it, then Run (Ctrl/Cmd+Enter)
   </label>
-  <textarea id="candela-python-script" class="candela-editor" rows="16"
-    spellcheck="false" autocapitalize="off" autocomplete="off">{code}</textarea>
+  <div class="candela-editor-wrap">
+    <pre class="candela-editor-highlight" aria-hidden="true"><code
+      data-highlight set:html={highlighted}></code></pre>
+    <textarea id="candela-python-script" class="candela-editor" rows="16"
+      wrap="off" spellcheck="false" autocapitalize="off"
+      autocomplete="off">{code}</textarea>
+  </div>
   <pre class="candela-output" data-output>Python output will appear here.</pre>
 </div>
 
@@ -51,6 +59,7 @@ const { code } = Astro.props;
   import {
     PHYSICS_BACKEND_JS, PRELUDE, PYODIDE_CDN,
   } from './.generated-python-bridge.js';
+  import { highlightCode } from './highlight.js';
 
   const root = document.querySelector('[data-candela-python]');
   if (root) {
@@ -63,6 +72,27 @@ const { code } = Astro.props;
     const resetBtn = root.querySelector('[data-reset]');
     const addBoxBtn = root.querySelector('[data-add-box]');
     const defaultScript = scriptEl.value;
+
+    // Syntax-highlight overlay: the textarea text is transparent
+    // and this <pre> behind it carries the coloured tokens, with
+    // identical metrics. Re-highlight on input; keep scroll locked
+    // so the two layers never drift apart.
+    const highlightEl = root.querySelector('[data-highlight]');
+    const highlightPre = root.querySelector('.candela-editor-highlight');
+    const syncHighlight = () => {
+      // Trailing space keeps the last line's height when the
+      // script ends in a newline.
+      highlightEl.innerHTML =
+        highlightCode(scriptEl.value, 'python') + '\n ';
+      highlightPre.scrollTop = scriptEl.scrollTop;
+      highlightPre.scrollLeft = scriptEl.scrollLeft;
+    };
+    scriptEl.addEventListener('input', syncHighlight);
+    scriptEl.addEventListener('scroll', () => {
+      highlightPre.scrollTop = scriptEl.scrollTop;
+      highlightPre.scrollLeft = scriptEl.scrollLeft;
+    });
+    syncHighlight();
     const cam = dragOrbit(canvas, { yaw: 0.7, pitch: 0.42, dist: 1 }, 1.4);
 
     let objects = [];
@@ -184,6 +214,7 @@ const { code } = Astro.props;
     runBtn.addEventListener('click', () => void runScript(scriptEl.value));
     resetBtn.addEventListener('click', () => {
       scriptEl.value = defaultScript;
+      syncHighlight();
       void runScript(defaultScript);
     });
     scriptEl.addEventListener('keydown', (e) => {

@@ -9,10 +9,13 @@
  * shadow; Drop again re-runs it. Drag-orbit / pinch-zoom camera.
  * Pauses offscreen.
  */
+import { highlightCode } from './highlight.js';
+
 interface Props {
   code: string;
 }
 const { code } = Astro.props;
+const highlighted = highlightCode(code.replace(/\n$/, ''), 'ts');
 ---
 
 <div class="candela-terminal" data-candela-typescript>
@@ -30,7 +33,8 @@ const { code } = Astro.props;
   </div>
   <div class="candela-readout" data-readout></div>
   <span class="candela-code-label">scene.ts — TypeScript, same scene as above</span>
-  <pre class="candela-code" data-ts-code><code>{code}</code></pre>
+  <pre class="candela-code" data-ts-code tabindex="0"
+    aria-label="TypeScript scene code"><code set:html={highlighted}></code></pre>
 </div>
 
 <script>

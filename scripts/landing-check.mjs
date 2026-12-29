@@ -255,14 +255,48 @@ try {
       '[data-candela-typescript] [data-ts-code]');
     const label = document.querySelector(
       '[data-candela-typescript] .candela-code-label');
+    const tokenColors = {};
+    for (const cls of ['tok-kw', 'tok-type', 'tok-str', 'tok-num',
+      'tok-fn', 'tok-prop']) {
+      const tok = el?.querySelector('.' + cls);
+      tokenColors[cls] = tok
+        ? getComputedStyle(tok).color : null;
+    }
+    const rect = el?.getBoundingClientRect();
     return { text: el?.textContent ?? '', label: label?.textContent ?? '',
-      visible: !!el && el.getBoundingClientRect().height > 40 };
+      visible: !!el && rect.height > 40,
+      tokenColors,
+      // Contained box: never wider than the viewport, capped
+      // height with internal scroll instead of a page-long slab.
+      contained: !!rect && rect.width <= window.innerWidth &&
+        rect.height <= 24 * 16 + 2 &&
+        el.scrollHeight >= el.clientHeight };
   });
   check('typescript shown as labelled code block',
     tsCode.visible && tsCode.text.includes('PhysicsWorld') &&
       tsCode.text.includes('shadow: true') &&
       /scene\.ts/.test(tsCode.label),
     tsCode.label.trim());
+  const distinctTokenColors = new Set(
+    Object.values(tsCode.tokenColors).filter(Boolean));
+  check('typescript code syntax-coloured by token type',
+    distinctTokenColors.size >= 5,
+    [...distinctTokenColors].join(' '));
+  check('typescript code box contained (internal scroll)',
+    tsCode.contained);
+  const pyTokens = await page.evaluate(() => {
+    const el = document.querySelector(
+      '[data-candela-python] [data-highlight]');
+    const colors = new Set();
+    for (const tok of el?.querySelectorAll('[class^="tok-"]') ?? []) {
+      colors.add(getComputedStyle(tok).color);
+    }
+    return { count: el?.querySelectorAll('[class^="tok-"]').length ?? 0,
+      colors: colors.size };
+  });
+  check('python editor syntax-coloured like typescript',
+    pyTokens.count > 20 && pyTokens.colors >= 5,
+    `${pyTokens.count} tokens, ${pyTokens.colors} colours`);
   check('typescript shadows on', ts.shadowsOn === true);
   const tsCamBefore = ts.camera;
   await dragCanvas('[data-candela-typescript] canvas');
