@@ -140,6 +140,13 @@ failures were twins.
 
 ### Reviewer — assume the gate is lying (6-pass gate)
 
+- Presumption on every PR, every head: wrong until proven correct —
+  "There's likely a problem, find it!" Burden of proof on the
+  worker; `blocked` is the default verdict, `Approved:` only when
+  the passes actively disprove the likely problem (silent drop,
+  wrong enum, sampled-only gate, unwired check, dead citation,
+  implied deferral). Nothing obviously broken, green CI, or
+  passing worker tests is not proof.
 - The reviewer works in its own clone, `C:/Users/brady/candela-engine-reviewer`
   (cron `cef1a3a39eb0` workdir), never the worker's `lumen-engine` tree:
   fetch, check out the head branch clean, `git status --short` empty.
