@@ -7,25 +7,15 @@
 // occluder cube is darker than an open ground point on WebGPU,
 // while the same pair is uniform on WebGL2 (no AO).
 //   node scripts/m2-ssao-check.mjs [--out m2-ssao-check.json]
-import { createServer } from 'node:http';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, opt, serveRepo } from './harness.mjs';
 
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1] : 'm2-ssao-check.json';
+const out = opt('out', 'm2-ssao-check.json');
 const minFrames = 30, timeoutMs = 30000, webgpuTimeoutMs = 120000;
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript' };
-const server = createServer((req, res) => {
-  const path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 1: shared harness server/opt/pageerror (was own MIME table + server).
+const served = await serveRepo();
+const base = served.base;
 
 // 3x3 mean luminance at projected world points (ground y=-0.5).
 async function lumAt(page, sample, x, y, z, api) {
@@ -46,6 +36,7 @@ async function lumAt(page, sample, x, y, z, api) {
 async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) {
   const entry = { api, ok: false, failures: [], lumen: null, proof: null, creviceLum: null, openLum: null, darkening: null };
   const page = await browser.newPage();
+  const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/m2-ssao-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout }, minFrames);
@@ -71,6 +62,7 @@ async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) 
       }
     }
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
   entry.ok = entry.failures.length === 0;
   return entry;
@@ -81,7 +73,7 @@ let wg;
 try { wg = await runLane(webgl2, 'webgl2', 2, 14, timeoutMs); } finally { await webgl2.close(); }
 const webgpu = await puppeteer.launch(launchOptions('webgpu-vulkan'));
 let wgp;
-try { wgp = await runLane(webgpu, 'webgpu', 3, 15, webgpuTimeoutMs); } finally { await webgpu.close(); server.close(); }
+try { wgp = await runLane(webgpu, 'webgpu', 3, 15, webgpuTimeoutMs); } finally { await webgpu.close(); await served.close(); }
 const record = { when: new Date().toISOString(), url: `${base}/apps/web/m2-ssao-demo.html`, webgl2: wg, webgpu: wgp, ok: wg.ok && wgp.ok };
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record, null, 2));

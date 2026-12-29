@@ -107,6 +107,34 @@ describe("scene-capture GI probe grid (#234)", () => {
     expect(data[3]).toBe(1);
   });
 
+  it("packGIProbeTexture: exact channel order, stride and values (#255)", () => {
+    // Hand-built grid: dims [2,1,1] => 2 probes, coefficient i = i.
+    // Each packed RGBA texel is one SH coefficient (k) for one probe
+    // (p), in coefficient-major order: RGB = coefficients[p*27 +
+    // k*3 .. +2], A = 1. A channel swap or off-by-one stride in the
+    // packer breaks this even when length/data[3] still pass.
+    const coeffs = new Float32Array(2 * 27);
+    for (let i = 0; i < coeffs.length; i++) coeffs[i] = i;
+    const grid = {
+      origin: [0, 0, 0] as [number, number, number],
+      spacing: [1, 1, 1] as [number, number, number],
+      dims: [2, 1, 1] as [number, number, number],
+      coefficients: coeffs,
+      bounces: 1,
+    };
+    const data = packGIProbeTexture(grid);
+    expect(data.length).toBe(9 * 2 * 4);
+    for (let p = 0; p < 2; p++) {
+      for (let k = 0; k < 9; k++) {
+        const dst = (p * 9 + k) * 4;
+        expect(data[dst]).toBe(p * 27 + k * 3);
+        expect(data[dst + 1]).toBe(p * 27 + k * 3 + 1);
+        expect(data[dst + 2]).toBe(p * 27 + k * 3 + 2);
+        expect(data[dst + 3]).toBe(1);
+      }
+    }
+  });
+
   it("rejects degenerate grids loudly", () => {
     expect(() =>
       bakeGIProbeGrid({
@@ -167,6 +195,26 @@ describe("real-time dynamic-light GI (cached-hit relighting)", () => {
     expect(gi.stats.hitCount).toBe(384 * 96);
     expect(gi.stats.captureBytes).toBeGreaterThan(0);
     expect(gi.grid.version).toBeGreaterThan(0);
+  });
+
+  it("relight bumps grid.version (submission re-upload signal) (#255)", () => {
+    const gi = createGIProbeGrid({
+      boxes: CORNELL_BOXES,
+      light: LIGHT,
+      origin: [-1.75, 0.25, -1.75] as [number, number, number],
+      spacing: [0.5, 0.5, 0.5] as [number, number, number],
+      dims: [2, 2, 2] as [number, number, number],
+      samples: 16,
+      bounces: 1,
+    });
+    const v0 = gi.grid.version ?? 0;
+    gi.update(1 / 60);
+    const v1 = gi.grid.version ?? 0;
+    expect(v1).toBeGreaterThan(v0);
+    expect(gi.stats.version).toBe(v1);
+    // A further relight advances again — not a one-shot flag.
+    gi.update(1 / 60);
+    expect(gi.grid.version ?? 0).toBeGreaterThan(v1);
   });
 
   it("moving the light left/right flips which floor side is brighter", () => {

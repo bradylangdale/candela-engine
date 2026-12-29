@@ -9,14 +9,13 @@
 //     [--api webgl2|webgpu|all] [--golden-dir DIR] [--out-dir DIR]
 //     [--out FILE] [--min-frames N] [--timeout-ms N]
 //     [--threshold N] [--max-diff-ratio N] [--update-golden] [--no-stability]
-import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
-import { launchOptions } from './harness.mjs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { collectPageErrors, hasFlag as hasFlagH, launchOptions, opt as optH, serveRepo, waitForFrames } from './harness.mjs';
 
 const args = process.argv.slice(2);
-const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 && args[i + 1] ? args[i + 1] : dflt; };
-const has = (name) => args.includes(`--${name}`);
+const opt = (name, dflt) => optH(name, dflt, args);
+const has = (name) => hasFlagH(name, args);
 const laneArg = opt('lane', 'all');
 const apiArg = opt('api', 'all');
 const goldenDir = opt('golden-dir', 'tests/visual/golden');
@@ -44,23 +43,11 @@ try {
   process.exit(2);
 }
 
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
-const server = createServer((req, res) => {
-  let path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
-  if (existsSync(path) && statSync(path).isDirectory()) {
-    if (!req.url.endsWith('/')) { res.writeHead(302, { Location: req.url + '/' }); res.end(); return; }
-    path = join(path, 'index.js');
-  } else if (!path.includes('.')) {
-    if (existsSync(path + '.js')) path = path + '.js';
-    else if (existsSync(path + '/index.js')) path = path + '/index.js';
-  }
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 2: shared harness server (serveRepo is exact-file only,
+// GitHub Pages parity — the old extensionless `.js`/`/index.js`
+// fallback masked vendored Rapier imports, #187).
+const served = await serveRepo();
+const base = served.base;
 
 function diffPng(aBuf, bBuf) {
   const a = PNG.sync.read(Buffer.from(aBuf));
@@ -83,6 +70,7 @@ async function capture(browser, api, lane) {
   await page.setViewport(LANES[lane].viewport);
   const timeout = api === 'webgpu' ? webgpuTimeoutMs : timeoutMs;
   const entry = { name: `physics-${api}-${lane}`, api, lane, viewport: LANES[lane].viewport, ok: false, failures: [], lumen: null };
+  const pageErrors = collectPageErrors(page);
   try {
     const q = [`freeze=1`, `steps=90`];
     if (api === 'webgpu') q.push('api=webgpu', 'sample=1');
@@ -101,7 +89,8 @@ async function capture(browser, api, lane) {
     if (L.initError) entry.failures.push(`initError=${L.initError}`);
     if (L.bodyCount < 6) entry.failures.push(`bodyCount=${L.bodyCount} < 6`);
     if (L.jointCount < 1) entry.failures.push(`jointCount=${L.jointCount} < 1`);
-    await new Promise((r) => setTimeout(r, 500));
+    // Let a frame present before capture (was fixed 500ms sleep).
+    await waitForFrames(page, 3, timeout);
     if (api === 'webgpu') {
       // Element screenshots of a headless WebGPU canvas come back
       // solid white (swapchain never flips without a present), so
@@ -128,6 +117,7 @@ async function capture(browser, api, lane) {
   } catch (e) {
     entry.failures.push(`exception: ${e.message}`);
   }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
   return entry;
 }
@@ -180,7 +170,7 @@ for (const api of apis) {
     }
   } finally { await browser.close(); }
 }
-server.close();
+await served.close();
 const ok = results.every((r) => r.ok);
 const report = { when: new Date().toISOString(), ok, results };
 writeFileSync(out, JSON.stringify(report, null, 2));

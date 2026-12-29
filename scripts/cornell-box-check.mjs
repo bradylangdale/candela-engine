@@ -14,45 +14,23 @@
 // no banding). Sample points are world-space, projected through
 // the page's own camera contract.
 //   node scripts/cornell-box-check.mjs [--out cornell-box-check.json]
-import { createServer } from 'node:http';
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, normalize, resolve } from 'node:path';
+// #255: migrated onto scripts/harness.mjs (serveRepo / opt /
+// collectPageErrors / waitForFrames / presentedCanvasStats); the
+// fixed sleep()s are replaced by version/frame waits. Presented
+// legs (#244 S3 pattern) screenshot the canvas element on both
+// lanes alongside the __lumenSample() readback legs; the WebGPU
+// leg records presented stats with the same hard floors.
+import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, opt, presentedCanvasStats, serveRepo, waitForFrames } from './harness.mjs';
 
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1]
-  : 'cornell-box-check.json';
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const out = opt('out', 'cornell-box-check.json');
+const served = await serveRepo();
+const base = served.base;
 
-const site = mkdtempSync(join(tmpdir(), 'lumen-cornell-site-'));
-const demoDir = join(site, 'demos', 'cornell-box');
-cpSync(join(root, 'apps/web/cornell-box-demo.html'),
-  join(demoDir, 'index.html'), { recursive: true });
-cpSync(join(root, 'apps/web/engine.js'), join(demoDir, 'engine.js'));
-
-const MIME = { '.html': 'text/html', '.js': 'text/javascript',
-  '.mjs': 'text/javascript', '.json': 'application/json',
-  '.wasm': 'application/wasm' };
-const server = createServer((req, res) => {
-  const reqPath = decodeURIComponent(
-    new URL(req.url, 'http://x').pathname).replace(/^\//, '');
-  const path = normalize(join(site, reqPath));
-  if (!path.startsWith(site) || !existsSync(path)) {
-    res.writeHead(404); res.end('not found'); return;
-  }
-  const ext = '.' + path.split('.').pop();
-  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
-
-const record = { url: `${base}/demos/cornell-box/index.html?sample=1`,
+const record = { url: `${base}/apps/web/cornell-box-demo.html?sample=1`,
   ok: false, failures: [], legs: {} };
 const fail = (msg) => record.failures.push(msg);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // World-space sample points on white surfaces.
 const POINTS = {
@@ -66,8 +44,7 @@ const POINTS = {
 const browser = await puppeteer.launch(launchOptions('webgl2'));
 try {
   const page = await browser.newPage();
-  const pageErrors = [];
-  page.on('pageerror', (e) => pageErrors.push(String(e.message || e)));
+  const pageErrors = collectPageErrors(page);
   await page.goto(record.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(
     () => window.__lumenCornell?.ok === true, { timeout: 30000, polling: 100 });
@@ -116,9 +93,15 @@ try {
   // measured value is recorded either way).
   if (state.animate !== true) fail('light not auto-orbiting by default');
   const pos0 = state.lightPosition;
+  // Sample giUpdateMs once per relight (version bump), never on a
+  // wall-clock sleep: a slow runner still yields exactly 10
+  // post-relight readings.
   const updateSamples = [];
   for (let i = 0; i < 10; i++) {
-    await sleep(120);
+    const v = await page.evaluate(() => window.__lumenCornell.version);
+    await page.waitForFunction(
+      (target) => window.__lumenCornell.version > target,
+      { timeout: 30000, polling: 100 }, v);
     updateSamples.push(
       await page.evaluate(() => window.__lumenCornell.giUpdateMs));
   }
@@ -127,7 +110,7 @@ try {
   const moved = Math.hypot(
     pos1[0] - pos0[0], pos1[1] - pos0[1], pos1[2] - pos0[2]);
   if (!(moved > 0.15))
-    fail(`light did not move over ~1.2s of animation: ${pos0} -> ${pos1}`);
+    fail(`light did not move over 10 relights: ${pos0} -> ${pos1}`);
   const sorted = [...updateSamples].sort((a, b) => a - b);
   const medianUpdateMs = sorted[Math.floor(sorted.length / 2)];
   record.legs.medianGiUpdateMs = medianUpdateMs;
@@ -142,6 +125,17 @@ try {
   // Leg 1: GI on — bleeding present with the right sign and size.
   const on = await samplePoints(POINTS);
   record.legs.giOn = on;
+  // Presented-canvas leg (#244 S3): screenshot the canvas element
+  // (compositor output, no __lumenSample unlock) alongside the
+  // readback legs. Clear colour [0.03,0.03,0.04] ≈ [8,8,10].
+  await waitForFrames(page, 3);
+  const presentedWebgl2 = await presentedCanvasStats(page, '#scene',
+    { bg: [8, 8, 10], tolerance: 8 });
+  record.legs.presentedWebgl2 = presentedWebgl2;
+  if (presentedWebgl2.nonBgRatio < 0.05)
+    fail(`webgl2 presented: non-clear ratio=${presentedWebgl2.nonBgRatio.toFixed(4)} < 0.05 — presented canvas blank`);
+  if (presentedWebgl2.distinct < 4)
+    fail(`webgl2 presented: only ${presentedWebgl2.distinct} distinct colours`);
   const redTint = on.floorNearRed[0] - on.floorNearRed[1];
   const greenTint = on.floorNearGreen[1] - on.floorNearGreen[0];
   const centreTint = Math.abs(on.floorCentre[0] - on.floorCentre[1]);
@@ -230,7 +224,36 @@ try {
   if (pageErrors.length) fail(`page errors: ${pageErrors.join('; ')}`);
 } finally {
   await browser.close();
-  server.close();
+}
+
+// Presented-canvas leg, WebGPU lane: presented stats recorded with
+// the same hard floors as WebGL2 (headless SwiftShader only — never
+// a device claim). Readback legs stay WebGL2-only.
+const webgpuBrowser = await puppeteer.launch(launchOptions('webgpu'));
+try {
+  const page = await webgpuBrowser.newPage();
+  const pageErrors = collectPageErrors(page);
+  await page.goto(`${base}/apps/web/cornell-box-demo.html?api=webgpu&sample=1`,
+    { waitUntil: 'domcontentloaded', timeout: 120000 });
+  await page.waitForFunction(
+    () => window.__lumenCornell?.ok === true, { timeout: 120000, polling: 100 });
+  await waitForFrames(page, 3);
+  const state = await page.evaluate(() => window.__lumenCornell);
+  record.legs.webgpuState = state;
+  if (state.lane !== 'webgpu') fail(`webgpu lane=${state.lane} != webgpu`);
+  const presentedWebgpu = await presentedCanvasStats(page, '#scene',
+    { bg: [8, 8, 10], tolerance: 8 });
+  record.legs.presentedWebgpu = presentedWebgpu;
+  if (presentedWebgpu.nonBgRatio < 0.05)
+    fail(`webgpu presented: non-clear ratio=${presentedWebgpu.nonBgRatio.toFixed(4)} < 0.05 — presented canvas blank`);
+  if (presentedWebgpu.distinct < 4)
+    fail(`webgpu presented: only ${presentedWebgpu.distinct} distinct colours`);
+  if (pageErrors.length) fail(`webgpu page errors: ${pageErrors.join('; ')}`);
+} catch (e) {
+  fail(`webgpu presented leg exception: ${e.message}`);
+} finally {
+  await webgpuBrowser.close();
+  await served.close();
 }
 
 record.ok = record.failures.length === 0;
