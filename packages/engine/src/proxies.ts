@@ -155,6 +155,7 @@ export function proxyContains(
   );
 }
 
+/** Coverage summary for a proxy set: count, union vs scene bounds, uncovered fraction and largest uncovered region. */
 export interface CoverageReport {
   /** Proxy count in the set. */
   count: number;
