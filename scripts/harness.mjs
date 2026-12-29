@@ -157,6 +157,7 @@ export function isSoftwareAdapter(summary) {
 // pure helpers are unit-tested in harness.test.mjs.
 // ---------------------------------------------------------------------
 import { createServer } from 'node:http';
+import { inflateSync } from 'node:zlib';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -283,26 +284,71 @@ export function pixelStats(data, width, height, { bg = [0, 0, 0], tolerance = 8 
   };
 }
 
+/** Decode a screenshot PNG to RGBA (see m2-ibl-check origin). */
+// Minimal PNG decoder for page.screenshot clips (color type 6 RGBA
+// or 2 RGB, all five filters) — enough to prove the presented canvas
+// is not blank without a PNG library dependency.
+export function decodePng(buf) {
+  let off = 8, w = 0, h = 0, bitDepth = 0, colorType = 0;
+  const idat = [];
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off), type = buf.toString('ascii', off + 4, off + 8);
+    const data = buf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') {
+      w = data.readUInt32BE(0); h = data.readUInt32BE(4);
+      bitDepth = data[8]; colorType = data[9];
+    } else if (type === 'IDAT') idat.push(data);
+    off += 12 + len;
+  }
+  if (bitDepth !== 8 || !(colorType === 6 || colorType === 2))
+    throw new Error(`unsupported PNG bitDepth=${bitDepth} colorType=${colorType}`);
+  const channels = colorType === 6 ? 4 : 3, stride = w * channels;
+  const raw = inflateSync(Buffer.concat(idat));
+  const px = new Uint8Array(w * h * 4);
+  let rp = 0;
+  let prevRow = null;
+  for (let y = 0; y < h; y++) {
+    const filter = raw[rp++], row = raw.subarray(rp, rp + stride); rp += stride;
+    const curRow = new Uint8Array(stride);
+    for (let i = 0; i < stride; i++) {
+      const left = i >= channels ? curRow[i - channels] : 0;
+      const up = prevRow ? prevRow[i] : 0;
+      const upLeft = prevRow && i >= channels ? prevRow[i - channels] : 0;
+      let recon;
+      switch (filter) {
+        case 0: recon = row[i]; break;
+        case 1: recon = row[i] + left; break;
+        case 2: recon = row[i] + up; break;
+        case 3: recon = row[i] + ((left + up) >> 1); break;
+        case 4: {
+          const p = left + up - upLeft, pa = Math.abs(p - left), pb = Math.abs(p - up), pc = Math.abs(p - upLeft);
+          recon = row[i] + (pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft);
+          break;
+        }
+        default: throw new Error(`PNG filter ${filter}`);
+      }
+      curRow[i] = recon & 0xff;
+    }
+    for (let x = 0; x < w; x++) {
+      px.set(curRow.subarray(x * channels, (x + 1) * channels), y * w * 4 + x * 4);
+      if (channels === 3) px[y * w * 4 + x * 4 + 3] = 255;
+    }
+    prevRow = curRow;
+  }
+  return { w, h, px };
+}
+
 /**
  * #244 S3 presented-canvas leg: screenshot the canvas ELEMENT (what a
  * visitor actually sees — compositor output, not offscreen readback)
  * and return pixelStats for it. Generalises m2-ibl-check's presented
- * leg. Needs pngjs (visual workflow installs it); throws a labelled
- * error when absent so a workflow missing the dep fails loudly, not
- * silently. opts.bg defaults to the demo clear colour approx.
+ * leg. No pngjs dependency (built-in decoder above), so workflows
+ * that install only puppeteer-core keep working.
  */
 export async function presentedCanvasStats(page, selector = '#gl', opts = {}) {
   const el = await page.$(selector);
   if (!el) throw new Error(`presentedCanvasStats: no element ${selector}`);
   const png = await el.screenshot();
-  let PNG;
-  try {
-    ({ PNG } = await import('pngjs'));
-  } catch {
-    throw new Error(
-      'presentedCanvasStats needs pngjs — add it to the workflow install step ' +
-      '(npm install --no-save --no-package-lock puppeteer-core pngjs)');
-  }
-  const img = PNG.sync.read(Buffer.from(png));
-  return pixelStats(img.data, img.width, img.height, opts);
+  const img = decodePng(Buffer.from(png));
+  return pixelStats(img.px, img.w, img.h, opts);
 }

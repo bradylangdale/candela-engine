@@ -31,7 +31,7 @@
 //    CI runs are the evidence needed before tightening (waiver item).
 // Usage: node scripts/demo-check.mjs [--url URL] [--profile webgpu|webgpu-vulkan|webgpu-native]
 //        [--out FILE] [--min-frames N] [--timeout-ms N]
-// No repo dependency: puppeteer-core + pngjs + preinstalled Chrome.
+// No repo dependency: puppeteer-core + preinstalled Chrome.
 import puppeteer from 'puppeteer-core';
 import { writeFileSync } from 'node:fs';
 import {
