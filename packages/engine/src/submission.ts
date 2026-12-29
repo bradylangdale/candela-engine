@@ -71,7 +71,7 @@ export interface SubmissionLight {
 
 /** Shading mode for a scene. */
 export type SubmissionShading =
-  "lit" | "unlit" | "sh2" | "ibl" | "combined" | "pbr";
+  "lit" | "unlit" | "sh2" | "ibl" | "combined" | "pbr" | "gi";
 
 /** Everything needed to submit one frame. */
 export interface SubmissionScene {
@@ -112,6 +112,28 @@ export interface SubmissionScene {
   csm?: SubmissionCSM;
   /** Clustered point lights + env/fill for `pbr` shading (#44/#42). */
   pbr?: SubmissionPBR;
+  /** Scene-capture GI probe grid for `gi` shading (#234). */
+  gi?: SubmissionGI;
+}
+
+/**
+ * Baked GI probe grid (#234, see gi.ts bakeGIProbeGrid): direct
+ * point light (`light`) plus trilinearly interpolated SH2 probe
+ * irradiance. `coefficients` is probes x 27 floats, x-fastest;
+ * the renderer packs it into a float data texture once per grid
+ * object. Intensity 0 = direct-only (the GI-off comparison).
+ */
+export interface SubmissionGI {
+  /** Position of probe (0,0,0). */
+  origin: readonly [number, number, number];
+  /** Probe spacing per axis. */
+  spacing: readonly [number, number, number];
+  /** Probe counts per axis. */
+  dims: readonly [number, number, number];
+  /** dims.x*dims.y*dims.z probes x 27 SH2 floats. */
+  coefficients: Float32Array;
+  /** GI intensity multiplier; 1 when omitted. */
+  intensity?: number;
 }
 
 /** PBR scene lighting: point-light cluster, env, fill directional. */
@@ -261,6 +283,9 @@ struct Uniforms {
   emissive: vec3f, pad1: f32,
   sh: array<vec4f, 9>,
   metalness: f32, useFace: f32, pad2: vec2f,
+  giOrigin: vec3f, giIntensity: f32,
+  giSpacing: vec3f, giPad: f32,
+  giDims: vec3f, giPad2: f32,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var envTex: texture_cube<f32>;
@@ -278,6 +303,7 @@ struct PBRUniforms {
   fillPos: vec3f, pad: f32, fillColor: vec3f, pad2: f32,
 }
 @group(0) @binding(6) var<uniform> pbr: PBRUniforms;
+@group(0) @binding(7) var giTex: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> csm: CSMUniforms;
 @group(0) @binding(4) var shadowTex: texture_depth_2d_array;
 @group(0) @binding(5) var shadowSamp: sampler;
@@ -304,6 +330,37 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
   for (var i: i32 = 0; i < 9; i = i + 1) { irr += u.sh[i].xyz * basis[i]; }
   return irr;
 }
+fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
+  // Trilinear SH2 probe-grid interpolation (#234); mirrors
+  // sampleGIProbeGrid in gi.ts. Texture: width 9 (coefficient),
+  // height probeCount, x-fastest probe order.
+  let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
+    vec3f(0.0), u.giDims - vec3f(1.0));
+  let base = min(floor(g), u.giDims - vec3f(2.0));
+  let frac = g - base;
+  let n = normalize(nIn);
+  let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
+    0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
+    2.31765*n.z*n.x, 2.31765*n.y*n.z, 0.15769568*(3.0*n.z*n.z - 1.0));
+  var irr = vec3f(0.0);
+  for (var cz = 0; cz < 2; cz = cz + 1) {
+    for (var cy = 0; cy < 2; cy = cy + 1) {
+      for (var cx = 0; cx < 2; cx = cx + 1) {
+        let w = select(1.0 - frac.x, frac.x, cx == 1)
+          * select(1.0 - frac.y, frac.y, cy == 1)
+          * select(1.0 - frac.z, frac.z, cz == 1);
+        let probe = i32(base.x) + cx
+          + i32(u.giDims.x) * (i32(base.y) + cy
+            + i32(u.giDims.y) * (i32(base.z) + cz));
+        for (var k = 0; k < 9; k = k + 1) {
+          irr += w * basis[k]
+            * textureLoad(giTex, vec2i(k, probe), 0).rgb;
+        }
+      }
+    }
+  }
+  return max(irr, vec3f(0.0));
+}
 @fragment fn fs(in: VertexOut) -> @location(0) vec4f {
   let base = in.color * u.color;
   var rgb = base;
@@ -319,7 +376,7 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
     rgb = base * (u.ambient + u.lightColor * diff * atten)
         + u.lightColor * spec * atten;
-  } else if (u.mode > 4.5) {
+  } else if (u.mode > 4.5 && u.mode < 5.5) {
     let n = normalize(in.normal);
     let albedo = select(base, in.color, u.useFace > 0.5);
     var radiance = vec3f(0.0);
@@ -409,6 +466,20 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
       clamp(u.pad0, 0.0, 1.0) * u.pad1).rgb;
     let diff = textureSampleLevel(envTex, envSamp, n, u.pad1).rgb;
     rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
+  } else if (u.mode > 5.5) {
+    // GI (#234): direct point light + baked probe-grid irradiance.
+    let n = normalize(in.normal);
+    let toLight = u.lightPos - in.worldPos;
+    let dist = length(toLight);
+    let l = toLight / max(dist, 0.0001);
+    let diff = max(dot(n, l), 0.0);
+    let atten = u.intensity / (1.0 + 0.12 * dist * dist);
+    let v = normalize(u.cameraPos - in.worldPos);
+    let h = normalize(l + v);
+    let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
+    rgb = base * (u.ambient + u.lightColor * diff * atten
+        + u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265)
+        + u.lightColor * spec * atten;
   } else if (u.mode > 1.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
@@ -485,6 +556,9 @@ uniform float uMetalness; uniform float uUseFace;
 uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
 uniform float uLightRadius; uniform vec3 uEnvRadiance;
 uniform vec3 uFillPos; uniform vec3 uFillColor;
+uniform sampler2D uGiTex;
+uniform vec3 uGiOrigin; uniform float uGiIntensity;
+uniform vec3 uGiSpacing; uniform vec3 uGiDims;
 out vec4 fragColor;
 vec3 shIrradiance(vec3 nIn) {
   vec3 n = normalize(nIn);
@@ -496,6 +570,34 @@ vec3 shIrradiance(vec3 nIn) {
   vec3 irr = vec3(0.0);
   for (int i = 0; i < 9; i++) irr += uSh[i] * basis[i];
   return irr;
+}
+vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
+  // Trilinear SH2 probe-grid interpolation (#234), GLSL mirror of
+  // the WGSL giIrradiance / gi.ts sampleGIProbeGrid.
+  vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
+    vec3(0.0), uGiDims - vec3(1.0));
+  vec3 base = min(floor(g), uGiDims - vec3(2.0));
+  vec3 frac = g - base;
+  vec3 n = normalize(nIn);
+  float basis[9];
+  basis[0] = 0.28209479; basis[1] = 0.48860252*n.y; basis[2] = 0.48860252*n.z;
+  basis[3] = 0.48860252*n.x; basis[4] = 1.158825*(n.x*n.x - n.y*n.y);
+  basis[5] = 2.31765*n.x*n.y; basis[6] = 2.31765*n.z*n.x;
+  basis[7] = 2.31765*n.y*n.z; basis[8] = 0.15769568*(3.0*n.z*n.z - 1.0);
+  vec3 irr = vec3(0.0);
+  for (int cz = 0; cz < 2; cz++)
+    for (int cy = 0; cy < 2; cy++)
+      for (int cx = 0; cx < 2; cx++) {
+        float w = (cx == 1 ? frac.x : 1.0 - frac.x)
+          * (cy == 1 ? frac.y : 1.0 - frac.y)
+          * (cz == 1 ? frac.z : 1.0 - frac.z);
+        int probe = int(base.x) + cx
+          + int(uGiDims.x) * (int(base.y) + cy
+            + int(uGiDims.y) * (int(base.z) + cz));
+        for (int k = 0; k < 9; k++)
+          irr += w * basis[k] * texelFetch(uGiTex, ivec2(k, probe), 0).rgb;
+      }
+  return max(irr, vec3(0.0));
 }
 float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
   float lit = 0.0;
@@ -520,7 +622,7 @@ void main() {
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
     rgb = base * (uAmbient + uLightColor * diff * atten)
         + uLightColor * spec * atten;
-  } else if (uMode > 4.5) {
+  } else if (uMode > 4.5 && uMode < 5.5) {
     vec3 n = normalize(vNormal);
     vec3 albedo = uUseFace > 0.5 ? vColor : base;
     vec3 radiance = vec3(0.0);
@@ -616,6 +718,19 @@ void main() {
     vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
     vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
     rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
+  } else if (uMode > 5.5) {
+    vec3 n = normalize(vNormal);
+    vec3 toLight = uLightPos - vWorld;
+    float dist = length(toLight);
+    vec3 l = toLight / max(dist, 0.0001);
+    float diff = max(dot(n, l), 0.0);
+    float atten = uIntensity / (1.0 + 0.12 * dist * dist);
+    vec3 v = normalize(uCameraPos - vWorld);
+    vec3 h = normalize(l + v);
+    float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
+    rgb = base * (uAmbient + uLightColor * diff * atten
+        + uGiIntensity * giIrradiance(vWorld, n) / 3.14159265)
+        + uLightColor * spec * atten;
   } else if (uMode > 1.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
@@ -626,7 +741,7 @@ void main() {
 }`;
 
 /** Uniform block layout shared by both lanes (float offsets). */
-export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4;
+export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12;
 
 /** Pack one mesh's uniforms into the shared lane layout. */
 export function packSubmissionUniforms(
@@ -669,6 +784,13 @@ export function packSubmissionUniforms(
   if (sh)
     for (let i = 0; i < 9; i++)
       u.set(sh.subarray(i * 3, i * 3 + 3), 52 + i * 4);
+  const gi = scene.gi;
+  if (gi) {
+    u.set(gi.origin, 92);
+    u[95] = gi.intensity ?? 1;
+    u.set(gi.spacing, 96);
+    u.set(gi.dims, 100);
+  }
   return u;
 }
 
@@ -712,6 +834,8 @@ class WebGL2Renderer implements EngineRenderer {
   private uniforms = new Map<string, any>();
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
   private envTextures = new WeakMap<object, any>();
+  private giTextures = new WeakMap<object, any>();
+  private dummyGi: any;
   private depthProgram: any;
   private depthUniforms = new Map<string, any>();
   private shadowMaps: { tex: any; fbo: any }[] = [];
@@ -755,6 +879,64 @@ class WebGL2Renderer implements EngineRenderer {
       chain.length - 1,
     );
     this.envTextures.set(chain, tex);
+    return tex;
+  }
+
+  /** GI probe-grid data texture (#234): 9 x probeCount RGBA32F.
+   *  Cached per grid object; dummy 9x1 when the scene has no GI so
+   *  the sampler never shares unit 0 with the env cube. */
+  private giTexture(gi: SubmissionGI | undefined) {
+    const gl = this.gl;
+    if (!this.dummyGi) {
+      this.dummyGi = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.dummyGi);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA32F,
+        9,
+        1,
+        0,
+        gl.RGBA,
+        gl.FLOAT,
+        new Float32Array(9 * 4),
+      );
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    if (!gi) return this.dummyGi;
+    let tex = this.giTextures.get(gi);
+    if (tex) return tex;
+    const probeCount = gi.dims[0] * gi.dims[1] * gi.dims[2];
+    const data = new Float32Array(9 * probeCount * 4);
+    for (let probe = 0; probe < probeCount; probe++)
+      for (let k = 0; k < 9; k++) {
+        const dst = (probe * 9 + k) * 4;
+        data[dst] = gi.coefficients[probe * 27 + k * 3] ?? 0;
+        data[dst + 1] = gi.coefficients[probe * 27 + k * 3 + 1] ?? 0;
+        data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
+        data[dst + 3] = 1;
+      }
+    tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA32F,
+      9,
+      probeCount,
+      0,
+      gl.RGBA,
+      gl.FLOAT,
+      data,
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.giTextures.set(gi, tex);
     return tex;
   }
 
@@ -805,6 +987,11 @@ class WebGL2Renderer implements EngineRenderer {
       "uEnvRadiance",
       "uFillPos",
       "uFillColor",
+      "uGiTex",
+      "uGiOrigin",
+      "uGiIntensity",
+      "uGiSpacing",
+      "uGiDims",
     ])
       this.uniforms.set(name, gl.getUniformLocation(prog, name));
     for (let i = 0; i < 6; i++) {
@@ -1006,6 +1193,14 @@ void main() { fragColor = vec4(1.0); }`,
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.envTexture(scene.envChain));
       gl.uniform1i(loc("uEnvTex"), 0);
+      gl.uniform3fv(loc("uGiOrigin"), u.subarray(92, 95));
+      gl.uniform1f(loc("uGiIntensity"), u[95]);
+      gl.uniform3fv(loc("uGiSpacing"), u.subarray(96, 99));
+      gl.uniform3fv(loc("uGiDims"), u.subarray(100, 103));
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, this.giTexture(scene.gi));
+      gl.uniform1i(loc("uGiTex"), 7);
+      gl.activeTexture(gl.TEXTURE0);
       // Shadow sampler uniforms default to unit 0; leaving them there
       // when the scene has no CSM puts sampler2D and samplerCube on the
       // same unit -> GL_INVALID_OPERATION on every draw. Always assign.
@@ -1124,6 +1319,8 @@ class WebGPURenderer implements EngineRenderer {
   private envTextures = new WeakMap<object, any>();
   private envSampler: any;
   private dummyEnv: any;
+  private giTextures = new WeakMap<object, any>();
+  private dummyGi: any;
   private lastScene: SubmissionScene | null = null;
   private lastError: string | null = null;
   // Pauses render() while sample() copies/maps: Dawn on the
@@ -1217,6 +1414,11 @@ class WebGPURenderer implements EngineRenderer {
           binding: 6,
           visibility: 0x2, // FRAGMENT
           buffer: { type: "uniform" },
+        },
+        {
+          binding: 7,
+          visibility: 0x2, // FRAGMENT
+          texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
         },
       ],
     });
@@ -1417,6 +1619,50 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
     return tex;
   }
 
+  /** GI probe-grid data texture (#234): 9 x probeCount rgba32float,
+   *  cached per grid object; dummy 9x1 without GI. */
+  private giTexture(gi: SubmissionGI | undefined) {
+    if (!this.dummyGi) {
+      this.dummyGi = this.device.createTexture({
+        size: [9, 1],
+        format: "rgba32float",
+        usage: 0x04 | 0x02, // TEXTURE_BINDING | COPY_DST
+      });
+      this.device.queue.writeTexture(
+        { texture: this.dummyGi },
+        new Float32Array(9 * 4),
+        { bytesPerRow: 9 * 16, rowsPerImage: 1 },
+        [9, 1, 1],
+      );
+    }
+    if (!gi) return this.dummyGi;
+    let tex = this.giTextures.get(gi);
+    if (tex) return tex;
+    const probeCount = gi.dims[0] * gi.dims[1] * gi.dims[2];
+    const data = new Float32Array(9 * probeCount * 4);
+    for (let probe = 0; probe < probeCount; probe++)
+      for (let k = 0; k < 9; k++) {
+        const dst = (probe * 9 + k) * 4;
+        data[dst] = gi.coefficients[probe * 27 + k * 3] ?? 0;
+        data[dst + 1] = gi.coefficients[probe * 27 + k * 3 + 1] ?? 0;
+        data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
+        data[dst + 3] = 1;
+      }
+    tex = this.device.createTexture({
+      size: [9, probeCount],
+      format: "rgba32float",
+      usage: 0x04 | 0x02,
+    });
+    this.device.queue.writeTexture(
+      { texture: tex },
+      data,
+      { bytesPerRow: 9 * 16, rowsPerImage: probeCount },
+      [9, probeCount, 1],
+    );
+    this.giTextures.set(gi, tex);
+    return tex;
+  }
+
   private draw(scene: SubmissionScene, target: any): any {
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     const encoder = this.device.createCommandEncoder();
@@ -1530,6 +1776,10 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
             ).createView({ dimension: "2d-array" }),
           },
           { binding: 5, resource: this.device.createSampler({}) },
+          {
+            binding: 7,
+            resource: this.giTexture(scene.gi).createView(),
+          },
           {
             binding: 6,
             resource: {
