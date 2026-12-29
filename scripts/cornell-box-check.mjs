@@ -67,6 +67,17 @@ async function runLane(browser, query, profile) {
       if (!(tint(C.centre) < tint(C.nearRed) && tint(C.centre) < tint(C.nearGreen)))
         entry.failures.push(`CPU centre not neutral: ${C.centre}`);
     }
+    // Front-face geometry gate: the floor-strip pixel asserts above only
+    // exercise top faces ([0,1,0]); a wrong +Z/-Z normal lit/shaded the
+    // camera-facing faces wrongly while every pixel assert stayed green.
+    // Assert the demo's exposed +Z/-Z face normals directly.
+    const geoNormals = await page.evaluate(() => window.__lumenGeometryNormals ?? null);
+    entry.geometryNormals = geoNormals;
+    if (!geoNormals) entry.failures.push('__lumenGeometryNormals missing');
+    else {
+      if (JSON.stringify(geoNormals.front) !== '[0,0,1]') entry.failures.push(`front face normal ${geoNormals.front} != [0,0,1]`);
+      if (JSON.stringify(geoNormals.back) !== '[0,0,-1]') entry.failures.push(`back face normal ${geoNormals.back} != [0,0,-1]`);
+    }
     const sample = await page.evaluate(() => window.__lumenSample());
     // Floor strip: lower 13% of the frame, left/right of centre —
     // the floor near the back wall, where GI bleed shows against

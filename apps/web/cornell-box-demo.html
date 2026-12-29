@@ -36,8 +36,7 @@ pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-
 <main>
 <header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Lumen Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a></header>
 <h1>Lumen — Cornell box: global illumination</h1>
-<p>A Cornell box rendered by the engine submission layer (<code>engine.js</code>) in
-<code>gi</code> shading mode, WebGPU-preferred with WebGL2 fallback
+<p>A Cornell box rendered by the engine submission layer (<code>engine.js</code>) in <code>gi</code> shading mode, WebGL2 by default with a WebGPU lane
 (<code>?api=webgpu</code> / <code>?api=webgl2</code>). The red left wall and green right
 wall bleed colour onto the white floor and block faces because
 <code>bakeGIProbeGrid</code> raycasts this exact box scene into an SH2 probe grid
@@ -86,8 +85,8 @@ const CAPTURE_BOXES = [
 // cubeGeometry in scene-helpers) with a uniform vertex colour.
 function boxGeometry(min, max, color) {
   const faces = [
-    [[0, 1, 2], [[min[0], min[1], max[2]], [max[0], min[1], max[2]], [max[0], max[1], max[2]], [min[0], max[1], max[2]]]],
-    [[0, -1, 0], [[max[0], min[1], min[2]], [min[0], min[1], min[2]], [min[0], max[1], min[2]], [max[0], max[1], min[2]]]],
+    [[0, 0, 1], [[min[0], min[1], max[2]], [max[0], min[1], max[2]], [max[0], max[1], max[2]], [min[0], max[1], max[2]]]],
+    [[0, 0, -1], [[max[0], min[1], min[2]], [min[0], min[1], min[2]], [min[0], max[1], min[2]], [max[0], max[1], min[2]]]],
     [[1, 0, 0], [[max[0], min[1], max[2]], [max[0], min[1], min[2]], [max[0], max[1], min[2]], [max[0], max[1], max[2]]]],
     [[-1, 0, 0], [[min[0], min[1], min[2]], [min[0], min[1], max[2]], [min[0], max[1], max[2]], [min[0], max[1], min[2]]]],
     [[0, 1, 0], [[min[0], max[1], max[2]], [max[0], max[1], max[2]], [max[0], max[1], min[2]], [min[0], max[1], min[2]]]],
@@ -109,6 +108,13 @@ const meshes = CAPTURE_BOXES.map((b) => ({
   geometry: boxGeometry(b.min, b.max, b.albedo),
   ...(b.emissive ? { emissive: [1.0, 1.0, 1.0] } : {}),
 }));
+// Debug handle for scripts/cornell-box-check.mjs: +Z/-Z face normals of
+// the first mesh (interleaved pos/nor/col, first face = +Z, second = -Z).
+const _g0 = meshes[0].geometry.data;
+window.__lumenGeometryNormals = {
+  front: [_g0[3], _g0[4], _g0[5]],
+  back: [_g0[4 * 9 + 3], _g0[4 * 9 + 4], _g0[4 * 9 + 5]],
+};
 
 let lightIntensity = 1.0;
 let giOn = params.get('gi') !== '0';
@@ -187,7 +193,10 @@ try {
     scene.light.intensity = lightIntensity; // direct term live; bake on release
   });
   lightSlider.addEventListener('change', () => { grid = bake(lightIntensity); scene.gi = { origin: grid.origin, spacing: grid.spacing, dims: grid.dims, coefficients: grid.coefficients, intensity: giOn ? giIntensity : 0 }; });
-  if (!giOn) { giSlider.value = '0'; document.querySelector('#gi-val').textContent = '0.00'; }
+  // The slider shows the GI intensity (not the on/off state); scene.gi.intensity
+  // is 0 while giOn is false via syncGi, so ?gi=0 leaves slider + value at 1.00.
+  giSlider.value = String(giIntensity);
+  document.querySelector('#gi-val').textContent = giIntensity.toFixed(2);
   syncGi();
 
   let frame = 0;
