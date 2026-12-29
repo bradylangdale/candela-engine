@@ -1,11 +1,16 @@
 #!/usr/bin/env node
-// Cornell Box GI proof (#234): serves the page exactly as the docs
-// build lays it out (plain static: demo page + engine.js sibling,
-// no rewrites) and asserts colour bleeding in actual pixels:
-// floor near the red wall is red-tinted, near the green wall
-// green-tinted, centre near-neutral; toggling GI off removes the
-// tint (direct light only); block side faces carry the wall colour
-// they face. Also checks gradient colour count (engine dither,
+// Cornell Box GI proof (#234 bake, #241 real-time dynamic light):
+// serves the page exactly as the docs build lays it out (plain
+// static: demo page + engine.js sibling, no rewrites) and asserts
+// colour bleeding in actual pixels: floor near the red wall is
+// red-tinted, near the green wall green-tinted, centre
+// near-neutral; toggling GI off removes the tint (direct light
+// only); block side faces carry the wall colour they face. The
+// #241 legs assert the light auto-orbits by default, that pinning
+// it left vs right flips which floor side is brighter in pixels
+// and in the CPU floor-tint contract (relight tracks the light,
+// no re-bake), and that the per-frame GI relight stays inside its
+// ms budget. Also checks gradient colour count (engine dither,
 // no banding). Sample points are world-space, projected through
 // the page's own camera contract.
 //   node scripts/cornell-box-check.mjs [--out cornell-box-check.json]
@@ -66,7 +71,16 @@ try {
   await page.goto(record.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(
     () => window.__lumenCornell?.ok === true, { timeout: 30000, polling: 100 });
-  await sleep(500);
+  // SwiftShader frame rate varies wildly by runner; wait on
+  // rendered frames (GI version bumps once per relight) instead
+  // of wall-clock sleeps wherever convergence matters.
+  const waitFrames = async (n) => {
+    const v = await page.evaluate(() => window.__lumenCornell.version);
+    await page.waitForFunction(
+      (target) => window.__lumenCornell.version >= target,
+      { timeout: 90000, polling: 100 }, v + n);
+  };
+  await waitFrames(2);
 
   const samplePoints = (points) => page.evaluate(async (pts) => {
     const { px, w, h } = await window.__lumenSample();
@@ -96,6 +110,35 @@ try {
   if (state.lane !== 'webgl2') fail(`lane=${state.lane} != webgl2`);
   if (state.giOn !== true) fail('GI not on by default');
 
+  // Leg 0 (#241): light auto-orbits by default and the relight
+  // stays inside its per-frame ms budget (192/384 probes/frame;
+  // budget is generous for SwiftShader/shared-CPU runners — the
+  // measured value is recorded either way).
+  if (state.animate !== true) fail('light not auto-orbiting by default');
+  const pos0 = state.lightPosition;
+  const updateSamples = [];
+  for (let i = 0; i < 10; i++) {
+    await sleep(120);
+    updateSamples.push(
+      await page.evaluate(() => window.__lumenCornell.giUpdateMs));
+  }
+  const pos1 = await page.evaluate(() => window.__lumenCornell.lightPosition);
+  record.legs.animation = { pos0, pos1, updateSamples };
+  const moved = Math.hypot(
+    pos1[0] - pos0[0], pos1[1] - pos0[1], pos1[2] - pos0[2]);
+  if (!(moved > 0.15))
+    fail(`light did not move over ~1.2s of animation: ${pos0} -> ${pos1}`);
+  const sorted = [...updateSamples].sort((a, b) => a - b);
+  const medianUpdateMs = sorted[Math.floor(sorted.length / 2)];
+  record.legs.medianGiUpdateMs = medianUpdateMs;
+  if (!(medianUpdateMs < 12))
+    fail(`median GI relight ${medianUpdateMs} ms >= 12 ms budget`);
+
+  // Pin the light at the ceiling centre for the deterministic
+  // bleeding legs (the #234 assertions), let hysteresis settle.
+  await page.evaluate(() => window.__lumenCornellSetLight(0, 2.85, 0));
+  await waitFrames(8);
+
   // Leg 1: GI on — bleeding present with the right sign and size.
   const on = await samplePoints(POINTS);
   record.legs.giOn = on;
@@ -117,7 +160,7 @@ try {
 
   // Leg 2: GI off — tint collapses to direct-only near-neutral.
   await page.click('#gi-toggle');
-  await sleep(500);
+  await waitFrames(2);
   const off = await samplePoints(POINTS);
   record.legs.giOff = off;
   const offRed = Math.abs(off.floorNearRed[0] - off.floorNearRed[1]);
@@ -132,7 +175,7 @@ try {
   // Leg 3: GI back on + orbit — block side faces carry wall colour.
   await page.click('#gi-toggle');
   await page.evaluate(() => window.__lumenCornellSetOrbit(-0.55, 0.1));
-  await sleep(500);
+  await waitFrames(2);
   const side = await samplePoints({
     shortCubeRightFace: [1.26, 0.4, -0.15],
   });
@@ -143,7 +186,7 @@ try {
       side.shortCubeRightFace[1] > side.shortCubeRightFace[0] * 1.08))
     fail(`short cube right face not green-tinted: ${side.shortCubeRightFace}`);
   await page.evaluate(() => window.__lumenCornellSetOrbit(0.55, 0.1));
-  await sleep(500);
+  await waitFrames(2);
   const sideRed = await samplePoints({
     tallBlockLeftFace: [-1.26, 0.9, -0.7],
   });
@@ -151,6 +194,38 @@ try {
   if (!(sideRed.tallBlockLeftFace[0] - sideRed.tallBlockLeftFace[1] >= 4 &&
       sideRed.tallBlockLeftFace[0] > sideRed.tallBlockLeftFace[1] * 1.08))
     fail(`tall block left face not red-tinted: ${sideRed.tallBlockLeftFace}`);
+
+  // Leg 4 (#241): pin light left vs right — relight must flip
+  // which floor side is brighter, in pixels and CPU tints, with
+  // no re-bake (captureMs/version only advance by relight).
+  await page.evaluate(() => window.__lumenCornellSetOrbit(0, 0.06));
+  const total = (v) => v[0] + v[1] + v[2];
+  await page.evaluate(() => window.__lumenCornellSetLight(-1.5, 2.4, 0.6));
+  await waitFrames(10);
+  const lightLeftPx = await samplePoints(POINTS);
+  const lightLeftState = await page.evaluate(() => window.__lumenCornell);
+  record.legs.lightLeft = { pixels: lightLeftPx, state: lightLeftState };
+  await page.evaluate(() => window.__lumenCornellSetLight(1.5, 2.4, 0.6));
+  await waitFrames(10);
+  const lightRightPx = await samplePoints(POINTS);
+  const lightRightState = await page.evaluate(() => window.__lumenCornell);
+  record.legs.lightRight = { pixels: lightRightPx, state: lightRightState };
+  if (!(total(lightLeftPx.floorNearRed) > total(lightLeftPx.floorNearGreen)))
+    fail(`light left: floor-left not brighter in pixels ` +
+      `${lightLeftPx.floorNearRed} vs ${lightLeftPx.floorNearGreen}`);
+  if (!(total(lightRightPx.floorNearGreen) > total(lightRightPx.floorNearRed)))
+    fail(`light right: floor-right not brighter in pixels ` +
+      `${lightRightPx.floorNearGreen} vs ${lightRightPx.floorNearRed}`);
+  if (!(total(lightLeftState.floorNearRed) >
+        total(lightLeftState.floorNearGreen) * 1.1))
+    fail(`light left: CPU floor tint did not shift left ` +
+      `${lightLeftState.floorNearRed} vs ${lightLeftState.floorNearGreen}`);
+  if (!(total(lightRightState.floorNearGreen) >
+        total(lightRightState.floorNearRed) * 1.1))
+    fail(`light right: CPU floor tint did not shift right ` +
+      `${lightRightState.floorNearGreen} vs ${lightRightState.floorNearRed}`);
+  if (lightLeftState.animate !== false || lightRightState.animate !== false)
+    fail('pinning the light did not stop the orbit');
 
   if (pageErrors.length) fail(`page errors: ${pageErrors.join('; ')}`);
 } finally {

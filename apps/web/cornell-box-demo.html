@@ -1,23 +1,31 @@
 <!doctype html>
-<!-- Cornell Box GI demo (#234): Brady asked to see Lumen's global
-     illumination show off in the classic Cornell box. The bleeding
-     is real engine GI, not tinted materials: bakeGIProbeGrid
-     (packages/engine/src/gi.ts) raycasts this exact box scene from
-     a grid of SH2 probes — red wall, green wall, blocks, ceiling
-     light panel — iterating bounces, and the submission layer's
-     `gi` shading mode interpolates that grid per fragment on top
-     of the direct point light. Toggle GI off and the bleed is
-     gone; that comparison is the demo.
-     Limits, honestly: static-scene bake at load (re-bakes when the
-     light slider moves), box capture geometry, SH2 blur.
+<!-- Cornell Box GI demo (#234 bake, #241 real-time dynamic lights):
+     Brady asked to see Lumen's global illumination show off in the
+     classic Cornell box, then asked for real-time GI with dynamic
+     lights. The bleeding is real engine GI, not tinted materials:
+     createGIProbeGrid (packages/engine/src/gi.ts) raycast-captures
+     this exact box scene once from 384 SH2 probes, then relights
+     the cached hits every frame under the moving point light —
+     shadow-ray direct + previous-grid indirect feedback — and the
+     submission layer's `gi` shading mode interpolates that grid
+     per fragment on top of the direct light. The light auto-orbits
+     by default so the bleed visibly tracks it; toggle GI off and
+     the bleed is gone. That comparison is the demo.
+     Limits, honestly: capture geometry is static boxes (the room
+     and blocks); dynamic objects receive GI but contribute only
+     after refreshCapture; relight is CPU (192 of 384 probes per
+     frame here, round-robin) on both WebGL2 and WebGPU lanes.
      Contract: window.__lumenCornell (+ window.__lumen,
-     CORNELL_JSON line in #out) reports lane, GI state, bake time,
-     probe count and CPU floor-tint samples; project() maps world
-     points to canvas pixels for the headless check.
+     CORNELL_JSON line in #out) reports lane, GI state, light
+     position/colour, capture/GI-update/frame ms, probe count and
+     CPU floor-tint samples; project() maps world points to canvas
+     pixels, __lumenCornellSetLight(x,y,z) pins the light and
+     __lumenCornellSetAnimate(bool) toggles the orbit for the
+     headless check.
      Headless proof: scripts/cornell-box-check.mjs -->
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lumen — Cornell Box GI (#234)</title>
+<title>Lumen — Cornell Box real-time GI (#241)</title>
 <style>
 body{font:14px/1.5 system-ui;margin:0;background:#0d1117;color:#e6edf3}
 main{max-width:960px;margin:0 auto;padding:1rem}
@@ -25,6 +33,7 @@ main{max-width:960px;margin:0 auto;padding:1rem}
 .controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.75rem 0}
 button{font:600 15px system-ui;padding:.7rem 1.2rem;border-radius:8px;border:1px solid #30363d;background:#1f6feb;color:#fff;cursor:pointer;min-height:44px}
 button[aria-pressed="false"]{background:#21262d;color:#e6edf3}
+button.preset{padding:.5rem .8rem;min-height:40px;font-size:13px}
 .sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.5rem 1rem;margin:.75rem 0}
 .sliders label{display:flex;flex-direction:column;gap:.25rem;font-weight:600}
 .sliders input[type=range]{width:100%;min-height:32px}
@@ -33,30 +42,43 @@ pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-
 </style></head>
 <body>
 <main>
-<h1>Lumen — Cornell Box GI</h1>
-<p>Global illumination, shown off the classic way: a red wall, a green
-wall, white everything else. The pink/green wash on the floor, back
-wall and blocks is <strong>baked probe-grid GI</strong> — the engine
-raycasts this scene from 384 SH2 probes at load
-(<code>bakeGIProbeGrid</code>, 3 bounces) and interpolates the grid
-per fragment over the direct ceiling light. No tinted textures, no
-fake gradients. Toggle GI off to see direct light only. Drag to orbit.</p>
+<h1>Lumen — Cornell Box real-time GI</h1>
+<p>Global illumination with a <strong>moving light</strong>: a red wall, a
+green wall, white everything else. The engine raycast-captures this
+scene once from 384 SH2 probes (<code>createGIProbeGrid</code>), then
+<strong>relights the cached hits every frame</strong> as the light orbits —
+watch the pink/green wash on the floor, back wall and blocks track
+it. No re-bake, no tinted textures, no fake gradients. Drag the
+light sliders or pick a colour; toggle GI off to see direct light
+only. Drag the scene to orbit the camera.</p>
 <canvas id="scene" width="960" height="720"></canvas>
 <div class="controls">
 <button id="gi-toggle" type="button" aria-pressed="true">GI on</button>
+<button id="animate-toggle" type="button" aria-pressed="true">Light orbiting</button>
+</div>
+<div class="controls" id="color-presets" aria-label="Light colour">
+<button class="preset" type="button" data-color="1,1,1" aria-pressed="true">White</button>
+<button class="preset" type="button" data-color="1,0.75,0.5" aria-pressed="false">Warm</button>
+<button class="preset" type="button" data-color="0.6,0.8,1" aria-pressed="false">Cool</button>
+<button class="preset" type="button" data-color="1,0.2,0.15" aria-pressed="false">Red</button>
+<button class="preset" type="button" data-color="0.25,0.5,1" aria-pressed="false">Blue</button>
 </div>
 <div class="sliders">
+<label>Light X <span id="light-x-val">0.00</span>
+<input id="light-x" type="range" min="-1.7" max="1.7" step="0.05" value="0"></label>
+<label>Light Y <span id="light-y-val">2.55</span>
+<input id="light-y" type="range" min="0.4" max="2.85" step="0.05" value="2.55"></label>
+<label>Light intensity <span id="light-val">1.05</span>
+<input id="light-intensity" type="range" min="0" max="4" step="0.05" value="1.05"></label>
 <label>GI intensity <span id="gi-val">1.00×</span>
 <input id="gi-intensity" type="range" min="0" max="2" step="0.05" value="1"></label>
-<label>Light intensity <span id="light-val">1.30</span>
-<input id="light-intensity" type="range" min="0" max="4" step="0.1" value="1.3"></label>
 </div>
-<div id="readout" role="status">baking GI probes…</div>
+<div id="readout" role="status">capturing GI probes…</div>
 <pre id="out">running…</pre>
 </main>
 <script type="module">
 import { createEngineRenderer, lookAt, perspective, multiply, cubeGeometry,
-  translation, scale, bakeGIProbeGrid, sampleGIProbeGrid } from './engine.js';
+  translation, scale, createGIProbeGrid, sampleGIProbeGrid } from './engine.js';
 
 const out = document.querySelector('#out');
 const readoutEl = document.querySelector('#readout');
@@ -64,8 +86,8 @@ const canvas = document.querySelector('#scene');
 const params = new URLSearchParams(location.search);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 
-// Scene definition shared by the GI bake (capture boxes) and the
-// render meshes, so what bleeds is exactly what you see.
+// Scene definition shared by the GI capture (boxes) and the render
+// meshes, so what bleeds is exactly what you see.
 // Room x[-2,2] y[0,3] z[-2,2], open front (+z).
 const T = 0.1;
 const WHITE = [0.85, 0.85, 0.85];
@@ -80,23 +102,38 @@ const BOXES = [
   { min: [-0.55, 2.94, -0.55], max: [0.55, 3, 0.55], albedo: WHITE,
     emissive: [1.6, 1.6, 1.6] },
 ];
-const LIGHT_POS = [0, 2.85, 0];
-const settings = { giOn: true, giIntensity: 1, lightIntensity: 1.3 };
-
-let grid = null;
-let bakeMs = null;
-function bake() {
-  const t0 = performance.now();
-  grid = bakeGIProbeGrid({
-    boxes: BOXES,
-    light: { position: LIGHT_POS, color: [1, 1, 1],
-      intensity: settings.lightIntensity },
-    origin: [-1.75, 0.25, -1.75], spacing: [0.5, 0.5, 0.5],
-    dims: [8, 6, 8], bounces: 3, samples: 160,
-  });
-  bakeMs = Math.round(performance.now() - t0);
+const settings = {
+  giOn: true, giIntensity: 1, lightIntensity: 1.05,
+  animate: params.get('animate') !== '0',
+  lightColor: [1, 1, 1],
+  lightPosition: [0, 2.55, 0.6],
+};
+if (params.has('light')) {
+  const p = params.get('light').split(',').map(Number);
+  if (p.length === 3 && p.every(Number.isFinite)) {
+    settings.lightPosition = p;
+    settings.animate = false;
+  }
 }
-bake();
+
+// Capture once, relight per frame. 192 of 384 probes per frame
+// (round-robin) keeps the CPU relight inside a frame budget on
+// modest hardware; hysteresis + temporal feedback smooth the rest.
+const gi = createGIProbeGrid({
+  boxes: BOXES,
+  light: { position: settings.lightPosition, color: settings.lightColor,
+    intensity: settings.lightIntensity },
+  origin: [-1.75, 0.25, -1.75], spacing: [0.5, 0.5, 0.5],
+  dims: [8, 6, 8], bounces: 3, samples: 160, probesPerFrame: 192,
+});
+const grid = gi.grid;
+// Stable submission object: the renderer caches the GI texture by
+// object identity and re-uploads when `version` changes, so this
+// object must not be recreated per frame.
+const giSubmission = {
+  origin: grid.origin, spacing: grid.spacing, dims: grid.dims,
+  coefficients: grid.coefficients, version: grid.version, intensity: 1,
+};
 
 // White vertex colours so mesh colour = albedo exactly.
 const unitCube = cubeGeometry(0.5);
@@ -113,6 +150,16 @@ const meshes = BOXES.map((box) => {
     emissive: box.emissive ? box.emissive.map((v) => v * 0.55) : [0, 0, 0],
   };
 });
+// Light marker so the moving source is visible (render-only; it is
+// not capture geometry and does not block GI).
+const lightMarker = {
+  geometry: unitCube,
+  model: multiply(translation(...settings.lightPosition),
+    scale(0.14, 0.14, 0.14)),
+  color: [1, 1, 1],
+  emissive: [1.2, 1.2, 1.2],
+};
+meshes.push(lightMarker);
 
 // Orbit camera around the room centre.
 let yaw = 0, pitch = 0.06;
@@ -146,12 +193,22 @@ function floorTint(x) {
   return sampleGIProbeGrid(grid, [x, 0.02, 0.6], [0, 1, 0])
     .map((v) => +v.toFixed(3));
 }
+let frameMs = 0;
 function publish(renderer, stats) {
   const state = {
     lane: renderer.backend, giOn: settings.giOn,
     giIntensity: settings.giIntensity,
     lightIntensity: settings.lightIntensity,
-    bakeMs, probeCount: 8 * 6 * 8, bounces: grid.bounces,
+    lightPosition: settings.lightPosition.map((v) => +v.toFixed(3)),
+    lightColor: settings.lightColor,
+    animate: settings.animate,
+    captureMs: Math.round(gi.stats.captureMs),
+    captureBytes: gi.stats.captureBytes,
+    giUpdateMs: +gi.stats.updateMs.toFixed(2),
+    frameMs: +frameMs.toFixed(2),
+    probesUpdated: gi.stats.probesUpdated,
+    probeCount: gi.stats.probeCount, bounces: grid.bounces,
+    version: grid.version,
     floorNearRed: floorTint(-1.7), floorCentre: floorTint(0),
     floorNearGreen: floorTint(1.7),
     drawCalls: stats?.drawCalls ?? null,
@@ -161,9 +218,12 @@ function publish(renderer, stats) {
   window.__lumen = { ok: state.ok, glError: state.glError, api,
     drawCalls: state.drawCalls };
   readoutEl.textContent =
-    `GI ${settings.giOn ? 'on' : 'off'} · intensity ${settings.giIntensity.toFixed(2)}×` +
-    ` · light ${settings.lightIntensity.toFixed(2)} · bake ${bakeMs} ms` +
-    ` (${state.probeCount} probes, ${grid.bounces} bounces)\n` +
+    `GI ${settings.giOn ? 'on' : 'off'} · light ` +
+    `[${state.lightPosition.join(', ')}]${settings.animate ? ' (orbiting)' : ''}` +
+    ` · intensity ${settings.lightIntensity.toFixed(2)}\n` +
+    `frame ${state.frameMs} ms · GI relight ${state.giUpdateMs} ms ` +
+    `(${state.probesUpdated}/${state.probeCount} probes, capture ` +
+    `${state.captureMs} ms once)\n` +
     `floor irradiance near red ${JSON.stringify(state.floorNearRed)}` +
     ` centre ${JSON.stringify(state.floorCentre)}` +
     ` near green ${JSON.stringify(state.floorNearGreen)}`;
@@ -183,28 +243,87 @@ try {
       (0.5 - (clip[1] / clip[3]) * 0.5) * canvas.height];
   };
   window.__lumenCornellSetOrbit = (y, p) => { yaw = y; pitch = p; };
+  window.__lumenCornellSetLight = (x, y, z) => {
+    settings.animate = false;
+    settings.lightPosition = [x, y, z];
+    syncControls();
+  };
+  window.__lumenCornellSetAnimate = (on) => {
+    settings.animate = !!on;
+    syncControls();
+  };
 
-  const render = () => {
+  const animateToggle = document.querySelector('#animate-toggle');
+  const lightX = document.querySelector('#light-x');
+  const lightY = document.querySelector('#light-y');
+  function syncControls() {
+    animateToggle.setAttribute('aria-pressed', String(settings.animate));
+    animateToggle.textContent =
+      settings.animate ? 'Light orbiting' : 'Light still';
+    lightX.value = settings.lightPosition[0];
+    lightY.value = settings.lightPosition[1];
+    document.querySelector('#light-x-val').textContent =
+      settings.lightPosition[0].toFixed(2);
+    document.querySelector('#light-y-val').textContent =
+      settings.lightPosition[1].toFixed(2);
+  }
+  syncControls();
+
+  let phase = 0;
+  let last = performance.now();
+  const render = (now) => {
+    const frameStart = performance.now();
+    const realDt = Math.max(0.001, (now - last) / 1000);
+    const dt = Math.min(0.1, realDt);
+    last = now;
+    if (settings.animate) {
+      // Wall-clock phase: at low frame rates (SwiftShader gates)
+      // the orbit still advances in real time, not slow motion.
+      phase += realDt * 0.55;
+      settings.lightPosition = [
+        Math.sin(phase) * 1.45,
+        2.55 + Math.sin(phase * 0.7) * 0.25,
+        0.6 * Math.cos(phase),
+      ];
+      // Reflect the orbit in the sliders without fighting the user:
+      // only the readouts, values follow on pause.
+      document.querySelector('#light-x-val').textContent =
+        settings.lightPosition[0].toFixed(2);
+      document.querySelector('#light-y-val').textContent =
+        settings.lightPosition[1].toFixed(2);
+    }
+    // Relight GI under the current light: no debounce, no re-bake.
+    gi.setLights([{ position: settings.lightPosition,
+      color: settings.lightColor, intensity: settings.lightIntensity }]);
+    gi.update(dt);
+    giSubmission.version = grid.version;
+    giSubmission.intensity = settings.giOn ? settings.giIntensity : 0;
+    lightMarker.model = multiply(
+      translation(...settings.lightPosition), scale(0.14, 0.14, 0.14));
+    lightMarker.emissive = settings.lightColor.map((v) => v * 1.2);
     const { eye, vp } = camera();
     const stats = renderer.render({
       meshes, viewProj: vp, cameraPosition: eye,
       clearColor: [0.03, 0.03, 0.04, 1], shading: 'gi', ambient: 0.015,
-      light: { position: LIGHT_POS, color: [1, 1, 1],
-        intensity: settings.lightIntensity },
-      gi: { origin: grid.origin, spacing: grid.spacing, dims: grid.dims,
-        coefficients: grid.coefficients,
-        intensity: settings.giOn ? settings.giIntensity : 0 },
+      light: { position: settings.lightPosition,
+        color: settings.lightColor, intensity: settings.lightIntensity },
+      gi: giSubmission,
     });
+    frameMs = frameMs * 0.9 + (performance.now() - frameStart) * 0.1;
     publish(renderer, stats);
     requestAnimationFrame(render);
   };
-  render();
+  requestAnimationFrame(render);
 
   const toggle = document.querySelector('#gi-toggle');
   toggle.addEventListener('click', () => {
     settings.giOn = !settings.giOn;
     toggle.setAttribute('aria-pressed', String(settings.giOn));
     toggle.textContent = settings.giOn ? 'GI on' : 'GI off';
+  });
+  animateToggle.addEventListener('click', () => {
+    settings.animate = !settings.animate;
+    syncControls();
   });
   const giSlider = document.querySelector('#gi-intensity');
   giSlider.addEventListener('input', () => {
@@ -213,15 +332,28 @@ try {
       settings.giIntensity.toFixed(2) + '×';
   });
   const lightSlider = document.querySelector('#light-intensity');
-  let rebakeTimer = null;
   lightSlider.addEventListener('input', () => {
     settings.lightIntensity = Number(lightSlider.value);
     document.querySelector('#light-val').textContent =
       settings.lightIntensity.toFixed(2);
-    // GI was baked for the old light; re-bake (debounced) so the
-    // bleed always matches the direct term.
-    clearTimeout(rebakeTimer);
-    rebakeTimer = setTimeout(bake, 250);
+  });
+  // Dragging a light slider takes manual control from the orbit.
+  lightX.addEventListener('input', () => {
+    settings.animate = false;
+    settings.lightPosition[0] = Number(lightX.value);
+    syncControls();
+  });
+  lightY.addEventListener('input', () => {
+    settings.animate = false;
+    settings.lightPosition[1] = Number(lightY.value);
+    syncControls();
+  });
+  document.querySelectorAll('#color-presets .preset').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      settings.lightColor = btn.dataset.color.split(',').map(Number);
+      document.querySelectorAll('#color-presets .preset').forEach((b) =>
+        b.setAttribute('aria-pressed', String(b === btn)));
+    });
   });
 } catch (e) {
   window.__lumen = { ok: false, glError: String(e?.message ?? e), api,

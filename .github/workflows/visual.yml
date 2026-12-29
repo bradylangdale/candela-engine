@@ -39,6 +39,12 @@ on:
       - 'scripts/build-vendor.mjs'
       - 'tests/visual/golden/physics-*.png'
       - 'scripts/post-visual-report.py'
+      - 'apps/web/cornell-box-demo.html'
+      - 'scripts/cornell-box-check.mjs'
+      - 'apps/web/tumbling-box-demo.html'
+      - 'scripts/tumbling-box-check.mjs'
+      - 'apps/web/engine.js'
+      - 'apps/web/physics.js'
       - '.github/workflows/visual.yml'
   workflow_dispatch:
 

@@ -11,7 +11,7 @@ they prove the platform underneath the engine and stay raw by design.
 
 | Demo | What it proves | Issue |
 |---|---|---|
-| [Cornell Box GI](../demos/cornell-box/index.html) | Red/green colour bleeding from baked SH2 probe-grid GI; GI on/off toggle, intensity sliders | #234 |
+| [Cornell Box GI](../demos/cornell-box/index.html) | Real-time GI: red/green colour bleeding relit every frame under an auto-orbiting dynamic light (cached-hit SH2 probes); light position/colour/intensity controls, GI on/off toggle, frame/GI ms readout | #234, #241 |
 | [Tumbling Box Playground](../demos/tumbling-box/index.html) | Tilted box tumbles and settles on the real engine + Rapier; drop/spin/gravity sliders, revolute/spring/rope joints | #229 |
 | [M5 dynamic lighting + Python](../demos/m5/index.html) | Editable Python script with Run/Re-run: drop physics boxes, orbit the light from Python | #202 |
 | [M4 Python bridge demo](../demos/m4/index.html) | Pyodide worker + `lumen` module: Python spawns, moves, and rotates a box | #176 |
