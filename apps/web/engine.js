@@ -13,6 +13,7 @@
  * (type-only import, erased by the verbatim transpile in
  * `scripts/build-engine-web.mjs`, so no runtime cycle).
  */
+/** Column-major 4x4 identity matrix; default model transform. */
 export const IDENTITY = new Float32Array([
     1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
 ]);
@@ -133,7 +134,6 @@ export function packPBRUniforms(pbr) {
  * `scripts/build-engine-web.mjs` (generated artifact, sync-checked —
  * never hand-edit the JS twin).
  */
-/** Render backend actually in use. */
 
 
 const WGSL = /* wgsl */ `

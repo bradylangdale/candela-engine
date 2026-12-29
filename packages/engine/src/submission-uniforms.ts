@@ -17,6 +17,7 @@ import type {
   SubmissionScene,
 } from "./submission";
 
+/** Column-major 4x4 identity matrix; default model transform. */
 export const IDENTITY = new Float32Array([
   1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
 ]);

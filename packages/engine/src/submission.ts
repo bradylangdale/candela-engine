@@ -20,13 +20,13 @@
  * never hand-edit the JS twin).
  */
 
-/** Render backend actually in use. */
 import {
   IDENTITY,
   packCSMUniforms,
   packPBRUniforms,
   packSubmissionUniforms,
 } from "./submission-uniforms";
+
 export {
   packCSMUniforms,
   packPBRUniforms,
@@ -34,6 +34,7 @@ export {
   SUBMISSION_UNIFORM_FLOATS,
 } from "./submission-uniforms";
 
+/** Render backend actually in use. */
 export type SubmissionBackend = "webgpu" | "webgl2";
 
 /** Interleaved-ready mesh geometry: position/normal/colour + indices. */
