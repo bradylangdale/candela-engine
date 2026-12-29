@@ -26,11 +26,7 @@ import {
   packPBRUniforms,
   packSubmissionUniforms,
 } from "./submission-uniforms";
-import {
-  UniformPool,
-  hashFloats,
-  type PoolStats,
-} from "./uniform-pool";
+import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
 
 export {
   packCSMUniforms,
@@ -38,7 +34,7 @@ export {
   packSubmissionUniforms,
   SUBMISSION_UNIFORM_FLOATS,
 } from "./submission-uniforms";
-export { UniformPool, hashFloats, type PoolStats } from "./uniform-pool";
+export { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
 
 /** Render backend actually in use. */
 export type SubmissionBackend = "webgpu" | "webgl2";
@@ -1812,19 +1808,19 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
         return buf;
       };
       const bindGroup = allocBindGroup(this.aoLayout, [
-          { binding: 0, resource: { buffer: mkUniform(aoData) } },
-          { binding: 1, resource: { buffer: mkUniform(kernelPadded) } },
-          { binding: 2, resource: this.depthTex.createView() },
-          { binding: 3, resource: this.device.createSampler({}) },
-          { binding: 4, resource: this.sceneTex.createView() },
-          {
-            binding: 5,
-            resource: this.device.createSampler({
-              magFilter: "linear",
-              minFilter: "linear",
-            }),
-          },
-        ]);
+        { binding: 0, resource: { buffer: mkUniform(aoData) } },
+        { binding: 1, resource: { buffer: mkUniform(kernelPadded) } },
+        { binding: 2, resource: this.depthTex.createView() },
+        { binding: 3, resource: this.device.createSampler({}) },
+        { binding: 4, resource: this.sceneTex.createView() },
+        {
+          binding: 5,
+          resource: this.device.createSampler({
+            magFilter: "linear",
+            minFilter: "linear",
+          }),
+        },
+      ]);
       const aoPass = encoder.beginRenderPass({
         colorAttachments: [
           {
@@ -1961,17 +1957,13 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
       totalBuffersCreated: this.totalBuffersCreated,
       totalBindGroupsCreated: this.totalBindGroupsCreated,
       cacheHits:
-        this.uniformPool.hits +
-        this.bindGroupPool.hits +
-        this.depthPool.hits,
+        this.uniformPool.hits + this.bindGroupPool.hits + this.depthPool.hits,
       cacheMisses:
         this.uniformPool.misses +
         this.bindGroupPool.misses +
         this.depthPool.misses,
       cacheSize:
-        this.uniformPool.size +
-        this.bindGroupPool.size +
-        this.depthPool.size,
+        this.uniformPool.size + this.bindGroupPool.size + this.depthPool.size,
     };
   }
 }

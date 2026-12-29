@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchOptions, opt, hasFlag, serveRepo, collectPageErrors, decodePng, pixelStats } from './harness.mjs';
+import { launchOptions, opt, hasFlag, serveRepo, collectPageErrors, decodePng, pixelStats, waitForFrames } from './harness.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const requireFrom = createRequire(resolve(root, 'package.json'));
@@ -46,9 +46,12 @@ try {
     ).then(() => page.evaluate(() => window.__pool)).catch(() => null);
     // Pixel proof (not just draw counts): two-colour scene must show
     // >1 quantised tone and real non-background coverage — catches
-    // a pool that reuses one mesh's uniforms for every draw.
+    // a pool that reuses one mesh's uniforms for every draw. Give
+    // the compositor frames to present the last submitted frame
+    // before capturing, matching the other check scripts.
     let tones = 0;
     try {
+      await waitForFrames(page, 3);
       const shot = await page.screenshot({ clip: { x: 0, y: 0, width: 640, height: 480 } });
       const { w, h, px } = decodePng(Buffer.from(shot));
       tones = pixelStats(px, w, h, { bg: [2, 10, 31] }).tones;

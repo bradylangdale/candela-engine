@@ -51,22 +51,27 @@ try {
   throw e;
 }
 let warm = null;
+let last = null;
 for (let frame = 1; frame <= 30; frame++) {
   const r = renderer.render(scene);
   if (frame === 2) warm = renderer.poolStats();
-  if (frame === 30) {
-    window.__pool = {
-      ok: true,
-      backend: renderer.backend,
-      drawCalls: r.drawCalls,
-      triangles: r.triangles,
-      presented: r.presented,
-      error: renderer.error(),
-      warm,
-      steady: renderer.poolStats(),
-    };
-  }
+  if (frame === 30) last = r;
 }
+// Publish only after one rAF so the compositor has a chance to
+// present the final frame before scripts/pool-check.mjs screenshots
+// (WebGPU getCurrentTexture frames present asynchronously; an
+// immediate capture can race to blank).
+await new Promise((resolve) => requestAnimationFrame(resolve));
+window.__pool = {
+  ok: true,
+  backend: renderer.backend,
+  drawCalls: last.drawCalls,
+  triangles: last.triangles,
+  presented: last.presented,
+  error: renderer.error(),
+  warm,
+  steady: renderer.poolStats(),
+};
 </script>
 </body>
 </html>

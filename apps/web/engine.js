@@ -1721,15 +1721,11 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
             frameAllocations: this.frameAllocations,
             totalBuffersCreated: this.totalBuffersCreated,
             totalBindGroupsCreated: this.totalBindGroupsCreated,
-            cacheHits: this.uniformPool.hits +
-                this.bindGroupPool.hits +
-                this.depthPool.hits,
+            cacheHits: this.uniformPool.hits + this.bindGroupPool.hits + this.depthPool.hits,
             cacheMisses: this.uniformPool.misses +
                 this.bindGroupPool.misses +
                 this.depthPool.misses,
-            cacheSize: this.uniformPool.size +
-                this.bindGroupPool.size +
-                this.depthPool.size,
+            cacheSize: this.uniformPool.size + this.bindGroupPool.size + this.depthPool.size,
         };
     }
 }

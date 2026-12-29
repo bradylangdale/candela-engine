@@ -37,6 +37,10 @@ export function hashFloats(data: Float32Array): string {
   return `${h >>> 0}`;
 }
 
+/**
+ * Pool accounting snapshot: last-frame allocations, cumulative
+ * creations, cache hits/misses, and entries held.
+ */
 export interface PoolStats {
   /** Allocations (buffers + bind groups + samplers) in the last frame. */
   frameAllocations: number;
