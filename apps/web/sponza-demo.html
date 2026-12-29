@@ -284,17 +284,27 @@ async function main() {
     }
     requestAnimationFrame(frame);
   }
-  frame();
 
   // --- headless proof legs (run once, publish __sponzaReport) ---
+  // Proof runs BEFORE the interactive loop: WebGPU/SwiftShader loses
+  // its external instance if proof renders race requestAnimationFrame
+  // renders (mapAsync on a stale GPUBuffer).
   try {
     // GI delta: render GI on vs off, mean luminance over the frame.
     const giOnScene = buildScene();
-    const firstStats = renderer.render(giOnScene);
-    const on = await renderer.sample();
+    let firstStats;
+    try { firstStats = renderer.render(giOnScene); } catch (e) { log('first render:', String(e?.message ?? e)); throw e; }
+    let on;
+    try { on = await renderer.sample(); } catch (e) { log('first sample:', String(e?.message ?? e)); throw e; }
     const giEl = document.querySelector('#giToggle'); const wasGi = giEl.checked; giEl.checked = false;
-    renderer.render(buildScene());
-    const off = await renderer.sample();
+    // Fresh renderer for the off leg (merged-demo pattern): a second
+    // present on the first context poisons every later mapAsync.
+    const offCanvas = document.createElement('canvas');
+    offCanvas.width = canvas.width; offCanvas.height = canvas.height;
+    const offRenderer = await createEngineRenderer(offCanvas, { api, deferPresentUntilSample: true });
+    try { offRenderer.render(buildScene()); } catch (e) { log('second render:', String(e?.message ?? e)); throw e; }
+    let off;
+    try { off = await offRenderer.sample(); } catch (e) { log('second sample:', String(e?.message ?? e)); throw e; }
     giEl.checked = wasGi;
     const lum = (s) => { let sum = 0; for (let i = 0; i < s.px.length; i += 4) sum += (s.px[i] + s.px[i + 1] + s.px[i + 2]) / 3; return sum / (s.px.length / 4); };
     const giDelta = Math.round((lum(on) - lum(off)) * 100) / 100;
@@ -324,6 +334,7 @@ async function main() {
   } catch (e) {
     window.__sponzaReport = { ok: false, lane: api, error: String(e?.message ?? e), primitives: scene.meshes.length, captureMs };
   }
+  frame();
 }
 main().catch((e) => { showError(String(e?.message ?? e)); log('fatal:', String(e?.stack ?? e)); });
 </script>
