@@ -56,7 +56,7 @@ describe("ForwardPlusRenderer", () => {
     expect(plan.passes[0]?.drawCalls[0]?.triangleCount).toBe(12);
     expect(plan.hdr).toBe(true);
     expect(plan.colorTargetFormat).toBe("rgba16float");
-    expect(plan.shaderSource).toContain("LUMEN_LDR: bool = false");
+    expect(plan.shaderSource).toContain("CANDELA_LDR: bool = false");
     expect(plan.culled).toBe(0);
   });
 
@@ -72,7 +72,7 @@ describe("ForwardPlusRenderer", () => {
     expect(plan.passes[1]?.drawCalls).toHaveLength(1);
     expect(plan.hdr).toBe(false);
     expect(plan.colorTargetFormat).toBe("rgba8unorm");
-    expect(plan.shaderSource).toContain("#define LUMEN_LDR");
+    expect(plan.shaderSource).toContain("#define CANDELA_LDR");
     expect(plan.shaderSource).toContain("ACES");
   });
 
@@ -204,7 +204,7 @@ describe("ForwardPlusRenderer", () => {
     expect(plan.clusters).toBeUndefined();
     expect(plan.clusterMode).toBeUndefined();
   });
-  it("records fps and draw-call counters, and publishes __lumen globals", () => {
+  it("records fps and draw-call counters, and publishes __candela globals", () => {
     let t = 0;
     const renderer = new ForwardPlusRenderer(
       createRenderDevice("webgpu", webgpuCaps),
@@ -221,10 +221,10 @@ describe("ForwardPlusRenderer", () => {
     expect(stats.fps).toBeCloseTo(20);
     const target: Record<string, unknown> = {};
     renderer.installDebugGlobals(target);
-    expect(target.__lumen).toEqual(stats);
-    expect(target.__lumenFps).toBeCloseTo(20);
-    expect(target.__lumenDrawCalls).toBe(1);
-    expect(target.__lumenFrame).toBe(1);
-    expect(target.__lumenTriangles).toBe(12);
+    expect(target.__candela).toEqual(stats);
+    expect(target.__candelaFps).toBeCloseTo(20);
+    expect(target.__candelaDrawCalls).toBe(1);
+    expect(target.__candelaFrame).toBe(1);
+    expect(target.__candelaTriangles).toBe(12);
   });
 });

@@ -1,27 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { LUMEN_API_VERSION } from "./api";
-import { freshLumen } from "./test-harness";
+import { CANDELA_API_VERSION } from "./api";
+import { freshCandela } from "./test-harness";
 
 // #217: the prelude delegates to the real Rapier backend; these run
 // Pyodide + PhysicsWorld in Node, same stack as the worker.
 describe("Python typed API (prelude + Rapier backend)", () => {
   it("exposes full physics API version", () => {
-    expect(LUMEN_API_VERSION).toBe("physics-full-217");
+    expect(CANDELA_API_VERSION).toBe("physics-full-217");
   });
 
   it("add_body falls, collides, rotates, joints, queries", async () => {
-    const { runJson } = await freshLumen();
+    const { runJson } = await freshCandela();
     const report = runJson<Record<string, any>>(`
 import json, math
 report = {}
-lumen.physics.add_body("box", [24, 0.2, 24], position=(0, -1, 0), fixed=True)
-ball = lumen.physics.add_body("sphere", [0.5], position=(0, 3, 0))
+candela.physics.add_body("box", [24, 0.2, 24], position=(0, -1, 0), fixed=True)
+ball = candela.physics.add_body("sphere", [0.5], position=(0, 3, 0))
 report["ball_id"] = ball.id
 events = []
-lumen.physics.on_event("collision", lambda e: events.append(e))
-lumen.physics.on_event("contact-force", lambda e: events.append(e))
+candela.physics.on_event("collision", lambda e: events.append(e))
+candela.physics.on_event("contact-force", lambda e: events.append(e))
 for _ in range(90):
-    lumen.physics.step(1/60)
+    candela.physics.step(1/60)
 report["after"] = list(ball.position)
 report["after_vel"] = list(ball.velocity)
 report["events"] = events
@@ -29,73 +29,73 @@ ball.velocity = (2.0, 0.0, 0.0)
 report["set_vel"] = list(ball.velocity)
 
 # Rotation: tilted box with angular velocity tumbles.
-box = lumen.physics.add_body("box", [1, 1, 1], position=(3, 3, 0),
+box = candela.physics.add_body("box", [1, 1, 1], position=(3, 3, 0),
                              euler_deg=(25, 0, 15), angvel=(1.2, 2.0, 0.6))
 report["box_euler0"] = list(box.euler_deg)
 report["box_quat0"] = list(box.rotation)
 for _ in range(30):
-    lumen.physics.step(1/60)
+    candela.physics.step(1/60)
 report["box_euler1"] = list(box.euler_deg)
 report["box_angvel"] = list(box.angvel)
 for _ in range(240):
-    lumen.physics.step(1/60)
+    candela.physics.step(1/60)
 report["box_rest"] = list(box.position)
 report["box_rest_euler"] = list(box.euler_deg)
 
 # Torque impulse spins a free body; impulse at point too.
-free = lumen.physics.add_body("box", [1, 1, 1], position=(0, 10, 0),
+free = candela.physics.add_body("box", [1, 1, 1], position=(0, 10, 0),
                               gravity_scale=0)
 free.apply_angular_impulse((0.5, 0, 0))
 report["free_angvel"] = list(free.angvel)
 
 # Revolute joint + motor: arm hangs from anchor, motor spins it.
-anchor = lumen.physics.add_body("box", [0.2, 0.2, 0.2],
+anchor = candela.physics.add_body("box", [0.2, 0.2, 0.2],
                                 position=(-3, 4, 0), fixed=True)
-arm = lumen.physics.add_body("box", [1.4, 0.18, 0.18],
+arm = candela.physics.add_body("box", [1.4, 0.18, 0.18],
                              position=(-2.3, 4, 0))
-hinge = lumen.physics.add_joint("revolute", anchor, arm, axis=(0, 0, 1),
+hinge = candela.physics.add_joint("revolute", anchor, arm, axis=(0, 0, 1),
                                 anchor1=(0, 0, 0), anchor2=(-0.7, 0, 0))
 hinge.configure_motor(target_vel=2.5, max_force=50.0)
 report["joint_state"] = hinge.state()
 for _ in range(120):
-    lumen.physics.step(1/60)
+    candela.physics.step(1/60)
 report["arm_pos"] = list(arm.position)
 report["arm_euler"] = list(arm.euler_deg)
 
 # Queries: raycast down onto the floor, shape cast, project point.
-hit = lumen.physics.raycast((0, 5, 0), (0, -1, 0))
+hit = candela.physics.raycast((0, 5, 0), (0, -1, 0))
 report["ray_hit"] = hit
-report["ray_all_count"] = len(lumen.physics.raycast_all((0, 5, 0), (0, -1, 0)))
+report["ray_all_count"] = len(candela.physics.raycast_all((0, 5, 0), (0, -1, 0)))
 
 # Sensor: overlapping sensor fires sensor event, no collision push.
-sensor = lumen.physics.add_body("sphere", [1.0], position=(6, 1, 0),
+sensor = candela.physics.add_body("sphere", [1.0], position=(6, 1, 0),
                                 fixed=True, sensor=True)
-probe = lumen.physics.add_body("sphere", [0.3], position=(6, 3, 0))
+probe = candela.physics.add_body("sphere", [0.3], position=(6, 3, 0))
 sensor_events = []
-lumen.physics.on_event("sensor", lambda e: sensor_events.append(e))
+candela.physics.on_event("sensor", lambda e: sensor_events.append(e))
 for _ in range(90):
-    lumen.physics.step(1/60)
+    candela.physics.step(1/60)
 report["sensor_events"] = sensor_events
 report["probe_y"] = probe.position[1]
 
 # Kinematic body moves on rails.
-kin = lumen.physics.add_body("box", [1, 0.2, 1], position=(10, 0, 0),
+kin = candela.physics.add_body("box", [1, 0.2, 1], position=(10, 0, 0),
                              body_type="kinematic-position")
 for i in range(60):
     kin.set_next_kinematic_pose((10 + i / 60.0, 0, 0))
-    lumen.physics.step(1/60)
+    candela.physics.step(1/60)
 report["kin_pos"] = list(kin.position)
 
 # Shapes: cylinder + convex hull spawn and rest.
-cyl = lumen.physics.add_body("cylinder", [0.5, 0.4], position=(-6, 2, 0))
-hull = lumen.physics.add_body("convex-hull", [],
+cyl = candela.physics.add_body("cylinder", [0.5, 0.4], position=(-6, 2, 0))
+hull = candela.physics.add_body("convex-hull", [],
     points=[-0.5,-0.5,-0.5, 0.5,-0.5,-0.5, 0,0.5,0, 0,-0.5,0.5],
     position=(8, 2, 0))
 for _ in range(180):
-    lumen.physics.step(1/60)
+    candela.physics.step(1/60)
 report["cyl_y"] = cyl.position[1]
 report["hull_y"] = hull.position[1]
-report["body_count"] = len(lumen.physics.state())
+report["body_count"] = len(candela.physics.state())
 print(json.dumps(report))
 `);
     expect(report.ball_id).toBe("body-2");
@@ -132,17 +132,17 @@ print(json.dumps(report))
   });
 
   it("input/animate/tick still work", async () => {
-    const { runJson } = await freshLumen();
+    const { runJson } = await freshCandela();
     const report = runJson<Record<string, any>>(`
 import json
 seen = []
-lumen.input.on("click", lambda p: seen.append(p))
-fired = lumen.input.emit("click", {"x": 1})
+candela.input.on("click", lambda p: seen.append(p))
+fired = candela.input.emit("click", {"x": 1})
 ticks = []
-lumen.animate(lambda dt: ticks.append(dt))
+candela.animate(lambda dt: ticks.append(dt))
 last = None
 for _ in range(3):
-    last = lumen._tick(1/60)
+    last = candela._tick(1/60)
 print(json.dumps({"fired": fired, "seen": seen,
                   "animate_calls": len(ticks), "tick": last}))
 `);

@@ -1,4 +1,4 @@
-// ADR-004: Pyodide in a worker, `lumen` module injected.
+// ADR-004: Pyodide in a worker, `candela` module injected.
 // M4-1 (#176) implements the bridge; this replaces the stub that fixed
 // the shape only.
 
@@ -6,7 +6,7 @@ export * from "./api";
 export * from "./plan";
 export {
   buildWorkerSource,
-  LUMEN_PYTHON_PRELUDE,
+  CANDELA_PYTHON_PRELUDE,
   PHYSICS_BACKEND_JS,
   PYODIDE_CDN,
   PYODIDE_VERSION,
@@ -36,7 +36,7 @@ export interface PythonBridge {
   run(code: string): Promise<unknown>;
   /** One frame tick (animate handlers + fixed-step physics) in the worker. */
   tick(dt?: number): Promise<{ tickCount: number; overheadMs: number }>;
-  /** Fire a synthetic input event at `lumen.input` handlers. */
+  /** Fire a synthetic input event at `candela.input` handlers. */
   dispatch(name: string, payload?: unknown): Promise<number>;
   /**
    * Dev hot reload (#178): clear all handlers, then load `source`.
@@ -188,7 +188,7 @@ export class PythonBridgeClient implements PythonBridge {
     };
   }
 
-  /** Fire a synthetic input event at `lumen.input` handlers. */
+  /** Fire a synthetic input event at `candela.input` handlers. */
   async dispatch(name: string, payload?: unknown): Promise<number> {
     this.assertAlive();
     const response = await this.request({ kind: "event", name, payload });

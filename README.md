@@ -1,4 +1,4 @@
-# Lumen Engine
+# Candela Engine
 
 [![CI](https://github.com/bradylangdale/lumen-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/bradylangdale/lumen-engine/actions/workflows/ci.yml)
 [![Docs](https://github.com/bradylangdale/lumen-engine/actions/workflows/deploy.yml/badge.svg)](https://github.com/bradylangdale/lumen-engine/actions/workflows/deploy.yml)
@@ -31,13 +31,13 @@ Decisions in [`docs/DECISIONS.md`](docs/DECISIONS.md), plan in
 ## Demos
 
 Every demo below runs live from the docs site — the same pages used for
-product verification. M1/M2 demos publish `window.__lumen*` counters
+product verification. M1/M2 demos publish `window.__candela*` counters
 and a final `DEMO_JSON`/`PERF_JSON` line; M0 spikes publish their
 `*_JSON` contract the same way.
 
 | Demo | What it proves | Issue |
 |---|---|---|
-| [M4 Python bridge demo](https://bradylangdale.github.io/lumen-engine/demos/m4/index.html) | Pyodide worker + `lumen` module: Python spawns, moves, and rotates a box | #176 |
+| [M4 Python bridge demo](https://bradylangdale.github.io/lumen-engine/demos/m4/index.html) | Pyodide worker + `candela` module: Python spawns, moves, and rotates a box | #176 |
 | [M3 physics demo](https://bradylangdale.github.io/lumen-engine/demos/m3/index.html) | Rapier debug draw + physics-driven camera on both lanes — the M3 gate | #169 |
 | [M2 combined demo](https://bradylangdale.github.io/lumen-engine/demos/m2/index.html) | IBL + light probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page | #154 |
 | [M1 smoke demo](https://bradylangdale.github.io/lumen-engine/demos/smoke/index.html) | PBR box + glTF quad, orbit camera, forward+, HDR env | #46 |
@@ -69,7 +69,7 @@ python3 scripts/build-docs.py --check
 | Path | What |
 |---|---|
 | `packages/engine` | Renderer, scene graph, math, materials, input |
-| `packages/python-bridge` | Pyodide host + typed `lumen` Python API |
+| `packages/python-bridge` | Pyodide host + typed `candela` Python API |
 | `packages/physics` | Rapier (WASM) wrapper, bodies, joints, queries |
 | `apps/web` | Browser demos / playground |
 | `apps/docs` | Astro Starlight docs site + API reference |

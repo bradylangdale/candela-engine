@@ -10,35 +10,35 @@ import math
 
 # Fixed floor body: its top surface is the ground plane (y = -0.5),
 # so a 1-unit box comes to rest with its centre near y = 0.
-lumen.physics.add_body("box", [8, 0.2, 8], position=(0, -0.6, 0), fixed=True)
+candela.physics.add_body("box", [8, 0.2, 8], position=(0, -0.6, 0), fixed=True)
 
 # The box: a real rigid body with orientation. euler_deg drops it
 # tilted, angvel (rad/s) spins it — watch it tumble and settle.
 # Try more spin, a sideways push via linvel, or uncomment more:
-box = lumen.physics.add_body(
+box = candela.physics.add_body(
     "box", [1, 1, 1], position=(0.0, 2.5, 0.0),
     euler_deg=(25.0, 0.0, 15.0), angvel=(1.2, 2.0, 0.6),
 )
-# lumen.physics.add_body("sphere", [0.45], position=(1.6, 3.5, 0.0),
+# candela.physics.add_body("sphere", [0.45], position=(1.6, 3.5, 0.0),
 #                        restitution=0.7)
-# lumen.physics.add_body("capsule", [0.35, 0.3],
+# candela.physics.add_body("capsule", [0.35, 0.3],
 #                        position=(-1.6, 2.0, -0.8), linvel=(0.8, 0, 0))
 
 # Joint example: a hinged arm. Uncomment to hang a second box from
 # a fixed anchor on a revolute (hinge) joint and motor it spinning:
-# anchor = lumen.physics.add_body("box", [0.2, 0.2, 0.2],
+# anchor = candela.physics.add_body("box", [0.2, 0.2, 0.2],
 #                                 position=(-2.2, 2.6, 0.0), fixed=True)
-# arm = lumen.physics.add_body("box", [1.4, 0.18, 0.18],
+# arm = candela.physics.add_body("box", [1.4, 0.18, 0.18],
 #                              position=(-1.5, 2.6, 0.0))
-# hinge = lumen.physics.add_joint(
+# hinge = candela.physics.add_joint(
 #     "revolute", anchor, arm, axis=(0, 0, 1),
 #     anchor1=(0.0, 0.0, 0.0), anchor2=(-0.7, 0.0, 0.0))
 # hinge.configure_motor(target_vel=2.5, max_force=50.0)
 
 # Warm key light; the animate handler below keeps it moving.
-lumen.light.set_color((1.0, 0.75, 0.45))
-lumen.light.set_position((3.0, 2.2, 0.0))
-lumen.light.set_intensity(2.4)
+candela.light.set_color((1.0, 0.75, 0.45))
+candela.light.set_position((3.0, 2.2, 0.0))
+candela.light.set_intensity(2.4)
 
 _state = {"t": 0.0, "ticks": 0}
 
@@ -47,14 +47,14 @@ def _orbit_light(dt):
     _state["t"] += dt
     _state["ticks"] += 1
     t = _state["t"]
-    lumen.light.set_position(
+    candela.light.set_position(
         (3.0 * math.cos(t * 0.9), 2.2 + 0.5 * math.sin(t * 1.7),
          3.0 * math.sin(t * 0.9))
     )
-    lumen.light.set_intensity(2.4 + 0.8 * math.sin(t * 2.3))
+    candela.light.set_intensity(2.4 + 0.8 * math.sin(t * 2.3))
 
 
-lumen.animate(_orbit_light)
+candela.animate(_orbit_light)
 
 print("dropped", box.id, "from", box.position,
       "euler", box.euler_deg, "- edit me and hit Re-run")
@@ -63,8 +63,8 @@ print("dropped", box.id, "from", box.position,
 def demo_report():
     """JSON-serializable readback: light, scene, bodies, counters."""
     return {
-        "light": lumen.light.state(),
-        "scene": lumen.scene.state(),
-        "bodies": lumen.physics.state(),
+        "light": candela.light.state(),
+        "scene": candela.scene.state(),
+        "bodies": candela.physics.state(),
         "ticks": _state["ticks"],
     }

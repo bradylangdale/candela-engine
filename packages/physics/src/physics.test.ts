@@ -101,12 +101,12 @@ describe("PhysicsWorld interpolation", () => {
     world.free();
   });
 
-  it("steps headless with no GL context: stats and lumen handle agree", () => {
+  it("steps headless with no GL context: stats and candela handle agree", () => {
     const { world } = fallingWorld();
     world.advance(0.1);
-    expect(world.lumen).toEqual(world.getStats());
-    expect(world.lumen.stepCount).toBeGreaterThan(0);
-    expect(world.lumen.bodyCount).toBe(1);
+    expect(world.candela).toEqual(world.getStats());
+    expect(world.candela.stepCount).toBeGreaterThan(0);
+    expect(world.candela.bodyCount).toBe(1);
     world.free();
   });
 });

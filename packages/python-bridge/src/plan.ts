@@ -216,7 +216,7 @@ export function decodeStatePacket(packet: StatePacket): SceneObjectState[] {
   }));
 }
 
-/** One physics body as the Python `lumen.physics` layer reports it. */
+/** One physics body as the Python `candela.physics` layer reports it. */
 export interface PhysicsBodyState {
   /** Stable id ("body-1", ...), matching packages/physics. */
   id: string;
@@ -272,7 +272,7 @@ export interface PythonContactForceEvent {
   maxForceMagnitude: number;
 }
 
-/** Union of the physics events `lumen.physics.on_event` subscribes. */
+/** Union of the physics events `candela.physics.on_event` subscribes. */
 /** Sensor intersection event shape (#217). */
 export interface PythonSensorEvent {
   type: "sensor";
@@ -325,7 +325,7 @@ export interface TickReport {
 }
 
 /**
- * Animate tick registry mirroring the Python `lumen.animate` layer:
+ * Animate tick registry mirroring the Python `candela.animate` layer:
  * handlers run once per tick with the frame dt. Tick overhead is
  * measured so callers can assert the <1 ms SCOPE budget.
  */

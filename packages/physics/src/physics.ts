@@ -2228,8 +2228,8 @@ export class PhysicsWorld {
     };
   }
 
-  /** `__lumen`-style handle for headless harnesses: same stats, by reference. */
-  get lumen(): PhysicsStats {
+  /** `__candela`-style handle for headless harnesses: same stats, by reference. */
+  get candela(): PhysicsStats {
     return this.getStats();
   }
 
