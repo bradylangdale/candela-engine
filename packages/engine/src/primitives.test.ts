@@ -228,13 +228,15 @@ describe("box face coverage is exact, not just area (#244 mutation)", () => {
       // diagonal, strictly greater than either edge.
       const corners = [...counts.keys()].map(pos);
       const edges = corners.flatMap((c, i) =>
-        corners.slice(i + 1).map((d) =>
-          Math.hypot(
-            (c[0] ?? 0) - (d[0] ?? 0),
-            (c[1] ?? 0) - (d[1] ?? 0),
-            (c[2] ?? 0) - (d[2] ?? 0),
+        corners
+          .slice(i + 1)
+          .map((d) =>
+            Math.hypot(
+              (c[0] ?? 0) - (d[0] ?? 0),
+              (c[1] ?? 0) - (d[1] ?? 0),
+              (c[2] ?? 0) - (d[2] ?? 0),
+            ),
           ),
-        ),
       );
       expect(dist).toBeCloseTo(Math.max(...edges), 6);
     }
