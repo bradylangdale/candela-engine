@@ -92,7 +92,7 @@ function bake() {
     light: { position: LIGHT_POS, color: [1, 1, 1],
       intensity: settings.lightIntensity },
     origin: [-1.75, 0.25, -1.75], spacing: [0.5, 0.5, 0.5],
-    dims: [8, 6, 8], bounces: 3, samples: 192,
+    dims: [8, 6, 8], bounces: 3, samples: 160,
   });
   bakeMs = Math.round(performance.now() - t0);
 }
