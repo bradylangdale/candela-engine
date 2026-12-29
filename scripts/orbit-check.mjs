@@ -12,40 +12,30 @@
 // 2D copy canvas — no pngjs/pixelmatch needed.
 // Usage: node scripts/orbit-check.mjs [--out orbit-check.json] [--out-dir DIR]
 // Needs: npm install --no-save --no-package-lock puppeteer-core
-import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, normalize } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import {
+  collectPageErrors, launchOptions, opt, serveRepo, waitForFrames,
+} from './harness.mjs';
 
-const opt = (name, dflt) => {
-  const i = process.argv.indexOf(`--${name}`);
-  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
-};
+// #244 S2: shared harness server/opt/pageerror; fixed sleeps become
+// frame waits (drag/key pacing is per presented frame, not wall time).
 const outPath = opt('out', 'orbit-check.json');
 const outDir = opt('out-dir', 'orbit-check');
 mkdirSync(outDir, { recursive: true });
-const root = join(import.meta.dirname, '..');
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
-const server = createServer((req, res) => {
-  const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '');
-  const path = normalize(join(root, rel));
-  if (!existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const url = `http://127.0.0.1:${server.address().port}/apps/web/demo.html`;
+const served = await serveRepo();
+const url = `${served.base}/apps/web/demo.html`;
 const launchOpts = launchOptions('webgl2');
 // Terminal CHROME_PATH is MSYS-style (/c/...); Windows Node needs C:/...
 if (/^\/([A-Za-z])\//.test(launchOpts.executablePath))
   launchOpts.executablePath = launchOpts.executablePath.replace(/^\/([A-Za-z])\//, '$1:/');
 const browser = await puppeteer.launch(launchOpts);
 const page = await browser.newPage();
+const pageErrors = collectPageErrors(page);
 await page.setViewport({ width: 960, height: 540 });
 await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
 await page.waitForFunction(() => window.__lumen && window.__lumen.frame >= 30, { timeout: 30000 });
-await new Promise((r) => setTimeout(r, 400));
+await waitForFrames(page, 5);
 // Index regression (Brady 8084517186): demo boxGeometry used
 // base = pos.length / 3 on a 6-floats-per-vertex interleaved array,
 // so faces 1-5 indexed the wrong vertices / past the 24-vertex array
@@ -92,8 +82,8 @@ async function drag(dx) {
   // canvas and inside the viewport; horizontal drag only moves azimuth.
   const x = box.x + box.width / 2, y = box.y + 120;
   await page.mouse.move(x, y); await page.mouse.down();
-  for (let i = 1; i <= 10; i++) { await page.mouse.move(x + (dx * i) / 10, y); await new Promise((r) => setTimeout(r, 30)); }
-  await page.mouse.up(); await new Promise((r) => setTimeout(r, 500));
+  for (let i = 1; i <= 10; i++) { await page.mouse.move(x + (dx * i) / 10, y); await waitForFrames(page, 1); }
+  await page.mouse.up(); await waitForFrames(page, 5);
 }
 await drag(400); await record('azimuth-after-drag-400px');
 await drag(400); await record('azimuth-after-drag-800px-total');
@@ -104,15 +94,16 @@ await drag(400); await record('azimuth-after-drag-800px-total');
 // (polar pi/2 -> 1.77, camera y ~-0.9, above the ground, -Y in view),
 // then four ArrowUps (polar -> 1.37, camera y ~+1.5, +Y in view).
 async function arrowPolar(key, count) {
-  for (let i = 0; i < count; i++) { await page.keyboard.press(key); await new Promise((r) => setTimeout(r, 150)); }
-  await new Promise((r) => setTimeout(r, 500));
+  for (let i = 0; i < count; i++) { await page.keyboard.press(key); await waitForFrames(page, 3); }
+  await waitForFrames(page, 5);
 }
 await arrowPolar('ArrowDown', 2); await record('polar-arrowdown-2x-bottom');
 await arrowPolar('ArrowUp', 4); await record('polar-arrowup-4x-top');
 const orbited = stops.filter((s) => s.name.startsWith('azimuth-after') || s.name.startsWith('polar-'));
-const pass = boxGeoOk && stops.every((s) => s.ok) && orbited.every((s) => s.boxPixels > 500 && s.distinctTones >= 2);
-const report = { pass, boxGeometry: boxGeoCheck, stops };
+const pass = boxGeoOk && stops.every((s) => s.ok) && pageErrors.length === 0 &&
+  orbited.every((s) => s.boxPixels > 500 && s.distinctTones >= 2);
+const report = { pass, boxGeometry: boxGeoCheck, stops, pageErrors };
 writeFileSync(outPath, JSON.stringify(report, null, 2));
-await browser.close(); server.close();
+await browser.close(); await served.close();
 console.log('orbit-check', pass ? 'PASS' : 'FAIL');
 process.exit(pass ? 0 : 1);

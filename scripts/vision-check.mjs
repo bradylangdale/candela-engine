@@ -13,15 +13,16 @@
 // Needs puppeteer-core (npm install --no-save --no-package-lock
 // puppeteer-core) and Chrome; CHROME_PATH overrides the executable.
 import puppeteer from 'puppeteer-core';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { collectPageErrors, launchOptions, opt, serveRepo } from './harness.mjs';
 
-const args = process.argv.slice(2);
-const opt = (name, dflt) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 && args[i + 1] ? args[i + 1] : dflt;
-};
-const base = opt('base', 'http://127.0.0.1:8000');
+// #244 S2: shared harness launch/server/opt (was own Chrome-candidate
+// list + external-server default). Kept, not deleted: PLANNING.md
+// uses it for PR evidence screenshots (deletion is a Brady waiver).
+const baseOpt = opt('base', null);
+const served = baseOpt ? null : await serveRepo();
+const base = baseOpt ?? served.base;
 const outDir = opt('out-dir', 'vision-check');
 const timeoutMs = Number(opt('timeout-ms', '60000'));
 const minFrames = Number(opt('min-frames', '30'));
@@ -29,24 +30,8 @@ const url = `${base}/apps/web/demo.html`;
 
 mkdirSync(outDir, { recursive: true });
 
-const chromeCandidates = [
-  process.env.CHROME_PATH, 'google-chrome-stable', 'google-chrome',
-  'chromium-browser', 'chromium',
-  '/usr/bin/google-chrome-stable', '/usr/bin/google-chrome',
-  '/usr/bin/chromium-browser', '/usr/bin/chromium',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-].filter(Boolean);
-const executablePath = chromeCandidates.find((p) => existsSync(p))
-  || chromeCandidates.find((p) => !p.includes('/') && !p.includes('\\'))
-  || chromeCandidates[0];
-
-const browser = await puppeteer.launch({
-  executablePath,
-  headless: true,
-  args: ['--no-sandbox', '--disable-gpu', '--use-angle=swiftshader',
-         '--enable-unsafe-swiftshader', '--enable-unsafe-webgpu',
-         '--window-size=1280,800'],
-});
+const browser = await puppeteer.launch(
+  launchOptions('webgl2', undefined, '1280,800', ['--enable-unsafe-webgpu']));
 
 const runs = [
   { name: 'desktop', viewport: { width: 1280, height: 800 } },
@@ -56,6 +41,7 @@ const results = [];
 try {
   for (const run of runs) {
     const page = await browser.newPage();
+    const pageErrors = collectPageErrors(page);
     await page.setViewport(run.viewport);
     const entry = { name: run.name, url, viewport: run.viewport, ok: false, failures: [], evidence: null, screenshot: null };
     try {
@@ -85,6 +71,7 @@ try {
         if (bw === 960 && bh === 540)
           entry.failures.push('phone still hard-coded 960x540');
       }
+      if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join(' | ')}`);
       entry.evidence = { ...data, label: 'headless SwiftShader emulation, not a real device' };
     } catch (e) {
       entry.failures.push(`exception: ${e.message}`);
@@ -98,6 +85,7 @@ try {
   }
 } finally {
   await browser.close();
+  if (served) await served.close();
 }
 
 const record = { when: new Date().toISOString(), base, minFrames, results,
