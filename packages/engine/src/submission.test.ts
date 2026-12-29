@@ -7,9 +7,9 @@ import {
   packSubmissionUniforms,
   pointShadowFaceVPs,
   resolvePointShadow,
+  SUBMISSION_UNIFORM_FLOATS,
   shadowCasters,
   shadowPlan,
-  SUBMISSION_UNIFORM_FLOATS,
 } from "./submission";
 
 const scene = {

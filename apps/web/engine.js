@@ -740,8 +740,9 @@ export function packPointShadowUniforms(scene, remapDepth) {
     u[131] = 1 / shadow.mapSize;
     return u;
 }
-/** Meshes that cast into a shadow map (CSM and point, #250):
- *  triangles by default, lines never, opt-out per mesh. */
+/** Meshes that cast into a shadow map (CSM and point, #250).
+ *  Triangles by default, lines never, opt-out per mesh.
+ */
 export function shadowCasters(scene) {
     return scene.meshes.filter((m) => !m.lines && m.castShadow !== false);
 }
