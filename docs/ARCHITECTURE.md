@@ -32,7 +32,11 @@
   else CPU bake at build time) + static light probes (SH/irradiance
   octogram per probe, GPU-computed from scene).
 - Tier 1: dynamic probes updated at 4–10 Hz, SSAO, clustered
-  directional + point lights, IBL diffuse irradiance.
+  directional + point lights, IBL diffuse irradiance. Dynamic
+  probes landed as CPU cached-hit relighting (`createGIProbeGrid`
+  in `packages/engine/src/gi.ts`, 2026-12-29): capture once,
+  relight per frame under dynamic point lights, amortizable by
+  probes/frame; identical grid consumed by both GPU lanes.
 - Tier 2: compute GI: ray-traced reflections + progressive GI
   accumulation into a buffer, blended with Tier 1 probes.
 

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { GIBox } from "./gi";
-import { bakeGIProbeGrid, packGIProbeTexture, sampleGIProbeGrid } from "./gi";
+import {
+  bakeGIProbeGrid,
+  createGIProbeGrid,
+  packGIProbeTexture,
+  sampleGIProbeGrid,
+} from "./gi";
 
 // Cornell box: room x[-2,2] y[0,3] z[-2,2], open front (+z),
 // red left wall, green right wall, white elsewhere, two blocks.
@@ -121,5 +126,147 @@ describe("scene-capture GI probe grid (#234)", () => {
         dims: [2, 2, 2],
       }),
     ).toThrow(/no capture boxes/);
+  });
+});
+
+describe("real-time dynamic-light GI (cached-hit relighting)", () => {
+  const base = {
+    boxes: CORNELL_BOXES,
+    origin: [-1.75, 0.25, -1.75] as [number, number, number],
+    spacing: [0.5, 0.5, 0.5] as [number, number, number],
+    dims: [8, 6, 8] as [number, number, number],
+    samples: 96,
+    bounces: 3,
+  };
+  const floor = (grid: Parameters<typeof sampleGIProbeGrid>[0], x: number) =>
+    sampleGIProbeGrid(grid, [x, 0.02, 0.6], [0, 1, 0]);
+  const total = (v: [number, number, number]) => v[0] + v[1] + v[2];
+  function settle(gi: ReturnType<typeof createGIProbeGrid>, frames = 90): void {
+    for (let i = 0; i < frames; i++) gi.update(1 / 60);
+  }
+
+  it("relight under the bake light matches bakeGIProbeGrid", () => {
+    const baked = bakeGIProbeGrid({ ...base, light: LIGHT });
+    const gi = createGIProbeGrid({ ...base, light: LIGHT });
+    // Same capture + synchronous solve: frame 1 is the bake.
+    for (const x of [-1.7, 0, 1.7]) {
+      const a = floor(baked, x);
+      const b = floor(gi.grid, x);
+      for (let c = 0; c < 3; c++)
+        expect(Math.abs((a[c] ?? 0) - (b[c] ?? 0))).toBeLessThan(0.02);
+    }
+    // Temporal feedback keeps accumulating past the bake's 3
+    // truncated bounces toward the converged infinite-bounce
+    // solve: brighter than the bake, but bounded (convergence is
+    // asserted separately below).
+    settle(gi);
+    const a = floor(baked, -1.7);
+    const b = floor(gi.grid, -1.7);
+    expect(total(b)).toBeGreaterThan(total(a));
+    expect(total(b)).toBeLessThan(total(a) * 2.5);
+    expect(gi.stats.hitCount).toBe(384 * 96);
+    expect(gi.stats.captureBytes).toBeGreaterThan(0);
+    expect(gi.grid.version).toBeGreaterThan(0);
+  });
+
+  it("moving the light left/right flips which floor side is brighter", () => {
+    const gi = createGIProbeGrid({ ...base, light: LIGHT });
+    gi.setLights([
+      { position: [-1.5, 2.4, 0.6], color: [1, 1, 1], intensity: 2 },
+    ]);
+    settle(gi);
+    const leftLight = { l: floor(gi.grid, -1.7), r: floor(gi.grid, 1.7) };
+    expect(total(leftLight.l)).toBeGreaterThan(total(leftLight.r) * 1.2);
+    // Red channel near the red wall is fed by the nearby light.
+    gi.setLights([
+      { position: [1.5, 2.4, 0.6], color: [1, 1, 1], intensity: 2 },
+    ]);
+    settle(gi);
+    const rightLight = { l: floor(gi.grid, -1.7), r: floor(gi.grid, 1.7) };
+    expect(total(rightLight.r)).toBeGreaterThan(total(rightLight.l) * 1.2);
+    expect(leftLight.l[0]).toBeGreaterThan(rightLight.l[0]);
+    expect(rightLight.r[1]).toBeGreaterThan(leftLight.r[1]);
+  });
+
+  it("light colour tints the bleed", () => {
+    const gi = createGIProbeGrid({ ...base, light: LIGHT });
+    gi.setLights([
+      { position: [0, 2.4, 0.6], color: [1, 0.15, 0.1], intensity: 2.4 },
+    ]);
+    settle(gi);
+    const centre = floor(gi.grid, 0);
+    expect(centre[0]).toBeGreaterThan(centre[1] * 1.8);
+    expect(centre[0]).toBeGreaterThan(centre[2] * 1.8);
+  });
+
+  it("temporal feedback converges: repeated update is stable", () => {
+    const gi = createGIProbeGrid({ ...base, light: LIGHT });
+    gi.setLights([
+      { position: [-1.2, 2.2, 0.8], color: [1, 0.9, 0.8], intensity: 2 },
+    ]);
+    settle(gi, 120);
+    const before = floor(gi.grid, -1.7);
+    settle(gi, 30);
+    const after = floor(gi.grid, -1.7);
+    for (let c = 0; c < 3; c++)
+      expect(Math.abs((after[c] ?? 0) - (before[c] ?? 0))).toBeLessThan(0.005);
+  });
+
+  it("multiple lights add energy; removing lights leaves emissive only", () => {
+    const gi = createGIProbeGrid({ ...base, light: LIGHT });
+    const one = total(floor(gi.grid, 0));
+    gi.setLights([
+      LIGHT,
+      { position: [-1.4, 1.2, 1.2], color: [0.4, 0.6, 1], intensity: 1.6 },
+    ]);
+    settle(gi);
+    expect(total(floor(gi.grid, 0))).toBeGreaterThan(one * 1.1);
+    expect(gi.stats.lightCount).toBe(2);
+    gi.setLights([]);
+    settle(gi, 150);
+    const dark = total(floor(gi.grid, 0));
+    // Ceiling panel emissive still bleeds a little; far below lit.
+    expect(dark).toBeGreaterThan(0);
+    expect(dark).toBeLessThan(one * 0.6);
+  });
+
+  it("amortized update relights a round-robin subset within ops budget", () => {
+    const gi = createGIProbeGrid({
+      ...base,
+      light: LIGHT,
+      probesPerFrame: 96,
+    });
+    const stats = gi.update(1 / 60);
+    expect(stats.probesUpdated).toBe(96);
+    // Ops-count budget (not a flaky timing assert): a quarter of
+    // the probes shades ~a quarter of the 384x96 cached hits,
+    // and shadow rays never exceed hits x lights.
+    expect(stats.hitsShaded).toBeLessThanOrEqual(96 * 96);
+    expect(stats.hitsShaded).toBeGreaterThan(96 * 96 * 0.5);
+    expect(stats.shadowRays).toBeLessThanOrEqual(stats.hitsShaded);
+    expect(stats.updateMs).toBeLessThan(1000); // generous sanity bound
+    // Four amortized frames cover the grid and track a light move.
+    gi.setLights([
+      { position: [1.5, 2.4, 0.6], color: [1, 1, 1], intensity: 2 },
+    ]);
+    settle(gi, 120);
+    expect(total(floor(gi.grid, 1.7))).toBeGreaterThan(
+      total(floor(gi.grid, -1.7)) * 1.2,
+    );
+  });
+
+  it("refreshCapture picks up a moved blocker", () => {
+    const gi = createGIProbeGrid({ ...base, light: LIGHT });
+    const before = total(floor(gi.grid, 0));
+    // A slab hovering over the floor centre blocks the ceiling
+    // light's bounce contribution there once captured.
+    const slab: GIBox = {
+      min: [-0.8, 1.1, -0.2],
+      max: [0.8, 1.25, 1.4],
+      albedo: [0.05, 0.05, 0.05],
+    };
+    const stats = gi.refreshCapture([...CORNELL_BOXES, slab]);
+    expect(stats.captureMs).toBeGreaterThanOrEqual(0);
+    expect(total(floor(gi.grid, 0))).toBeLessThan(before);
   });
 });

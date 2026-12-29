@@ -25,6 +25,17 @@ chosen, awaiting Brady's sign-off; **Accepted** = locked.
   per-pixel rays everywhere.
 - Alternative rejected: bake-only (flat on dynamic scenes) and
   full ray-trace (mobile never reaches it).
+- Amendment (2026-12-29, Brady: "I want lumen to support
+  real-time GI with dynamic lights"): Tier 1 dynamic probes are
+  implemented CPU-side as DDGI-style cached-hit relighting in
+  `packages/engine/src/gi.ts` (`createGIProbeGrid`): capture
+  raycasts box geometry once per probe x sample, then each frame
+  relights cached hits under dynamic point lights (shadow-ray
+  direct + previous-grid indirect feedback, SH2, hysteresis,
+  optional probe amortization). Same grid/texture path on WebGL2
+  and WebGPU (no lane fork); dynamic objects receive GI and
+  contribute after `refreshCapture`. Tier 2 compute GI unchanged
+  as the post-v1 path.
 
 ## ADR-004 — Python: Pyodide (real CPython in WASM)
 - **Status:** Accepted
