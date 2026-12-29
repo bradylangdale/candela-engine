@@ -27,6 +27,7 @@ export const MIGRATED = [
   'apps/web/m2-demo.html',
   'apps/web/demo.html',
   'apps/web/tumbling-box-demo.html',
+  'apps/web/cornell-box-demo.html',
 ];
 
 // Remaining #204 migration debt: none — all demos migrated.

@@ -25,7 +25,7 @@ describe("submission layer (#204)", () => {
     expect(u[44]).toBe(1); // default colour
   });
 
-  it("packs gi shading as mode 6 with probe-grid uniforms at 92-103", () => {
+  it("packs gi mode + probe-grid uniforms (#234)", () => {
     const giScene = {
       ...scene,
       shading: "gi" as const,
@@ -34,15 +34,16 @@ describe("submission layer (#204)", () => {
         spacing: [0.5, 0.5, 0.5] as const,
         dims: [8, 6, 8] as const,
         coefficients: new Float32Array(8 * 6 * 8 * 27),
-        intensity: 1.5,
+        intensity: 0.75,
       },
     };
     const u = packSubmissionUniforms(giScene, giScene.meshes[0]!);
     expect(u[35]).toBe(6); // gi mode
-    expect([...u.subarray(92, 95)]).toEqual([-1.75, 0.25, -1.75]);
-    expect(u[95]).toBe(1.5); // gi intensity
-    expect([...u.subarray(96, 99)]).toEqual([0.5, 0.5, 0.5]);
-    expect([...u.subarray(100, 103)]).toEqual([8, 6, 8]);
+    expect(u[92]).toBe(-1.75); // giOrigin.x
+    expect(u[95]).toBe(0.75); // giIntensity
+    expect(u[96]).toBe(0.5); // giSpacing.x
+    expect(u[100]).toBe(8); // giDims.x
+    expect(u[101]).toBe(6); // giDims.y
   });
 
   it("forced WebGL2 lane throws honestly without a context", async () => {

@@ -1,0 +1,233 @@
+<!doctype html>
+<!-- Cornell Box GI demo (#234): Brady asked to see Lumen's global
+     illumination show off in the classic Cornell box. The bleeding
+     is real engine GI, not tinted materials: bakeGIProbeGrid
+     (packages/engine/src/gi.ts) raycasts this exact box scene from
+     a grid of SH2 probes — red wall, green wall, blocks, ceiling
+     light panel — iterating bounces, and the submission layer's
+     `gi` shading mode interpolates that grid per fragment on top
+     of the direct point light. Toggle GI off and the bleed is
+     gone; that comparison is the demo.
+     Limits, honestly: static-scene bake at load (re-bakes when the
+     light slider moves), box capture geometry, SH2 blur.
+     Contract: window.__lumenCornell (+ window.__lumen,
+     CORNELL_JSON line in #out) reports lane, GI state, bake time,
+     probe count and CPU floor-tint samples; project() maps world
+     points to canvas pixels for the headless check.
+     Headless proof: scripts/cornell-box-check.mjs -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumen — Cornell Box GI (#234)</title>
+<style>
+body{font:14px/1.5 system-ui;margin:0;background:#0d1117;color:#e6edf3}
+main{max-width:960px;margin:0 auto;padding:1rem}
+#scene{width:100%;height:auto;display:block;background:#0a0e14;border:1px solid #30363d;border-radius:8px;touch-action:none}
+.controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.75rem 0}
+button{font:600 15px system-ui;padding:.7rem 1.2rem;border-radius:8px;border:1px solid #30363d;background:#1f6feb;color:#fff;cursor:pointer;min-height:44px}
+button[aria-pressed="false"]{background:#21262d;color:#e6edf3}
+.sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.5rem 1rem;margin:.75rem 0}
+.sliders label{display:flex;flex-direction:column;gap:.25rem;font-weight:600}
+.sliders input[type=range]{width:100%;min-height:32px}
+#readout{font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:#161b22;padding:.75rem 1rem;border-radius:8px;white-space:pre-wrap}
+pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}
+</style></head>
+<body>
+<main>
+<h1>Lumen — Cornell Box GI</h1>
+<p>Global illumination, shown off the classic way: a red wall, a green
+wall, white everything else. The pink/green wash on the floor, back
+wall and blocks is <strong>baked probe-grid GI</strong> — the engine
+raycasts this scene from 384 SH2 probes at load
+(<code>bakeGIProbeGrid</code>, 3 bounces) and interpolates the grid
+per fragment over the direct ceiling light. No tinted textures, no
+fake gradients. Toggle GI off to see direct light only. Drag to orbit.</p>
+<canvas id="scene" width="960" height="720"></canvas>
+<div class="controls">
+<button id="gi-toggle" type="button" aria-pressed="true">GI on</button>
+</div>
+<div class="sliders">
+<label>GI intensity <span id="gi-val">1.00×</span>
+<input id="gi-intensity" type="range" min="0" max="2" step="0.05" value="1"></label>
+<label>Light intensity <span id="light-val">1.30</span>
+<input id="light-intensity" type="range" min="0" max="4" step="0.1" value="1.3"></label>
+</div>
+<div id="readout" role="status">baking GI probes…</div>
+<pre id="out">running…</pre>
+</main>
+<script type="module">
+import { createEngineRenderer, lookAt, perspective, multiply, cubeGeometry,
+  translation, scale, bakeGIProbeGrid, sampleGIProbeGrid } from './engine.js';
+
+const out = document.querySelector('#out');
+const readoutEl = document.querySelector('#readout');
+const canvas = document.querySelector('#scene');
+const params = new URLSearchParams(location.search);
+const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
+
+// Scene definition shared by the GI bake (capture boxes) and the
+// render meshes, so what bleeds is exactly what you see.
+// Room x[-2,2] y[0,3] z[-2,2], open front (+z).
+const T = 0.1;
+const WHITE = [0.85, 0.85, 0.85];
+const BOXES = [
+  { min: [-2 - T, -T, -2], max: [2 + T, 0, 2], albedo: WHITE },
+  { min: [-2 - T, 3, -2], max: [2 + T, 3 + T, 2], albedo: WHITE },
+  { min: [-2 - T, 0, -2 - T], max: [2 + T, 3, -2], albedo: WHITE },
+  { min: [-2 - T, 0, -2], max: [-2, 3, 2], albedo: [0.75, 0.06, 0.06] },
+  { min: [2, 0, -2], max: [2 + T, 3, 2], albedo: [0.06, 0.65, 0.08] },
+  { min: [-1.25, 0, -1.1], max: [-0.45, 1.7, -0.3], albedo: WHITE },
+  { min: [0.45, 0, -0.55], max: [1.25, 0.8, 0.25], albedo: WHITE },
+  { min: [-0.55, 2.94, -0.55], max: [0.55, 3, 0.55], albedo: WHITE,
+    emissive: [1.6, 1.6, 1.6] },
+];
+const LIGHT_POS = [0, 2.85, 0];
+const settings = { giOn: true, giIntensity: 1, lightIntensity: 1.3 };
+
+let grid = null;
+let bakeMs = null;
+function bake() {
+  const t0 = performance.now();
+  grid = bakeGIProbeGrid({
+    boxes: BOXES,
+    light: { position: LIGHT_POS, color: [1, 1, 1],
+      intensity: settings.lightIntensity },
+    origin: [-1.75, 0.25, -1.75], spacing: [0.5, 0.5, 0.5],
+    dims: [8, 6, 8], bounces: 3, samples: 160,
+  });
+  bakeMs = Math.round(performance.now() - t0);
+}
+bake();
+
+// White vertex colours so mesh colour = albedo exactly.
+const unitCube = cubeGeometry(0.5);
+for (let v = 0; v < unitCube.data.length; v += 9) {
+  unitCube.data[v + 6] = 1; unitCube.data[v + 7] = 1; unitCube.data[v + 8] = 1;
+}
+const meshes = BOXES.map((box) => {
+  const size = [0, 1, 2].map((i) => box.max[i] - box.min[i]);
+  const centre = [0, 1, 2].map((i) => (box.min[i] + box.max[i]) / 2);
+  return {
+    geometry: unitCube,
+    model: multiply(translation(...centre), scale(...size)),
+    color: box.albedo,
+    emissive: box.emissive ? box.emissive.map((v) => v * 0.55) : [0, 0, 0],
+  };
+});
+
+// Orbit camera around the room centre.
+let yaw = 0, pitch = 0.06;
+const TARGET = [0, 1.35, -0.4];
+function camera() {
+  const dist = 5.6;
+  const eye = [
+    TARGET[0] + dist * Math.cos(pitch) * Math.sin(yaw),
+    TARGET[1] + dist * Math.sin(pitch),
+    TARGET[2] + dist * Math.cos(pitch) * Math.cos(yaw),
+  ];
+  const vp = multiply(
+    perspective(0.92, canvas.width / canvas.height, 0.1, 50),
+    lookAt(eye, TARGET, [0, 1, 0]));
+  return { eye, vp };
+}
+let dragging = null;
+canvas.addEventListener('pointerdown', (e) => {
+  dragging = { x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  yaw = Math.max(-0.7, Math.min(0.7, yaw - (e.clientX - dragging.x) * 0.005));
+  pitch = Math.max(-0.25, Math.min(0.55, pitch + (e.clientY - dragging.y) * 0.005));
+  dragging = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('pointerup', () => { dragging = null; });
+
+function floorTint(x) {
+  return sampleGIProbeGrid(grid, [x, 0.02, 0.6], [0, 1, 0])
+    .map((v) => +v.toFixed(3));
+}
+function publish(renderer, stats) {
+  const state = {
+    lane: renderer.backend, giOn: settings.giOn,
+    giIntensity: settings.giIntensity,
+    lightIntensity: settings.lightIntensity,
+    bakeMs, probeCount: 8 * 6 * 8, bounces: grid.bounces,
+    floorNearRed: floorTint(-1.7), floorCentre: floorTint(0),
+    floorNearGreen: floorTint(1.7),
+    drawCalls: stats?.drawCalls ?? null,
+    ok: renderer.error() === null, glError: renderer.error(),
+  };
+  window.__lumenCornell = state;
+  window.__lumen = { ok: state.ok, glError: state.glError, api,
+    drawCalls: state.drawCalls };
+  readoutEl.textContent =
+    `GI ${settings.giOn ? 'on' : 'off'} · intensity ${settings.giIntensity.toFixed(2)}×` +
+    ` · light ${settings.lightIntensity.toFixed(2)} · bake ${bakeMs} ms` +
+    ` (${state.probeCount} probes, ${grid.bounces} bounces)\n` +
+    `floor irradiance near red ${JSON.stringify(state.floorNearRed)}` +
+    ` centre ${JSON.stringify(state.floorCentre)}` +
+    ` near green ${JSON.stringify(state.floorNearGreen)}`;
+  out.textContent = 'CORNELL_JSON ' + JSON.stringify(state);
+  return state;
+}
+
+try {
+  const renderer = await createEngineRenderer(canvas,
+    { api, deferPresentUntilSample: params.has('sample') });
+  window.__lumenSample = () => renderer.sample();
+  window.__lumenCornellProject = (p) => {
+    const { vp } = camera();
+    const clip = [0, 1, 2, 3].map((r) =>
+      vp[r] * p[0] + vp[4 + r] * p[1] + vp[8 + r] * p[2] + vp[12 + r]);
+    return [((clip[0] / clip[3]) * 0.5 + 0.5) * canvas.width,
+      (0.5 - (clip[1] / clip[3]) * 0.5) * canvas.height];
+  };
+  window.__lumenCornellSetOrbit = (y, p) => { yaw = y; pitch = p; };
+
+  const render = () => {
+    const { eye, vp } = camera();
+    const stats = renderer.render({
+      meshes, viewProj: vp, cameraPosition: eye,
+      clearColor: [0.03, 0.03, 0.04, 1], shading: 'gi', ambient: 0.015,
+      light: { position: LIGHT_POS, color: [1, 1, 1],
+        intensity: settings.lightIntensity },
+      gi: { origin: grid.origin, spacing: grid.spacing, dims: grid.dims,
+        coefficients: grid.coefficients,
+        intensity: settings.giOn ? settings.giIntensity : 0 },
+    });
+    publish(renderer, stats);
+    requestAnimationFrame(render);
+  };
+  render();
+
+  const toggle = document.querySelector('#gi-toggle');
+  toggle.addEventListener('click', () => {
+    settings.giOn = !settings.giOn;
+    toggle.setAttribute('aria-pressed', String(settings.giOn));
+    toggle.textContent = settings.giOn ? 'GI on' : 'GI off';
+  });
+  const giSlider = document.querySelector('#gi-intensity');
+  giSlider.addEventListener('input', () => {
+    settings.giIntensity = Number(giSlider.value);
+    document.querySelector('#gi-val').textContent =
+      settings.giIntensity.toFixed(2) + '×';
+  });
+  const lightSlider = document.querySelector('#light-intensity');
+  let rebakeTimer = null;
+  lightSlider.addEventListener('input', () => {
+    settings.lightIntensity = Number(lightSlider.value);
+    document.querySelector('#light-val').textContent =
+      settings.lightIntensity.toFixed(2);
+    // GI was baked for the old light; re-bake (debounced) so the
+    // bleed always matches the direct term.
+    clearTimeout(rebakeTimer);
+    rebakeTimer = setTimeout(bake, 250);
+  });
+} catch (e) {
+  window.__lumen = { ok: false, glError: String(e?.message ?? e), api,
+    initError: true };
+  window.__lumenCornell = { ok: false, glError: String(e?.message ?? e) };
+  out.textContent = 'FAILED: ' + (e?.message ?? e);
+}
+</script>
+</body></html>
