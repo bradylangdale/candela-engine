@@ -8,26 +8,17 @@
 // stacking the previous run's boxes, a bad script surfaces an
 // error on the page, and Reset restores the default.
 //   node scripts/m5-demo-check.mjs [--out m5-demo-check.json]
-import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, serveRepo } from './harness.mjs';
 
 const out = process.argv.includes('--out')
   ? process.argv[process.argv.indexOf('--out') + 1] : 'm5-demo-check.json';
 const timeoutMs = 120000; // Pyodide CDN load is the long pole
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.py': 'text/plain', '.wasm': 'application/wasm' };
-const server = createServer((req, res) => {
-  const reqPath = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '');
-  const path = normalize(join(root, reqPath));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 5: shared harness server (was a hand-rolled createServer).
+const served = await serveRepo();
+const base = served.base;
 
 const record = { url: `${base}/apps/web/m5-demo.html`, ok: false, failures: [], report: null, ui: {} };
 const fail = (msg) => record.failures.push(msg);
@@ -35,8 +26,7 @@ const fail = (msg) => record.failures.push(msg);
 const browser = await puppeteer.launch(launchOptions('webgl2'));
 try {
   const page = await browser.newPage();
-  const pageErrors = [];
-  page.on('pageerror', (e) => pageErrors.push(String(e.message || e)));
+  const pageErrors = collectPageErrors(page);
   // Offline/sandboxed runners: CANDELA_PYODIDE_DIR points at a local
   // pyodide@0.27.4 npm package; CDN requests are served from it
   // (identical files/version). Unset in CI — real CDN there.
@@ -162,7 +152,7 @@ try {
   if (pageErrors.length) fail(`pageerror: ${pageErrors.join(' | ')}`);
 } finally {
   await browser.close();
-  server.close();
+  await served.close();
 }
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2));

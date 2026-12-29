@@ -15,11 +15,9 @@
 // load are asserted on every lane. --device-label names the machine
 // the run was taken on; leave it unset for headless CI.
 //   CHROME_PATH=/path/to/chrome node scripts/m6-perf-check.mjs
-import { createServer } from 'node:http';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
-import { launchOptions, isSoftwareAdapter } from './harness.mjs';
+import { collectPageErrors, isSoftwareAdapter, launchOptions, serveRepo } from './harness.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -37,22 +35,13 @@ const windowSize = `${windowSizeMatch[1]},${windowSizeMatch[2]}`;
 const windowW = Number(windowSizeMatch[1]);
 const windowH = Number(windowSizeMatch[2]);
 const timeoutMs = 120000; // Pyodide CDN load is the long pole
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+// #254 batch 5: shared harness server (was a hand-rolled createServer).
+const served = await serveRepo();
+const base = served.base;
 
 const record = { issue: 225, profile, deviceLabel, lanes: {}, budgets: {}, ok: false, failures: [] };
 const fail = (msg) => record.failures.push(msg);
 const realDevice = profile === 'webgpu-native';
-
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.py': 'text/plain', '.wasm': 'application/wasm', '.gltf': 'application/json', '.bin': 'application/octet-stream', '.css': 'text/css', '.png': 'image/png' };
-const server = createServer((req, res) => {
-  const reqPath = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '');
-  const path = normalize(join(root, reqPath));
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
 
 // --- M1 PBR demo -------------------------------------------------------
 async function m1Lane() {
@@ -60,8 +49,7 @@ async function m1Lane() {
   try {
     const page = await browser.newPage();
     await page.setViewport({ width: windowW, height: windowH });
-    const errors = [];
-    page.on('pageerror', (e) => errors.push(String(e.message || e)));
+    const errors = collectPageErrors(page);
     await page.goto(`${base}/apps/web/demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForFunction(() => window.__candelaFrame >= 30, { timeout: timeoutMs }, 30);
     // Sustained fps: frames 30->150 elapsed in-page (rAF poll), not one
@@ -154,8 +142,7 @@ async function m5Lane() {
   const browser = await puppeteer.launch(launchOptions('webgl2'));
   try {
     const page = await browser.newPage();
-    const errors = [];
-    page.on('pageerror', (e) => errors.push(String(e.message || e)));
+    const errors = collectPageErrors(page);
     await page.goto(`${base}/apps/web/m5-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForFunction(() => window.__candelaM5 !== undefined, { timeout: timeoutMs });
     const report = await page.evaluate(() => window.__candelaM5);
@@ -186,7 +173,7 @@ async function m5Lane() {
 
 await m1Lane();
 await m5Lane();
-server.close();
+await served.close();
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2));
 console.log(JSON.stringify({ ok: record.ok, failures: record.failures, budgets: record.budgets, m1: record.lanes.m1?.candela ?? null, m5: record.lanes.m5?.report ? { ok: record.lanes.m5.report.ok, drawCalls: record.lanes.m5.report.drawCalls, loadMs: record.lanes.m5.report.loadMs, physics: record.lanes.m5.report.physics } : null }));

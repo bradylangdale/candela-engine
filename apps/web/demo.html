@@ -268,7 +268,7 @@ const pinchDistance = () => {
 };
 canvas.addEventListener('pointerdown', e => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  canvas.setPointerCapture(e.pointerId);
+  try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic dispatch: no active pointer */ }
   if (pointers.size === 1) drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
   if (pointers.size === 2) { drag = null; pinchDist = pinchDistance(); }
 });

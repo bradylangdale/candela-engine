@@ -25,11 +25,10 @@
 // All four are fixed: engine geometry, culling on, coverage bar at
 // ~90% of the full-face fraction plus a cross-face symmetry check,
 // and a step in the CI orbit job.
-import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, normalize } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, serveRepo } from './harness.mjs';
 
 const FACES = [
   { name: '+Z', color: [255, 0, 0] },
@@ -50,23 +49,15 @@ const out = process.argv.includes('--out')
   ? process.argv[process.argv.indexOf('--out') + 1] : 'evidence/cube-faces';
 mkdirSync(out, { recursive: true });
 
-const root = join(dirname(new URL(import.meta.url).pathname), '..');
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
-const server = createServer((req, res) => {
-  const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, '');
-  const path = normalize(join(root, rel));
-  if (!existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const url = `http://127.0.0.1:${server.address().port}/spikes/m0/cube-faces.html`;
+// #254 batch 5: shared harness server (was a hand-rolled createServer).
+const served = await serveRepo();
+const url = `${served.base}/spikes/m0/cube-faces.html`;
 
 const browser = await puppeteer.launch(launchOptions('webgl2'));
 const report = { when: new Date().toISOString(), faces: {}, ok: true };
 try {
   const page = await browser.newPage();
-  page.on('pageerror', e => console.log('PAGEERROR', e.message));
+  const pageErrors = collectPageErrors(page);
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForFunction(() => window.__candelaCubeFaces?.ready, { timeout: 20000 });
   for (const { name, color } of FACES) {
@@ -100,6 +91,7 @@ try {
     });
     await page.screenshot({ path: join(out, name.replace('+', 'plus').replace('-', 'minus') + '.png'), clip: box });
   }
+  if (pageErrors.length) { report.ok = false; console.log(`pageerror: ${pageErrors.join('; ')}`); }
   const fractions = FACES.map(({ name }) => report.faces[name].fraction);
   const symmetry = Math.min(...fractions) / Math.max(...fractions);
   report.symmetry = +symmetry.toFixed(4);
@@ -108,7 +100,7 @@ try {
   console.log(`symmetry min/max=${symmetry.toFixed(4)} (min ${MIN_SYMMETRY}) ${symmetryPass ? 'PASS' : 'FAIL'}`);
 } finally {
   await browser.close();
-  server.close();
+  await served.close();
 }
 writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 console.log(report.ok ? 'CUBE-FACES OK' : 'CUBE-FACES FAIL');
