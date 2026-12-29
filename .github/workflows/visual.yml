@@ -36,6 +36,8 @@ on:
       - 'scripts/m2-ssao-check.mjs'
       - 'apps/web/m5-demo.html'
       - 'scripts/m5-demo-check.mjs'
+      - 'apps/web/tumbling-box-demo.html'
+      - 'scripts/tumbling-box-check.mjs'
       - 'scripts/build-vendor.mjs'
       - 'tests/visual/golden/physics-*.png'
       - 'scripts/post-visual-report.py'
@@ -73,6 +75,8 @@ jobs:
         run: node scripts/m2-ssao-check.mjs --out m2-ssao-check.json
       - name: "M5 demo gate (#202/#204-D: editable Python + light flow, WebGL2)"
         run: node scripts/m5-demo-check.mjs --out m5-demo-check.json
+      - name: "Tumbling Box Playground gate (#229: tumble/settle, joints, sliders, WebGL2)"
+        run: node scripts/tumbling-box-check.mjs --out tumbling-box-check.json
       - name: "M2 golden visual gate (#157: m2-demo.html desktop+phone golden diff, WebGL2 + WebGPU)"
         run: node scripts/m2-visual-check.mjs --out m2-visual-check.json --out-dir m2-visual-check
       - name: "M3 golden visual gate (#169: physics-demo.html desktop+phone golden diff, WebGL2 + WebGPU)"
@@ -93,6 +97,7 @@ jobs:
             m2-visual-check/*.png
             m2-ssao-check.json
             m5-demo-check.json
+            tumbling-box-check.json
             m3-visual-check.json
             m3-visual-check/*.png
             m3-demo-check.json

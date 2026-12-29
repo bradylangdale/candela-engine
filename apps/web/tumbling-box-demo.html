@@ -1,0 +1,275 @@
+<!doctype html>
+<!-- Tumbling Box Playground (#229): the self-contained toy rebuilt on
+     the real engine. Rendering: apps/web/engine.js submission layer
+     (createEngineRenderer, lit point light, dithered output) — no lane
+     code on the page. Physics: apps/web/physics.js PhysicsWorld
+     (real Rapier) — orientation quaternion, angular velocity,
+     impulse joints. No fake sim, no Python worker: the box drops
+     immediately on open. Contract: window.__lumen = { frame,
+     drawCalls, stepCount, bodyCount, jointCount, glError, api, fps,
+     ok, box: { eulerDeg, angvel, linvel, speed, state, position,
+     sleeping } } after each frame; __lumenSample()/__lumenPresent()
+     for readback. ?api=webgpu forces WebGPU. Drag orbits the camera. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen — Tumbling Box Playground (#229)</title></head>
+<body>
+<h1>Tumbling Box Playground</h1>
+<p>Box drops tilted with spin, tumbles over its corners, settles flat. Warm point light orbits; drag to orbit the camera, wheel to dolly. <code>?api=webgpu</code> forces WebGPU.</p>
+<style>
+body{margin:1em;font-family:sans-serif}
+#gl{display:block;width:min(720px,100%);height:auto;background:#111}
+.controls{display:flex;flex-wrap:wrap;gap:1em;align-items:center;margin:.6em 0}
+.controls label{display:flex;gap:.4em;align-items:center}
+.controls button{padding:.4em .8em}
+.segmented{display:inline-flex;border:1px solid #888;border-radius:4px;overflow:hidden}
+.segmented button{border:0;border-right:1px solid #888;background:#eee;padding:.4em .8em}
+.segmented button:last-child{border-right:0}
+.segmented button[aria-pressed="true"]{background:#ffd27a;font-weight:bold}
+#readout{font-family:monospace;white-space:pre}
+</style>
+<canvas id="gl" width="720" height="540"></canvas>
+<div class="controls">
+  <label>Drop angle <input id="dropAngle" type="range" min="0" max="60" value="25" step="1"> <span id="dropAngleVal">25°</span></label>
+  <label>Spin <input id="spin" type="range" min="-8" max="8" value="3" step="0.1"> <span id="spinVal">3.0 rad/s</span></label>
+  <label>Gravity <input id="gravity" type="range" min="0" max="30" value="9.81" step="0.1"> <span id="gravityVal">9.81</span></label>
+  <label>Bounciness <input id="restitution" type="range" min="0" max="1" value="0.3" step="0.01"> <span id="restitutionVal">0.30</span></label>
+  <label>Friction <input id="friction" type="range" min="0" max="1" value="0.5" step="0.01"> <span id="frictionVal">0.50</span></label>
+</div>
+<div class="controls">
+  <span>Joint:</span>
+  <span class="segmented" role="group" aria-label="Joint mode">
+    <button data-joint="none" aria-pressed="true">None</button>
+    <button data-joint="revolute" aria-pressed="false">Revolute pin</button>
+    <button data-joint="spring" aria-pressed="false">Spring</button>
+    <button data-joint="rope" aria-pressed="false">Rope</button>
+  </span>
+  <button id="dropAgain">Drop again</button>
+  <button id="addBox">Add a box</button>
+  <button id="clear">Clear</button>
+</div>
+<pre id="readout">starting…</pre>
+<pre id="out">running…</pre>
+<script>
+  window.addEventListener('error', (e) => {
+    const out = document.querySelector('#out');
+    if (out) out.textContent = `error: ${e.message || e.type}`;
+    if (!window.__lumen || !window.__lumen.ok) window.__lumen = { ok: false, initError: String(e.message || e.type) };
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const out = document.querySelector('#out');
+    if (out) out.textContent = `error: ${e.reason?.message || e.reason}`;
+    if (!window.__lumen || !window.__lumen.ok) window.__lumen = { ok: false, initError: String(e.reason?.message || e.reason) };
+  });
+</script>
+<script type="module">
+import { createEngineRenderer, cubeGeometry, groundGeometry, modelMatrixQuat, rotationFromQuat, lookAt, perspective, multiply } from './engine.js';
+import { PhysicsWorld, quatFromEulerDeg } from './physics.js';
+
+const out = document.querySelector('#out');
+const readout = document.querySelector('#readout');
+const params = new URLSearchParams(location.search);
+const canvas = document.querySelector('#gl');
+const canvasSize = /^(\d+)x(\d+)$/.exec(params.get('canvas') ?? '');
+if (canvasSize) { canvas.width = Number(canvasSize[1]); canvas.height = Number(canvasSize[2]); }
+const CANVAS_ASPECT = canvas.width / canvas.height;
+const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
+
+// ---- physics: real Rapier via PhysicsWorld (#217) ----
+const world = new PhysicsWorld();
+const floorId = world.addBody('box', [10, 1, 10], { fixed: true, position: [0, -0.5, 0], friction: 0.5, restitution: 0.3 });
+const anchorId = world.addBody('box', [0.3, 0.3, 0.3], { fixed: true, position: [0, 3.4, 0], friction: 0.5, restitution: 0.3 });
+const MAIN_SIZE = [0.6, 0.6, 0.6];
+const SPAWN = [0, 2.4, 0];
+const ANCHOR1 = [0, -0.15, 0]; // bottom face of the fixed anchor
+const ANCHOR2 = [0, 0.3, 0];   // top face of the main box
+let mainId = null, jointId = null, jointMode = 'none';
+const extraIds = [];
+let addCounter = 0;
+
+const paramsState = { angle: 25, spin: 3, gravity: 9.81, restitution: 0.3, friction: 0.5 };
+
+function spawnMain() {
+  if (mainId) { try { world.removeBody(mainId); } catch {} }
+  mainId = world.addBody('box', MAIN_SIZE, {
+    position: SPAWN, eulerDeg: [paramsState.angle, 0, 0], angvel: [paramsState.spin, 0, 0],
+    friction: paramsState.friction, restitution: paramsState.restitution, canSleep: true,
+  });
+  applyJoint();
+  return mainId;
+}
+function applyJoint() {
+  if (jointId) { try { world.removeJoint(jointId); } catch {} jointId = null; }
+  if (!mainId || jointMode === 'none') return;
+  const opts = { anchor1: ANCHOR1, anchor2: ANCHOR2 };
+  if (jointMode === 'revolute') jointId = world.addImpulseJoint(anchorId, mainId, 'revolute', { ...opts, axis: [1, 0, 0] });
+  else if (jointMode === 'spring') jointId = world.addImpulseJoint(anchorId, mainId, 'spring', { ...opts, restLength: 0.55, stiffness: 30, damping: 1 });
+  else if (jointMode === 'rope') jointId = world.addImpulseJoint(anchorId, mainId, 'rope', { ...opts, length: 0.6 });
+}
+function dropMain() { spawnMain(); }
+function addBox() {
+  addCounter++;
+  const x = addCounter % 2 ? -1.5 : 1.5;
+  const id = world.addBody('box', [0.5, 0.5, 0.5], { position: [x, 2.2, 0], friction: paramsState.friction, restitution: paramsState.restitution, canSleep: true });
+  extraIds.push(id);
+  return id;
+}
+function clearAll() {
+  for (const id of [...extraIds]) { try { world.removeBody(id); } catch {} }
+  extraIds.length = 0;
+  if (jointId) { try { world.removeJoint(jointId); } catch {} jointId = null; }
+  if (mainId) { try { world.removeBody(mainId); } catch {} mainId = null; }
+}
+
+// The box falls immediately on open — no worker, no wait.
+spawnMain();
+
+// ---- controls ----
+function bindSlider(id, key, fmt, apply) {
+  const el = document.getElementById(id), val = document.getElementById(id + 'Val');
+  el.addEventListener('input', () => {
+    const v = Number(el.value);
+    paramsState[key] = v;
+    val.textContent = fmt(v);
+    if (apply) apply(v);
+  });
+}
+bindSlider('dropAngle', 'angle', (v) => `${v}°`);
+bindSlider('spin', 'spin', (v) => `${v.toFixed(1)} rad/s`);
+bindSlider('gravity', 'gravity', (v) => v.toFixed(2), (v) => world.setGravity([0, -v, 0]));
+bindSlider('restitution', 'restitution', (v) => v.toFixed(2), (v) => { if (mainId) world.setRestitution(mainId, v); world.setRestitution(floorId, v); });
+bindSlider('friction', 'friction', (v) => v.toFixed(2), (v) => { if (mainId) world.setFriction(mainId, v); world.setFriction(floorId, v); });
+document.querySelectorAll('[data-joint]').forEach((btn) => btn.addEventListener('click', () => {
+  jointMode = btn.dataset.joint;
+  document.querySelectorAll('[data-joint]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+  // Re-drop so the new constraint is visible from a clean drop.
+  dropMain();
+}));
+document.getElementById('dropAgain').addEventListener('click', dropMain);
+document.getElementById('addBox').addEventListener('click', addBox);
+document.getElementById('clear').addEventListener('click', clearAll);
+
+// ---- camera: orbit (drag / wheel / arrows) ----
+const cam = { azimuth: Math.PI / 4, polar: 1.15, distance: 6.5 };
+function cameraMatrices() {
+  const eye = [cam.distance * Math.sin(cam.polar) * Math.cos(cam.azimuth),
+               cam.distance * Math.cos(cam.polar),
+               cam.distance * Math.sin(cam.polar) * Math.sin(cam.azimuth)];
+  return { eye, vp: multiply(perspective(Math.PI / 3, CANVAS_ASPECT, 0.1, 100), lookAt(eye, [0, 0.5, 0], [0, 1, 0])) };
+}
+window.__lumenSetCamera = (azimuth, polar, distance = 6.5) => {
+  cam.azimuth = azimuth;
+  cam.polar = Math.min(Math.PI - 1e-3, Math.max(1e-3, polar));
+  cam.distance = Math.min(20, Math.max(1, distance));
+  return cameraMatrices().eye;
+};
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture?.(e.pointerId); });
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  cam.azimuth -= (e.clientX - drag.x) * 0.005;
+  cam.polar = Math.min(Math.PI - 1e-3, Math.max(1e-3, cam.polar - (e.clientY - drag.y) * 0.005));
+  drag = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('pointerup', () => { drag = null; });
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); cam.distance = Math.min(20, Math.max(1, cam.distance * (e.deltaY > 0 ? 1.1 : 0.9))); }, { passive: false });
+canvas.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowLeft') cam.azimuth += 0.05;
+  if (e.key === 'ArrowRight') cam.azimuth -= 0.05;
+  if (e.key === 'ArrowUp') cam.polar = Math.max(1e-3, cam.polar - 0.05);
+  if (e.key === 'ArrowDown') cam.polar = Math.min(Math.PI - 1e-3, cam.polar + 0.05);
+});
+canvas.tabIndex = 0;
+
+// Column-major mat * vec.
+function applyMatVec(m, v) {
+  return [m[0] * v[0] + m[4] * v[1] + m[8] * v[2],
+          m[1] * v[0] + m[5] * v[1] + m[9] * v[2],
+          m[2] * v[0] + m[6] * v[1] + m[10] * v[2]];
+}
+
+function boxState(id) {
+  const s = world.getBodyState(id);
+  const speed = Math.hypot(...s.linvel);
+  let state = 'settled';
+  if (s.sleeping) state = 'settled';
+  else if (s.position[1] > 0.8) state = 'falling';
+  else if (speed > 0.3 || Math.hypot(...s.angvel) > 0.3) state = 'tumbling';
+  return { ...s, speed, state };
+}
+
+let lightAngle = 0;
+function buildScene(dt) {
+  lightAngle += dt * 0.6; // warm point light orbits
+  const meshes = [{ geometry: groundGeometry() }];
+  // Anchor cube (fixed) + main + extras, posed from live PhysicsWorld state.
+  const anchorPose = world.getPose(anchorId);
+  meshes.push({ geometry: cubeGeometry(0.5), model: modelMatrixQuat(anchorPose, world.getRotation(anchorId), [0.3, 0.3, 0.3]), color: [0.4, 0.35, 0.3] });
+  if (mainId) {
+    const s = world.getBodyState(mainId);
+    meshes.push({ geometry: cubeGeometry(0.5), model: modelMatrixQuat(s.position, s.rotation, MAIN_SIZE), color: [0.9, 0.55, 0.3] });
+  }
+  for (const id of extraIds) {
+    try {
+      const s = world.getBodyState(id);
+      meshes.push({ geometry: cubeGeometry(0.5), model: modelMatrixQuat(s.position, s.rotation, [0.5, 0.5, 0.5]), color: [0.5, 0.75, 0.9] });
+    } catch {}
+  }
+  // Joint line: anchor point -> box attachment point, drawn as a line mesh.
+  if (jointId && mainId) {
+    const a = world.getPose(anchorId).map((v, i) => v + ANCHOR1[i]); // anchor is fixed at identity rotation
+    const rot = rotationFromQuat(world.getRotation(mainId));
+    const off = applyMatVec(rot, ANCHOR2);
+    const b = world.getPose(mainId).map((v, i) => v + off[i]);
+    const data = new Float32Array(18);
+    data.set([...a, 1, 1, 1, 1, 1, 1], 0);
+    data.set([...b, 1, 1, 1, 1, 1, 1], 9);
+    meshes.push({ geometry: { data, indices: new Uint32Array([0, 1]) }, lines: true });
+  }
+  const lightPos = [4.5 * Math.cos(lightAngle), 2.5 + 0.8 * Math.sin(lightAngle * 2), 4.5 * Math.sin(lightAngle)];
+  const { eye, vp } = cameraMatrices();
+  return { scene: { meshes, viewProj: vp, cameraPosition: eye, light: { position: lightPos, color: [1, 0.8, 0.55], intensity: 1.4 } }, lightPos };
+}
+
+let frame = 0, fps = 0, fpsFrames = 0, fpsStart = performance.now();
+window.__lumen = { frame: 0, drawCalls: 0, stepCount: 0, bodyCount: 0, jointCount: 0, glError: null, api, fps: 0, ok: false, box: null };
+async function start() {
+  let renderer;
+  try {
+    renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: params.has('sample') });
+  } catch (e) {
+    window.__lumen.initError = String(e?.message ?? e);
+    window.__lumen.ok = false;
+    out.textContent = `error: ${e?.message ?? e}`;
+    return;
+  }
+  window.__lumenSample = () => renderer.sample();
+  window.__lumenPresent = async () => { renderer.render(buildScene(0).scene); };
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
+    world.advance(dt);
+    const { scene } = buildScene(dt);
+    const stats = renderer.render(scene);
+    frame++; fpsFrames++;
+    if (now - fpsStart >= 1000) { fps = fpsFrames * 1000 / (now - fpsStart); fpsFrames = 0; fpsStart = now; }
+    const box = mainId ? boxState(mainId) : null;
+    window.__lumen = { frame, drawCalls: stats.drawCalls, stepCount: world.stepCount,
+      bodyCount: world.listBodyStates().length, jointCount: world.listJoints().length,
+      glError: renderer.error(), api, fps, ok: renderer.error() === null,
+      box: box ? { eulerDeg: box.eulerDeg, angvel: box.angvel, linvel: box.linvel, speed: box.speed, state: box.state, position: box.position, sleeping: box.sleeping, restitution: box.restitution, friction: box.friction } : null,
+      jointMode, gravity: world.getGravity(), jointCountLive: world.listJoints().length };
+    if (box) {
+      readout.textContent =
+        `state: ${box.state}  sleeping: ${box.sleeping}\n` +
+        `position: [${box.position.map((v) => v.toFixed(2)).join(', ')}]\n` +
+        `orientation euler°: [${box.eulerDeg.map((v) => v.toFixed(1)).join(', ')}]\n` +
+        `angular velocity: [${box.angvel.map((v) => v.toFixed(2)).join(', ')}] rad/s\n` +
+        `speed: ${box.speed.toFixed(2)} m/s  joint: ${jointMode}`;
+    }
+    out.textContent = `frame ${frame} steps ${world.stepCount} drawCalls ${stats.drawCalls} fps ${fps.toFixed(1)}`;
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+}
+start();
+</script>
+</body></html>

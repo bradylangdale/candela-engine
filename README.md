@@ -44,6 +44,7 @@ and a final `DEMO_JSON`/`PERF_JSON` line; M0 spikes publish their
 | [M2 IBL](https://bradylangdale.github.io/lumen-engine/demos/m2/ibl.html) | Image-based lighting, prefiltered mip chain | #142 |
 | [M2 light probes](https://bradylangdale.github.io/lumen-engine/demos/m2/probes.html) | SH2 light probes (manual + baked) | #143 |
 | [M2 SSAO](https://bradylangdale.github.io/lumen-engine/demos/m2/ssao.html) | Tier 1 screen-space ambient occlusion (WebGPU) | #145 |
+| [Tumbling Box Playground](https://bradylangdale.github.io/lumen-engine/demos/tumbling-box/index.html) | Box drops tilted with spin on real Rapier physics, joint modes, sliders, live readouts | #229 |
 | [M2 light bake](https://bradylangdale.github.io/lumen-engine/demos/m2/bake.html) | Offline bake consumed at runtime | #146 |
 | [M0 capabilities](https://bradylangdale.github.io/lumen-engine/demos/m0/capabilities.html) | WebGPU/WebGL2, compute, HDR and MSAA detection | #2 |
 | [M0 triangle](https://bradylangdale.github.io/lumen-engine/demos/m0/triangle.html) | Same triangle via raw WebGPU and raw WebGL2 | #3 |

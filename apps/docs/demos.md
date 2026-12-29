@@ -18,6 +18,7 @@ they prove the platform underneath the engine and stay raw by design.
 | [M2 IBL](../demos/m2/ibl.html) | Image-based lighting, prefiltered mip chain | #142 |
 | [M2 light probes](../demos/m2/probes.html) | SH2 light probes (manual + baked) | #143 |
 | [M2 SSAO](../demos/m2/ssao.html) | Tier 1 screen-space ambient occlusion (WebGPU) | #145 |
+| [Tumbling Box Playground](https://bradylangdale.github.io/lumen-engine/demos/tumbling-box/index.html) | Box drops tilted with spin on real Rapier physics, joint modes, sliders, live readouts | #229 |
 | [M2 light bake](../demos/m2/bake.html) | Offline bake consumed at runtime | #146 |
 | [M1 smoke demo](../demos/smoke/index.html) | PBR box + glTF quad, orbit camera, forward+, HDR env — the product-verification page. | #46 |
 | [M0 capabilities (raw probe)](../demos/m0/capabilities.html) | WebGPU/WebGL2, compute, HDR and MSAA detection. | #2 |
