@@ -102,6 +102,12 @@ describe("submission packing: all shading modes (#244 S4)", () => {
     expect(new Set(modes).size).toBe(8);
   });
 
+  it("mutation guard: merged stays 7, distinct from gi 6 (swap -> red)", () => {
+    expect(modeFor("merged")).toBe(7);
+    expect(modeFor("gi")).toBe(6);
+    expect(modeFor("merged")).not.toBe(modeFor("gi"));
+  });
+
   it("packs viewProj, model, camera at layout offsets 0/16/32", () => {
     const viewProj = Float32Array.from({ length: 16 }, (_, i) => i + 100);
     const model = Float32Array.from({ length: 16 }, (_, i) => i + 200);

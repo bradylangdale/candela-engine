@@ -37,7 +37,10 @@ try {
   record.ok = report?.ok === true && report.lane !== "none" && errors.length === 0
     && cellCount === 8 && (legs.giDelta ?? 0) > 8 && (legs.shadowDelta ?? 0) > 30
     && (legs.albedoDelta ?? 0) > 10
-    && (report.pureWhitePct ?? 100) < 5;
+    && (report.pureWhitePct ?? 100) < 5
+    && (report.moveLeg?.giMoveDelta ?? -999) > 8
+    && (report.moveLeg?.shadowMoveDelta ?? -999) > 15
+    && (report.scaleLeg?.drawCalls ?? 0) >= 64;
   record.lanes.push({ profile, lane: report?.lane ?? null, ok: record.ok });
 } catch (e) {
   record.errors.push(String(e?.message ?? e));
