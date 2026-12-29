@@ -39,7 +39,7 @@ Named test devices:
    1080p is the confirmation (post-merge, per #225).
 2. Mobile ≥30 fps @720p on the named weakest-target phone.
 3. PM closeout comment citing device evidence + PRs, then milestone
-   M6 v1.0 closed.
+   M6 v0.1 closed.
 
 Do not gate the code fix on `ok: true` from an environment with no
 adapter — the WebGL2 fallback lane is the proof when the adapter is
