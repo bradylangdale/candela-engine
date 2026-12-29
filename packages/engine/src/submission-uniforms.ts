@@ -38,7 +38,11 @@ function modeOf(scene: SubmissionScene): number {
               : 0;
 }
 
-/** Uniform block layout shared by both lanes (float offsets). */
+/** Uniform block layout shared by both lanes (float offsets).
+ * Tail slots: 90 `texFlags` bitmask (#260: 1 baseColor, 2
+ * metallicRoughness, 4 normal, 8 emissive, 16 occlusion, 32
+ * tangent attribute present), 91 `normalScale`, 103
+ * `occlusionStrength`. */
 export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12;
 
 /** Pack one mesh's uniforms into the shared lane layout. */
@@ -88,6 +92,21 @@ export function packSubmissionUniforms(
     u[95] = gi.intensity ?? 1;
     u.set(gi.spacing, 96);
     u.set(gi.dims, 100);
+  }
+  // #260 texture flags: only set when a textured material is present,
+  // so factor-only meshes keep the exact pre-#260 packing.
+  const mat = mesh.material;
+  if (mat) {
+    let flags = 0;
+    if (mat.textures?.baseColor) flags |= 1;
+    if (mat.textures?.metallicRoughness) flags |= 2;
+    if (mat.textures?.normal) flags |= 4;
+    if (mat.textures?.emissive) flags |= 8;
+    if (mat.textures?.occlusion) flags |= 16;
+    if (mesh.geometry.tangents) flags |= 32;
+    u[90] = flags;
+    u[91] = mat.normalScale ?? 1;
+    u[103] = mat.occlusionStrength ?? 1;
   }
   return u;
 }
