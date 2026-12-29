@@ -63,7 +63,7 @@ const geometry = {
 const canvas = document.querySelector('#scene');
 const report = { ok: false, lane: 'none', error: null, distinctColors: 0, sampleA: null, sampleB: null };
 try {
-  const renderer = await createEngineRenderer(canvas, {});
+  const renderer = await createEngineRenderer(canvas, { deferPresentUntilSample: true });
   window.__textureSample = () => renderer.sample();
   report.lane = renderer.backend;
   const eye = [0, 0, 3];
