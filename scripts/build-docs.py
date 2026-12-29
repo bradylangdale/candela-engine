@@ -94,6 +94,10 @@ DEMOS = [
      "M5 dynamic lighting + Python demo",
      "Editable Python script + Run/Re-run: spawn boxes and orbit the light from Python (#202).",
      "#202"),
+    ("apps/web/cornell-box-demo.html", "demos/cornell-box/index.html",
+     "Cornell box GI demo",
+     "Scene-capture probe-grid bake + gi shading: red/green colour bleeding from engine geometry, GI on/off, intensity sliders, drag orbit (#234).",
+     "#234"),
 ]
 
 EXPORT_RE = re.compile(
