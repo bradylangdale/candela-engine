@@ -52,9 +52,12 @@ try {
     let tones = 0;
     try {
       await waitForFrames(page, 3);
-      const shot = await page.screenshot({ clip: { x: 0, y: 0, width: 640, height: 480 } });
-      const { w, h, px } = decodePng(Buffer.from(shot));
-      tones = pixelStats(px, w, h, { bg: [2, 10, 31] }).tones;
+      for (let attempt = 0; attempt < 3 && tones < 4; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
+        const shot = await page.screenshot({ clip: { x: 0, y: 0, width: 640, height: 480 } });
+        const { w, h, px } = decodePng(Buffer.from(shot));
+        tones = pixelStats(px, w, h, { bg: [2, 10, 31] }).tones;
+      }
     } catch (e) { tones = -1; }
     await browser.close();
     if (!pool) { results.push({ api, ok: false, reason: `no __pool within ${timeoutMs}ms; pageErrors: ${pageErrors.join(' | ')}` }); continue; }
