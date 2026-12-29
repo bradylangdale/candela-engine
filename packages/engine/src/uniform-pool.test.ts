@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { UniformPool, hashFloats } from "./uniform-pool";
+import { hashFloats, UniformPool } from "./uniform-pool";
 
 describe("uniform pooling (#257)", () => {
   it("hashes identical packed content identically", () => {
