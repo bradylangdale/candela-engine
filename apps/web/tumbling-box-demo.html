@@ -1,0 +1,402 @@
+<!doctype html>
+<!-- Tumbling Box Playground (#229): the toy, rebuilt on the real
+     engine. Rendering is the engine submission layer
+     (apps/web/engine.js, #204) and physics is the real Rapier
+     PhysicsWorld (apps/web/physics.js, #217) — no hand-rolled
+     renderer, no fake sim, no Python worker, so the box falls
+     the instant the page opens instead of hanging tilted while
+     physics loads. The box drops tilted with angular velocity,
+     tumbles over its corners and settles flat; sliders drive
+     drop angle / spin / gravity / restitution / friction, and
+     the joint modes pin/hang it from a fixed anchor with real
+     Rapier impulse joints (revolute / spring / rope).
+     Contract: window.__lumenTumbling (+ window.__lumen,
+     TUMBLING_JSON line in #out) reports lane, params, joint mode,
+     main-box pose/velocities/state, fall/rotate/settle proof and
+     joint constraint stats; updated every frame.
+     Headless proof: scripts/tumbling-box-check.mjs -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumen — Tumbling Box Playground (#229)</title>
+<style>
+body{font:14px/1.5 system-ui;margin:0;background:#0d1117;color:#e6edf3}
+main{max-width:960px;margin:0 auto;padding:1rem}
+#scene{width:100%;height:auto;display:block;background:#0a0e14;border:1px solid #30363d;border-radius:8px;touch-action:none}
+.controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.75rem 0}
+button{font:600 15px system-ui;padding:.7rem 1.2rem;border-radius:8px;border:1px solid #30363d;background:#1f6feb;color:#fff;cursor:pointer;min-height:44px}
+button.secondary{background:#21262d;color:#e6edf3}
+button[aria-pressed="true"]{background:#1f6feb;color:#fff}
+.sliders{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.5rem 1rem;margin:.75rem 0}
+.sliders label{display:flex;flex-direction:column;gap:.25rem;font-weight:600}
+.sliders input[type=range]{width:100%;min-height:32px}
+#readout{font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:#161b22;padding:.75rem 1rem;border-radius:8px;white-space:pre-wrap}
+pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}
+</style></head>
+<body>
+<main>
+<h1>Lumen — Tumbling Box Playground</h1>
+<p>Real engine, real physics: rendered by the Lumen submission layer
+(<code>engine.js</code>), simulated by Rapier through
+<code>physics.js</code> — orientation, angular velocity and joints
+included. The box drops tilted with spin the instant the page opens.
+Drag the scene to orbit, crank the sliders, or hang the box from a
+joint.</p>
+<canvas id="scene" width="960" height="540"></canvas>
+<div class="controls" role="group" aria-label="Joint mode">
+<button type="button" class="secondary" data-joint="none" aria-pressed="true">No joint</button>
+<button type="button" class="secondary" data-joint="revolute" aria-pressed="false">Revolute pin</button>
+<button type="button" class="secondary" data-joint="spring" aria-pressed="false">Spring</button>
+<button type="button" class="secondary" data-joint="rope" aria-pressed="false">Rope</button>
+</div>
+<div class="sliders">
+<label>Drop angle <span id="angle-val">25°</span>
+<input id="angle" type="range" min="0" max="80" step="1" value="25"></label>
+<label>Spin <span id="spin-val">2.0 rad/s</span>
+<input id="spin" type="range" min="0" max="8" step="0.1" value="2"></label>
+<label>Gravity <span id="gravity-val">9.8 m/s²</span>
+<input id="gravity" type="range" min="0" max="25" step="0.1" value="9.81"></label>
+<label>Bounciness <span id="restitution-val">0.25</span>
+<input id="restitution" type="range" min="0" max="0.95" step="0.05" value="0.25"></label>
+<label>Friction <span id="friction-val">0.6</span>
+<input id="friction" type="range" min="0" max="2" step="0.05" value="0.6"></label>
+</div>
+<div class="controls">
+<button id="drop" type="button">Drop it again</button>
+<button id="add" type="button" class="secondary">Add a box</button>
+<button id="clear" type="button" class="secondary">Clear</button>
+</div>
+<div id="readout" role="status">starting…</div>
+<pre id="out">running…</pre>
+</main>
+<script type="module">
+import { createEngineRenderer, lookAt, perspective, multiply, cubeGeometry, groundGeometry, modelMatrixQuat } from './engine.js';
+import { PhysicsWorld, eulerDegFromQuat } from './physics.js';
+
+const out = document.querySelector('#out');
+const readoutEl = document.querySelector('#readout');
+const canvas = document.querySelector('#scene');
+const params = new URLSearchParams(location.search);
+const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
+
+const settings = { angle: 25, spin: 2.0, gravity: 9.81, restitution: 0.25, friction: 0.6 };
+let jointMode = 'none';
+
+const world = new PhysicsWorld({ gravity: [0, -settings.gravity, 0] });
+let floorId = null;
+let mainId = null;
+let anchorId = null;
+let jointId = null;
+let anchorPoint = null;   // world-space anchor (fixed body centre)
+let attachLocal = null;   // joint anchor on the main box, body-local
+const extraIds = [];
+let dropCount = 0;
+let addCycle = 0;
+
+const proof = { startY: null, startEuler: null, fell: false, rotated: false,
+  settled: false, restY: null, settledEuler: null };
+const jointStats = { minDist: null, maxDist: null, samples: 0 };
+
+function resetProof() {
+  proof.startY = null; proof.startEuler = null; proof.fell = false;
+  proof.rotated = false; proof.settled = false; proof.restY = null;
+  proof.settledEuler = null;
+  jointStats.minDist = null; jointStats.maxDist = null; jointStats.samples = 0;
+}
+
+function boxOptions(extra = {}) {
+  return { friction: settings.friction, restitution: settings.restitution, ...extra };
+}
+
+function drop() {
+  world.clear();
+  extraIds.length = 0;
+  anchorId = null; jointId = null; anchorPoint = null; attachLocal = null;
+  // Fixed floor: top surface is the ground plane (y = -0.5), so a
+  // 1-unit box rests with its centre near y = 0.
+  floorId = world.addBody('box', [10, 0.2, 10],
+    { position: [0, -0.6, 0], fixed: true, friction: settings.friction });
+  const spin = settings.spin;
+  if (jointMode === 'revolute') {
+    anchorPoint = [-1.7, 2.7, 0];
+    anchorId = world.addBody('box', [0.18, 0.18, 0.18],
+      { position: anchorPoint, fixed: true });
+    attachLocal = [-0.5, 0.5, 0];
+    // Seed at exact pin distance: place the centre so the rotated
+    // attach point starts ON the anchor. Seeding off-pin leaves a
+    // pre-solve transient (attach 0.42 m from the anchor at 25°)
+    // that the solver yanks in over the first steps — visible as a
+    // snap, and it poisons jointStats.maxDist.
+    const rad = settings.angle * Math.PI / 180;
+    const cos = Math.cos(rad), sin = Math.sin(rad);
+    const off = [cos * attachLocal[0] - sin * attachLocal[1],
+      sin * attachLocal[0] + cos * attachLocal[1]];
+    mainId = world.addBody('box', [1, 1, 1], boxOptions({
+      position: [anchorPoint[0] - off[0], anchorPoint[1] - off[1], 0],
+      eulerDeg: [0, 0, settings.angle],
+      angvel: [0, 0, spin * 0.4],
+    }));
+    jointId = world.addImpulseJoint(anchorId, mainId, 'revolute',
+      { axis: [0, 0, 1], anchor1: [0, 0, 0], anchor2: attachLocal,
+        contactsEnabled: false });
+  } else if (jointMode === 'spring' || jointMode === 'rope') {
+    anchorPoint = [0, 3.3, 0];
+    anchorId = world.addBody('box', [0.18, 0.18, 0.18],
+      { position: anchorPoint, fixed: true });
+    attachLocal = [0, 0.5, 0];
+    const start = jointMode === 'spring' ? [0, 1.1, 0] : [0.6, 2.2, 0];
+    mainId = world.addBody('box', [1, 1, 1], boxOptions({
+      position: start, eulerDeg: [settings.angle, 0, settings.angle * 0.6],
+      angvel: [spin * 0.3, spin * 0.5, spin * 0.2],
+    }));
+    jointId = jointMode === 'spring'
+      ? world.addImpulseJoint(anchorId, mainId, 'spring',
+          { anchor1: [0, 0, 0], anchor2: attachLocal,
+            restLength: 1.3, stiffness: 60, damping: 2.5,
+            contactsEnabled: false })
+      : world.addImpulseJoint(anchorId, mainId, 'rope',
+          { anchor1: [0, 0, 0], anchor2: attachLocal, length: 1.9,
+            contactsEnabled: false });
+  } else {
+    mainId = world.addBody('box', [1, 1, 1], boxOptions({
+      position: [0, 2.5, 0],
+      eulerDeg: [settings.angle, 0, settings.angle * 0.6],
+      angvel: [spin * 0.6, spin, spin * 0.3],
+    }));
+  }
+  dropCount++;
+  resetProof();
+  // Capture the drop pose now, before the first step moves it.
+  const s0 = world.getBodyState(mainId);
+  proof.startY = s0.position[1];
+  proof.startEuler = s0.eulerDeg;
+}
+
+function addBox() {
+  const spots = [[1.4, 3.2, 0.3], [-1.4, 3.6, -0.3], [0.7, 4.2, -0.6],
+    [-0.7, 4.6, 0.6], [0, 5.2, 0]];
+  const spot = spots[addCycle++ % spots.length];
+  extraIds.push(world.addBody('box', [0.8, 0.8, 0.8], boxOptions({
+    position: spot, eulerDeg: [20, 30, 10],
+    angvel: [0.8, 1.4, 0.5],
+  })));
+}
+
+// --- Renderer (engine submission layer; lane is the engine's job) ---
+let renderer = null;
+const report = { ok: false, lane: api, frame: 0, drawCalls: 0, error: null,
+  jointMode, settings: { ...settings }, dropCount: 0, boxCount: 0,
+  main: null, proof, jointStats, light: null };
+try {
+  renderer = await createEngineRenderer(canvas,
+    { api, deferPresentUntilSample: params.has('sample') });
+  report.lane = renderer.backend;
+  window.__lumenSample = () => renderer.sample();
+} catch (e) {
+  report.error = String(e && e.message || e);
+  publish();
+  out.textContent = 'FAILED: ' + report.error +
+    '\nTUMBLING_JSON: ' + JSON.stringify(report) + '\ndone';
+  throw e;
+}
+const boxGeometry = cubeGeometry(0.5);
+const ground = groundGeometry();
+
+function quatRotate(q, v) {
+  const [x, y, z, w] = q;
+  const ix = w * v[0] + y * v[2] - z * v[1];
+  const iy = w * v[1] + z * v[0] - x * v[2];
+  const iz = w * v[2] + x * v[1] - y * v[0];
+  const iw = -x * v[0] - y * v[1] - z * v[2];
+  return [
+    ix * w + iw * -x + iy * -z - iz * -y,
+    iy * w + iw * -y + iz * -x - ix * -z,
+    iz * w + iw * -z + ix * -y - iy * -x,
+  ];
+}
+
+// Dynamic line mesh for the joint (anchor -> attach point), rebuilt
+// per frame in the engine's interleaved vertex format.
+function lineGeometry(a, b, color) {
+  const data = new Float32Array(18);
+  data.set([...a, 0, 1, 0, ...color], 0);
+  data.set([...b, 0, 1, 0, ...color], 9);
+  return { data, indices: new Uint16Array([0, 1]) };
+}
+
+// Orbit camera (drag / wheel / touch via pointer events).
+let azimuth = 0.7, polar = 1.05, distance = 7;
+let dragging = null;
+canvas.addEventListener('pointerdown', (e) => {
+  dragging = { x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  azimuth -= (e.clientX - dragging.x) * 0.008;
+  polar = Math.min(1.45, Math.max(0.25, polar - (e.clientY - dragging.y) * 0.008));
+  dragging = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('pointerup', () => { dragging = null; });
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  distance = Math.min(14, Math.max(3, distance + Math.sign(e.deltaY) * 0.5));
+}, { passive: false });
+
+function mainState() {
+  const s = world.getBodyState(mainId);
+  const speed = Math.hypot(...s.linvel);
+  const angSpeed = Math.hypot(...s.angvel);
+  const state = s.sleeping || (speed < 0.05 && angSpeed < 0.1 && proof.fell)
+    ? 'settled'
+    : angSpeed > 0.5 ? 'tumbling' : 'falling';
+  return { ...s, speed, angSpeed, state };
+}
+
+function updateProof(main) {
+  if (proof.startY === null) {
+    proof.startY = main.position[1];
+    proof.startEuler = main.eulerDeg;
+  }
+  if (proof.startY - main.position[1] > 0.5) proof.fell = true;
+  if (main.eulerDeg.some((v, i) => Math.abs(v - proof.startEuler[i]) > 5))
+    proof.rotated = true;
+  proof.restY = main.position[1];
+  if (jointMode === 'none' && proof.fell && main.state === 'settled' &&
+      Math.abs(main.position[1]) < 0.08) {
+    proof.settled = true;
+    proof.settledEuler = main.eulerDeg;
+  }
+  if (anchorPoint && attachLocal) {
+    const off = quatRotate(main.rotation, attachLocal);
+    const attach = main.position.map((v, i) => v + off[i]);
+    const dist = Math.hypot(...attach.map((v, i) => v - anchorPoint[i]));
+    jointStats.samples++;
+    jointStats.minDist = jointStats.minDist === null
+      ? dist : Math.min(jointStats.minDist, dist);
+    jointStats.maxDist = jointStats.maxDist === null
+      ? dist : Math.max(jointStats.maxDist, dist);
+    jointStats.currentDist = dist;
+    jointStats.attach = attach;
+  }
+}
+
+let frame = 0;
+let announced = false;
+function publish() {
+  window.__lumenTumbling = report;
+  window.__lumen = { ok: report.ok, frame: report.frame,
+    drawCalls: report.drawCalls, lane: report.lane, error: report.error,
+    tumbling: report };
+}
+
+function render(now) {
+  const t = now / 1000;
+  const lightPos = [3.2 * Math.cos(t * 0.9), 2.4 + 0.5 * Math.sin(t * 1.7),
+    3.2 * Math.sin(t * 0.9)];
+  const eye = [
+    distance * Math.sin(polar) * Math.sin(azimuth),
+    distance * Math.cos(polar),
+    distance * Math.sin(polar) * Math.cos(azimuth),
+  ];
+  const vp = multiply(
+    perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 100),
+    lookAt(eye, [0, 0.6, 0], [0, 1, 0]));
+  const meshes = [{ geometry: ground }];
+  for (const id of [mainId, ...extraIds]) {
+    const pose = world.getInterpolatedTransform(id);
+    const size = id === mainId ? 1 : 0.8;
+    meshes.push({ geometry: boxGeometry,
+      model: modelMatrixQuat(pose.position, pose.rotation, size) });
+  }
+  if (anchorId) {
+    meshes.push({ geometry: boxGeometry,
+      model: modelMatrixQuat(anchorPoint, [0, 0, 0, 1], 0.18),
+      emissive: [0.9, 0.9, 0.9] });
+    const main = world.getBodyState(mainId);
+    const off = quatRotate(main.rotation, attachLocal);
+    const attach = main.position.map((v, i) => v + off[i]);
+    meshes.push({ geometry: lineGeometry(anchorPoint, attach, [1, 0.8, 0.3]),
+      lines: true, dynamic: true });
+  }
+  meshes.push({ geometry: boxGeometry,
+    model: modelMatrixQuat(lightPos, [0, 0, 0, 1], 0.18),
+    emissive: [1.6, 1.2, 0.72] });
+  const stats = renderer.render({ meshes, viewProj: vp, cameraPosition: eye,
+    clearColor: [0.04, 0.06, 0.09, 1], shading: 'lit', ambient: 0.16,
+    light: { position: lightPos, color: [1, 0.75, 0.45], intensity: 2.6 } });
+  frame++;
+  const main = mainState();
+  updateProof(main);
+  report.frame = frame;
+  report.drawCalls = stats.drawCalls;
+  report.error = renderer.error();
+  report.jointMode = jointMode;
+  report.settings = { ...settings };
+  report.dropCount = dropCount;
+  report.boxCount = 1 + extraIds.length;
+  report.main = main;
+  report.light = { position: lightPos };
+  report.ok = !report.error && frame > 0;
+  publish();
+  const e = main.eulerDeg.map((v) => v.toFixed(0)).join(', ');
+  readoutEl.textContent =
+    `state: ${main.state}   orientation: [${e}]°   ` +
+    `angular velocity: ${main.angSpeed.toFixed(2)} rad/s   ` +
+    `speed: ${main.speed.toFixed(2)} m/s   boxes: ${report.boxCount}` +
+    (jointMode !== 'none'
+      ? `   joint: ${jointMode} (anchor distance ` +
+        `${jointStats.currentDist?.toFixed(2)} m)` : '');
+  if (!announced && proof.settled) {
+    announced = true;
+    out.textContent = `tumbling box: ok — settled restY=${proof.restY.toFixed(3)} ` +
+      `euler=${JSON.stringify(proof.settledEuler.map((v) => +v.toFixed(1)))}\n` +
+      'TUMBLING_JSON: ' + JSON.stringify(report) + '\ndone';
+  }
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.1, Math.max(0.001, (now - last) / 1000));
+  last = now;
+  world.advance(dt);
+  render(now);
+  requestAnimationFrame(loop);
+}
+
+// --- Controls ---
+function bindSlider(id, key, format, apply) {
+  const el = document.querySelector('#' + id);
+  const val = document.querySelector('#' + id + '-val');
+  el.addEventListener('input', () => {
+    settings[key] = Number(el.value);
+    val.textContent = format(settings[key]);
+    if (apply) apply(settings[key]);
+  });
+}
+bindSlider('angle', 'angle', (v) => `${v}°`);
+bindSlider('spin', 'spin', (v) => `${v.toFixed(1)} rad/s`);
+bindSlider('gravity', 'gravity', (v) => `${v.toFixed(1)} m/s²`,
+  (v) => world.setGravity([0, -v, 0]));
+bindSlider('restitution', 'restitution', (v) => v.toFixed(2), (v) => {
+  for (const id of [mainId, ...extraIds]) world.setRestitution(id, v);
+});
+bindSlider('friction', 'friction', (v) => v.toFixed(2), (v) => {
+  for (const id of [floorId, mainId, ...extraIds]) world.setFriction(id, v);
+});
+document.querySelector('#drop').addEventListener('click', drop);
+document.querySelector('#add').addEventListener('click', addBox);
+document.querySelector('#clear').addEventListener('click', drop);
+for (const btn of document.querySelectorAll('[data-joint]')) {
+  btn.addEventListener('click', () => {
+    jointMode = btn.dataset.joint;
+    for (const b of document.querySelectorAll('[data-joint]'))
+      b.setAttribute('aria-pressed', String(b === btn));
+    drop();
+  });
+}
+
+drop();
+publish();
+requestAnimationFrame(loop);
+</script>
+</body></html>
