@@ -7,7 +7,7 @@ not even the owner. Every change is: branch → PR → 1 approval → merge.
 ## 1. Create the agent account (2 min, in a private/incognito window)
 
 1. https://github.com/signup — username: **`lumen-engine-agent`**
-   (checked 2026-12-23: free; `lumen-agent` is taken)
+   (checked 2026-12-23: free; `candela-agent` is taken)
 2. Email: a distinct address/alias, e.g. `bradylangdale+agent@gmail.com`
    (Gmail `+agent` is treated as a separate mailbox — GitHub allows
    one account per email).
@@ -49,15 +49,15 @@ issues/branches/PRs, Brady active for reviews/merges.
 Run once with Brady's token active:
 
 ```bash
-cd ~/lumen-engine
-gh repo create lumen-engine --public --description "WebGPU/WebGL2 3D engine with tiered GI, physics, and Python scripting" --license MIT --source . --push
-gh api -X PUT repos/{owner}/lumen-engine/collaborators/lumen-engine-agent -f permission=write
+cd ~/candela-engine
+gh repo create candela-engine --public --description "WebGPU/WebGL2 3D engine with tiered GI, physics, and Python scripting" --license MIT --source . --push
+gh api -X PUT repos/{owner}/candela-engine/collaborators/lumen-engine-agent -f permission=write
 ```
 
 Then protect `main` (via API — `gh` has no branch-protection verb):
 
 ```bash
-gh api -X PUT repos/{owner}/lumen-engine/branches/main/protection -f enforce_admins=true \
+gh api -X PUT repos/{owner}/candela-engine/branches/main/protection -f enforce_admins=true \
   -f required_status_checks='{"strict":true,"contexts":["check"]}' \
   -f required_pull_request_reviews='{"required_approving_review_count":1,"dismiss_stale_reviews":true,"require_code_owner_reviews":false}' \
   -f restrictions=null

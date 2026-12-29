@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // M3 Demo headless proof (#169): drives apps/web/physics-demo.html on the
 // WebGL2/SwiftShader lane and the WebGPU/SwiftShader-Vulkan lane.
-// Asserts the __lumen contract (frame>=30, drawCalls<100, segments>0,
+// Asserts the __candela contract (frame>=30, drawCalls<100, segments>0,
 // stepCount>0, bodyCount>=6, jointCount>=1, eventCount>0, glError null,
 // fps reported) and that a sample readback contains non-background colour.
 //   node scripts/m3-demo-check.mjs [--out m3-demo-check.json]
@@ -34,13 +34,13 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
 async function runLane(browser, api, timeout) {
-  const entry = { api, ok: false, failures: [], lumen: null, sample: null };
+  const entry = { api, ok: false, failures: [], candela: null, sample: null };
   const page = await browser.newPage();
   try {
     await page.goto(`${base}/apps/web/physics-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
-    await page.waitForFunction((n) => (window.__lumen?.frame ?? 0) >= n && (window.__lumen?.eventCount ?? 0) > 0, { timeout }, minFrames);
-    entry.lumen = await page.evaluate(() => window.__lumen);
-    const L = entry.lumen || {};
+    await page.waitForFunction((n) => (window.__candela?.frame ?? 0) >= n && (window.__candela?.eventCount ?? 0) > 0, { timeout }, minFrames);
+    entry.candela = await page.evaluate(() => window.__candela);
+    const L = entry.candela || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (L.drawCalls >= 100) entry.failures.push(`drawCalls=${L.drawCalls} >= 100`);
     if (!(L.segments > 0)) entry.failures.push(`segments=${L.segments}`);
@@ -52,10 +52,10 @@ async function runLane(browser, api, timeout) {
     if (!Number.isFinite(L.fps)) entry.failures.push(`fps=${L.fps}`);
     if (L.initError) entry.failures.push(`initError=${L.initError}`);
     await new Promise((r) => setTimeout(r, 500)); // let a frame present before sampling
-    // Use __lumenSample on both lanes: an element screenshot of the
+    // Use __candelaSample on both lanes: an element screenshot of the
     // WebGPU canvas comes back white (bright trap — white counts as
     // bright), while the readback proves debug lines actually drew.
-    const sample = await page.evaluate(() => window.__lumenSample());
+    const sample = await page.evaluate(() => window.__candelaSample());
     entry.sample = { w: sample.w, h: sample.h, pixels: Math.floor(sample.px.length / 4) };
     let bright = 0;
     for (let i = 0; i < sample.px.length; i += 4)

@@ -6,7 +6,7 @@
 // through polar extremes (top + bottom, Brady 8083860472 on 901b5c9:
 // "top, right, front" only — the horizontal-only version never proved
 // the -Y face), asserting the box is present with >= 2 distinct
-// flat-shaded face tones at each orbited stop, plus __lumen ok:true
+// flat-shaded face tones at each orbited stop, plus __candela ok:true
 // at every stop.
 // Pixel readback uses preserveDrawingBuffer (demo.html sets it) via a
 // 2D copy canvas — no pngjs/pixelmatch needed.
@@ -34,14 +34,14 @@ const page = await browser.newPage();
 const pageErrors = collectPageErrors(page);
 await page.setViewport({ width: 960, height: 540 });
 await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-await page.waitForFunction(() => window.__lumen && window.__lumen.frame >= 30, { timeout: 30000 });
+await page.waitForFunction(() => window.__candela && window.__candela.frame >= 30, { timeout: 30000 });
 await waitForFrames(page, 5);
 // Index regression (Brady 8084517186): demo boxGeometry used
 // base = pos.length / 3 on a 6-floats-per-vertex interleaved array,
 // so faces 1-5 indexed the wrong vertices / past the 24-vertex array
-// and only +Z/+X/+Y ever drew. __lumenBox must report max index 23
+// and only +Z/+X/+Y ever drew. __candelaBox must report max index 23
 // and all 6 distinct normals in the expanded draw buffer.
-const boxGeoCheck = await page.evaluate(() => window.__lumenBox);
+const boxGeoCheck = await page.evaluate(() => window.__candelaBox);
 const boxGeoOk = boxGeoCheck && boxGeoCheck.maxIndex === 23 && boxGeoCheck.distinctNormals === 6;
 console.log('box-geometry', JSON.stringify(boxGeoCheck), boxGeoOk ? 'PASS' : 'FAIL');
 // Count distinct flat-shaded box tones: saturated per-face pixels
@@ -64,12 +64,12 @@ const sample = () => page.evaluate(() => {
     }
   }
   const tones = [...groups.entries()].filter(([, n]) => n >= 200).sort((a, b) => b[1] - a[1]);
-  return { lumen: window.__lumen, boxPixels: [...groups.values()].reduce((a, b) => a + b, 0), tones };
+  return { candela: window.__candela, boxPixels: [...groups.values()].reduce((a, b) => a + b, 0), tones };
 });
 const stops = [];
 const record = async (name) => {
   const s = await sample();
-  stops.push({ name, ok: s.lumen.ok, drawCalls: s.lumen.drawCalls, triangles: s.lumen.triangles, boxPixels: s.boxPixels, distinctTones: s.tones.length, tones: s.tones.slice(0, 4) });
+  stops.push({ name, ok: s.candela.ok, drawCalls: s.candela.drawCalls, triangles: s.candela.triangles, boxPixels: s.boxPixels, distinctTones: s.tones.length, tones: s.tones.slice(0, 4) });
   console.log(name, JSON.stringify(stops.at(-1)));
 };
 await record('azimuth-0-initial');

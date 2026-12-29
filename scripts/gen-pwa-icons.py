@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the lumen PWA icons (#194) into apps/web/pwa/icons/.
+"""Generate the candela PWA icons (#194) into apps/web/pwa/icons/.
 
 Maskable-safe: the glowing cube glyph sits inside the central 80% safe
 zone on the theme background (#0d1117). Deterministic — re-run to rebuild.

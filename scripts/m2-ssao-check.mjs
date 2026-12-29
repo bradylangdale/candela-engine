@@ -2,7 +2,7 @@
 // M2-4 headless proof (#145): drives apps/web/m2-ssao-demo.html on
 // the WebGL2/SwiftShader lane (Tier 0: flat, no AO pass) and the
 // WebGPU/SwiftShader lane (scene + SSAO fullscreen pass). Asserts
-// the __lumen contract (frame>=30, drawCalls 2/3, triangles 14/15,
+// the __candela contract (frame>=30, drawCalls 2/3, triangles 14/15,
 // glError null), and the AO pixel proof: a ground point beside the
 // occluder cube is darker than an open ground point on WebGPU,
 // while the same pair is uniform on WebGL2 (no AO).
@@ -29,7 +29,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 // 3x3 mean luminance at projected world points (ground y=-0.5).
 async function lumAt(page, sample, x, y, z, api) {
-  const p = await page.evaluate(([x, y, z]) => window.__lumenProject(x, y, z), [x, y, z]);
+  const p = await page.evaluate(([x, y, z]) => window.__candelaProject(x, y, z), [x, y, z]);
   if (!p) return null;
   // Engine sample() returns top-down rows on both lanes (#204).
   const row = Math.round(p.y);
@@ -44,14 +44,14 @@ async function lumAt(page, sample, x, y, z, api) {
 }
 
 async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) {
-  const entry = { api, ok: false, failures: [], lumen: null, proof: null, creviceLum: null, openLum: null, darkening: null };
+  const entry = { api, ok: false, failures: [], candela: null, proof: null, creviceLum: null, openLum: null, darkening: null };
   const page = await browser.newPage();
   try {
     await page.goto(`${base}/apps/web/m2-ssao-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
-    await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout }, minFrames);
-    entry.lumen = await page.evaluate(() => window.__lumen);
-    entry.proof = await page.evaluate(() => window.__lumenSSAOProof);
-    const L = entry.lumen || {};
+    await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout }, minFrames);
+    entry.candela = await page.evaluate(() => window.__candela);
+    entry.proof = await page.evaluate(() => window.__candelaSSAOProof);
+    const L = entry.candela || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (L.drawCalls !== expectDrawCalls) entry.failures.push(`drawCalls=${L.drawCalls} != ${expectDrawCalls}`);
     if (L.triangles !== expectTriangles) entry.failures.push(`triangles=${L.triangles} != ${expectTriangles}`);
@@ -59,7 +59,7 @@ async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) 
     if (L.ssao !== true) entry.failures.push('ssao flag not set');
     if (entry.proof?.aoPass !== (api === 'webgpu')) entry.failures.push(`aoPass=${entry.proof?.aoPass} for ${api}`);
     if (!L.initError) {
-      const sample = await page.evaluate(() => window.__lumenSample());
+      const sample = await page.evaluate(() => window.__candelaSample());
       entry.creviceLum = await lumAt(page, sample, 0.75, -0.5, 0, api);
       entry.openLum = await lumAt(page, sample, 2.5, -0.5, 0, api);
       if (entry.creviceLum === null || entry.openLum === null)

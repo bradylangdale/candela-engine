@@ -4,7 +4,7 @@ Budget (docs/SCOPE.md): desktop ≥60 fps @1080p, mobile ≥30 fps @720p,
 <100 draw calls. The gate is manual and infrequent (PM, 2026-12-24):
 Brady runs it himself at the end of the milestone; no nightly
 real-device gate, no per-PR perf check. PM hands over a testable demo
-page + `window.__lumen*__` counters; Brady reports fps/draw-calls on
+page + `window.__candela*__` counters; Brady reports fps/draw-calls on
 iPhone (and desktop if useful); PM records the numbers here and
 closes the milestone.
 
@@ -12,12 +12,12 @@ closes the milestone.
 
 - `apps/web/demo.html` in headless Chrome (SwiftShader, WebGL 2.0):
   30 frames via `scripts/demo-check.mjs --profile webgpu-vulkan`
-  (2026-12-26, main `e218e1d`): `__lumen = {fps: 49, drawCalls: 4,
+  (2026-12-26, main `e218e1d`): `__candela = {fps: 49, drawCalls: 4,
   frame: 30, triangles: 3952, ok: true, shadow: true, error: null,
   errors: []}`; pixelCheck 356,597 non-clear pixels / 867 distinct
   colours; WebGPU lane probe present (SwiftShader fallback,
   high-performance, readback [1,2,3,4], no errors). A prior run on
-  main `3310742` gave fps 48 with identical pixelCheck. `__lumenMonkey`
+  main `3310742` gave fps 48 with identical pixelCheck. `__candelaMonkey`
   proves the runtime glTF loader: `Suzanne`, vertexCount 11808,
   triangleCount 3936, scale 0.6, offset [-1.6, -0.6152345895767212, 0]
   (left of the cube, on the ground), material baseColor
@@ -58,6 +58,6 @@ alone.
 | iPhone smoke | — | — (not reported) | — (not reported) | passing — Brady, 2026-12-26 22:09Z, issue comment 8104475245 ("iPhone test is passing!"), after PR #137 merged; labelled iPhone, not a mid-range Android proof |
 
 Open `apps/web/demo.html`, wait for `PERF_JSON` in `#out`, then
-record `fps`/`drawCalls` from `window.__lumen` (fps, drawCalls,
+record `fps`/`drawCalls` from `window.__candela` (fps, drawCalls,
 frame, triangles) in the table above. Android is deferred (#51,
 Backlog); device VMs / GitHub Actions emulator evaluation is M2.

@@ -5,10 +5,10 @@
 // (glossy) and ?rough=0.9 (rough) — and asserts the frames differ,
 // proving the fragment shader's textureLod roughness LOD selects
 // different mips of the in-page prefiltered chain. Also asserts the
-// __lumen contract (frame>=30, drawCalls==1, triangles==12, glError
+// __candela contract (frame>=30, drawCalls==1, triangles==12, glError
 // null, mipLevels==5) and a non-background pixel mean on both runs.
 // #149 adds the WebGPU (SwiftShader) lane via ?api=webgpu (same
-// roughness pair, __lumenSample copyTextureToBuffer readback) and a
+// roughness pair, __candelaSample copyTextureToBuffer readback) and a
 // 6-face straight-on check via ?face= on WebGL2: each face's centre
 // region must carry its flat-colour signature and +Y must outshine -Y.
 //   node scripts/m2-ibl-check.mjs [--out m2-ibl-check.json]
@@ -40,12 +40,12 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 async function run(browser, rough) {
   const page = await browser.newPage();
-  const entry = { rough, ok: false, failures: [], lumen: null, meanLum: null };
+  const entry = { rough, ok: false, failures: [], candela: null, meanLum: null };
   try {
     await page.goto(`${base}/apps/web/m2-ibl-demo.html?rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
-    entry.lumen = await page.evaluate(() => window.__lumen);
-    const L = entry.lumen || {};
+    await page.waitForFunction((n) => window.__candelaFrame >= n, { timeout: timeoutMs }, minFrames);
+    entry.candela = await page.evaluate(() => window.__candela);
+    const L = entry.candela || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (L.drawCalls !== 1) entry.failures.push(`drawCalls=${L.drawCalls} != 1`);
     if (L.triangles !== 12) entry.failures.push(`triangles=${L.triangles} != 12`);
@@ -155,16 +155,16 @@ async function runPresentedOnce(browser, rough) {
   const entry = { rough, ok: false, failures: [], presentedMeanLum: null };
   try {
     await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: webgpuTimeoutMs });
-    await page.waitForFunction(() => (window.__lumen?.frame ?? 0) >= 30 || Boolean(window.__lumen?.initError), { timeout: webgpuTimeoutMs });
-    const L = await page.evaluate(() => window.__lumen);
+    await page.waitForFunction(() => (window.__candela?.frame ?? 0) >= 30 || Boolean(window.__candela?.initError), { timeout: webgpuTimeoutMs });
+    const L = await page.evaluate(() => window.__candela);
     if (L?.initError) entry.failures.push(`initError: ${L.initError} glError=${L.glError ?? null} init=${L.init ?? 'adapter'} api=${L.api ?? 'webgpu'}`);
     else {
-      // No __lumenSample() unlock: presentation must flow from the
+      // No __candelaSample() unlock: presentation must flow from the
       // first frame on the visitor path (no ?sample=1 deferral).
       try {
-        await page.waitForFunction(() => (window.__lumen?.presentCount ?? 0) >= 5, { timeout: 10000 });
+        await page.waitForFunction(() => (window.__candela?.presentCount ?? 0) >= 5, { timeout: 10000 });
       } catch { entry.failures.push('presentCount never reached 5 without sample()'); }
-      const L2 = await page.evaluate(() => window.__lumen);
+      const L2 = await page.evaluate(() => window.__candela);
       if (L2?.presented !== true) entry.failures.push(`presented=${L2?.presented} without sample()`);
       const rect = await page.evaluate(() => {
         const r = document.querySelector('#gl').getBoundingClientRect();
@@ -191,15 +191,15 @@ async function runWebGPU(browser, rough) {
   // Taller than the 480px canvas + page chrome so the presented
   // screenshot clip is fully in-viewport (default 800x600 clips it).
   await page.setViewport({ width: 1000, height: 1000 });
-  const entry = { rough, ok: false, failures: [], lumen: null, meanLum: null, presentedMeanLum: null };
+  const entry = { rough, ok: false, failures: [], candela: null, meanLum: null, presentedMeanLum: null };
   try {
     await page.goto(`${base}/apps/web/m2-ibl-demo.html?api=webgpu&sample=1&rough=${rough}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    // Fail fast on a dead lane: demo sets __lumen.initError instead of
-    // ever incrementing __lumenFrame when async init throws. Cold
+    // Fail fast on a dead lane: demo sets __candela.initError instead of
+    // ever incrementing __candelaFrame when async init throws. Cold
     // first-load init gets the longer WebGPU budget.
-    await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout: webgpuTimeoutMs }, minFrames);
-    entry.lumen = await page.evaluate(() => window.__lumen);
-    const L = entry.lumen || {};
+    await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout: webgpuTimeoutMs }, minFrames);
+    entry.candela = await page.evaluate(() => window.__candela);
+    const L = entry.candela || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (L.drawCalls !== 1) entry.failures.push(`drawCalls=${L.drawCalls} != 1`);
     if (L.triangles !== 12) entry.failures.push(`triangles=${L.triangles} != 12`);
@@ -207,7 +207,7 @@ async function runWebGPU(browser, rough) {
     if (L.mipLevels !== 5) entry.failures.push(`mipLevels=${L.mipLevels} != 5`);
     if (L.roughness !== rough) entry.failures.push(`roughness=${L.roughness} != ${rough}`);
     if (!L.initError) {
-    const sample = await page.evaluate(() => window.__lumenSample());
+    const sample = await page.evaluate(() => window.__candelaSample());
     let sum = 0, n = 0;
     for (let i = 0; i < sample.px.length; i += 4) {
       if (sample.px[i] === 5 && sample.px[i + 1] === 10 && sample.px[i + 2] === 31) continue;
@@ -217,11 +217,11 @@ async function runWebGPU(browser, rough) {
     if (!(entry.meanLum > 0.02)) entry.failures.push(`meanLum=${entry.meanLum} <= 0.02 (background only?)`);
     // Presentation flows only after the first sample() (Dawn
     // getCurrentTexture() poisons later mapAsync), so wait for
-    // presents, then re-read __lumen.
+    // presents, then re-read __candela.
     try {
-      await page.waitForFunction(() => (window.__lumen?.presentCount ?? 0) >= 5, { timeout: 10000 });
+      await page.waitForFunction(() => (window.__candela?.presentCount ?? 0) >= 5, { timeout: 10000 });
     } catch { entry.failures.push('presentCount never reached 5 after sample()'); }
-    const L2 = await page.evaluate(() => window.__lumen);
+    const L2 = await page.evaluate(() => window.__candela);
     if (L2?.presented !== true) entry.failures.push(`presented=${L2?.presented} after sample() (frameTex-only render — swapchain never presented)`);
     if (!((L2?.presentCount ?? 0) >= 5)) entry.failures.push(`presentCount=${L2?.presentCount} < 5 after sample()`);
     // Pixel-level presented proof lives in runPresented() on the
@@ -230,11 +230,11 @@ async function runWebGPU(browser, rough) {
     // canvas is solid white regardless of rendering.
     }
   } catch (e) {
-    // Surface init stage / last __lumen so a slow-but-alive init reads
+    // Surface init stage / last __candela so a slow-but-alive init reads
     // differently from a dead one in the JSON record.
     try {
-      const diag = await page.evaluate(() => ({ init: window.__lumenInit ?? null, lumen: window.__lumen ?? null, renderErr: window.__renderErr ?? null }));
-      entry.failures.push(`exception: ${e.message} init=${diag.init} lumen=${JSON.stringify(diag.lumen)} renderErr=${diag.renderErr}`);
+      const diag = await page.evaluate(() => ({ init: window.__candelaInit ?? null, candela: window.__candela ?? null, renderErr: window.__renderErr ?? null }));
+      entry.failures.push(`exception: ${e.message} init=${diag.init} candela=${JSON.stringify(diag.candela)} renderErr=${diag.renderErr}`);
     } catch { entry.failures.push(`exception: ${e.message}`); }
   }
   await page.close();
@@ -312,10 +312,10 @@ async function runFaces(browser) {
     const entry = { face: name, ok: false, failures: [], meanRGB: null, signature: null };
     try {
       await page.goto(`${base}/apps/web/m2-ibl-demo.html?face=${encodeURIComponent(name)}&rough=0.9`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-      await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
-      const L = await page.evaluate(() => window.__lumen);
+      await page.waitForFunction((n) => window.__candelaFrame >= n, { timeout: timeoutMs }, minFrames);
+      const L = await page.evaluate(() => window.__candela);
       if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);
-      const sample = await page.evaluate(() => window.__lumenSample());
+      const sample = await page.evaluate(() => window.__candelaSample());
       // Centre 20% box: straight-on face fills the frame, so this is face-only.
       const x0 = Math.floor(sample.w * 0.4), x1 = Math.floor(sample.w * 0.6);
       const y0 = Math.floor(sample.h * 0.4), y1 = Math.floor(sample.h * 0.6);

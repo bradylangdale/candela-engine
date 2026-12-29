@@ -62,13 +62,13 @@ No full path tracing in v1 — probes + bake is what survives mobile.
 
 ## Python bridge
 
-- Pyodide in a dedicated Web Worker; engine exposes a `lumen` module:
+- Pyodide in a dedicated Web Worker; engine exposes a `candela` module:
   `scene.spawn("box", ...)`, `obj.position`, `physics.add_body(...)`,
   `input.on(...)`, `animate` callbacks registered as tick handlers.
 - Physics is the real engine (#217): Rapier is co-located in the
   worker (imports `physics.js` beside the page), injected into
   Pyodide as a synchronous backend, and the Python prelude delegates
-  every `lumen.physics` call to it. No Python-side sim twin; if the
+  every `candela.physics` call to it. No Python-side sim twin; if the
   backend is missing, physics calls raise instead of faking it.
   Synchronous API preserved, no per-call host round-trips, same
   vendored assets on static hosting/PWA/Tauri/Capacitor.

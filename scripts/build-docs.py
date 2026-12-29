@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Build the lumen-engine docs site (#78: Astro Starlight + TypeDoc).
+"""Build the candela-engine docs site (#78: Astro Starlight + TypeDoc).
 
-The site itself is built by `pnpm --filter @lumen/docs build` (Astro
+The site itself is built by `pnpm --filter @candela/docs build` (Astro
 Starlight, docs/*.md synced by apps/docs/sync-content.mjs, API reference
 generated from packages/*/src/*.ts by starlight-typedoc). This script
 orchestrates that build, themes the demo/spike pages, and validates:
 
 1. Every internal href in every built HTML file resolves to a file in the
-   output tree (with the /lumen-engine base applied).
+   output tree (with the /lumen-engine base applied; #266: flip
+   BASE with astro.config.mjs base when Brady renames the repo).
 2. Every demo/spike source exists and lands in the output tree.
 3. The API reference actually contains the package exports.
 4. Every export in packages/*/src/*.ts carries a JSDoc summary (TypeDoc
@@ -30,6 +31,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# Pages base follows repo name (#266): flip with astro.config.mjs
+# base + sync-content.mjs when Brady renames lumen-engine -> candela-engine.
 BASE = "/lumen-engine"
 
 # (source, destination, title, description, issue)
@@ -80,7 +83,7 @@ DEMOS = [
      "#169"),
     ("apps/web/python-bridge.html", "demos/m4/index.html",
      "M4 Python bridge demo",
-     "Pyodide worker + lumen module: spawn/move/rotate a box from Python (#176).",
+     "Pyodide worker + candela module: spawn/move/rotate a box from Python (#176).",
      "#176"),
     ("apps/web/m4-demo.html", "demos/m4/gate.html",
      "M4 demo gate",
@@ -189,24 +192,24 @@ def pwa_head_snippet(prefix):
     Classic (non-module) script in <head>: runs before the deferred module
     scripts, so the SW is registered before first paint and
     beforeinstallprompt is captured even if it fires early. Exposes
-    window.__lumenPwa {registered, deferredPrompt, install()} for the
+    window.__candelaPwa {registered, deferredPrompt, install()} for the
     headless proof in scripts/pwa-check.mjs; Pyodide stays lazy-loaded —
     nothing here imports the Python bundle."""
     return (
         f'<link rel="manifest" href="{prefix}manifest.webmanifest">\n'
         "<script>\n"
-        "window.__lumenPwa = { registered: false, deferredPrompt: null };\n"
+        "window.__candelaPwa = { registered: false, deferredPrompt: null };\n"
         "if ('serviceWorker' in navigator) {\n"
         f"  navigator.serviceWorker.register('{prefix}sw.js').then(function () {{\n"
-        "    window.__lumenPwa.registered = true;\n"
-        "  }).catch(function (e) { window.__lumenPwa.error = String(e); });\n"
+        "    window.__candelaPwa.registered = true;\n"
+        "  }).catch(function (e) { window.__candelaPwa.error = String(e); });\n"
         "}\n"
         "window.addEventListener('beforeinstallprompt', function (e) {\n"
         "  e.preventDefault();\n"
-        "  window.__lumenPwa.deferredPrompt = e;\n"
+        "  window.__candelaPwa.deferredPrompt = e;\n"
         "});\n"
-        "window.__lumenPwa.install = function () {\n"
-        "  var p = window.__lumenPwa.deferredPrompt;\n"
+        "window.__candelaPwa.install = function () {\n"
+        "  var p = window.__candelaPwa.deferredPrompt;\n"
         "  if (!p) return false;\n"
         "  p.prompt();\n"
         "  return true;\n"
@@ -220,7 +223,7 @@ def theme_demos(out):
     problems = []
     problems += copy_pwa_assets(out)
     css = (
-        "/* lumen docs theme for demo/spike pages (shared with Starlight dark default) */\n"
+        "/* candela docs theme for demo/spike pages (shared with Starlight dark default) */\n"
         "body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}\n"
         "pre{background:#161b22;color:#e6edf3;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}\n"
         "canvas{width:960px;max-width:100%;height:auto;background:#000;display:block;margin:1rem 0;touch-action:none}\n"
@@ -243,7 +246,7 @@ def theme_demos(out):
         # module script, so a module-load failure (missing sibling asset,
         # 404, syntax error) surfaces in #out instead of hanging on
         # "running…". Module scripts are deferred, so this runs first.
-        if '<pre id="out">running' in text and 'window.__lumenInitError' not in text:
+        if '<pre id="out">running' in text and 'window.__candelaInitError' not in text:
             handler = (
                 "<script>\n"
                 "window.addEventListener('error', function (e) {\n"
@@ -252,14 +255,14 @@ def theme_demos(out):
                 "    o.textContent = 'ERROR: ' + (e.message || e.type || 'load error')\n"
                 "      + ' @ ' + (e.filename || '') + ':' + (e.lineno || '');\n"
                 "  }\n"
-                "  window.__lumenInitError = String(e.message || e.type || 'load error');\n"
+                "  window.__candelaInitError = String(e.message || e.type || 'load error');\n"
                 "}, true);\n"
                 "window.addEventListener('unhandledrejection', function (e) {\n"
                 "  var o = document.querySelector('#out');\n"
                 "  if (o && o.textContent.indexOf('running') === 0) {\n"
                 "    o.textContent = 'ERROR: unhandled rejection: ' + String(e.reason && (e.reason.message || e.reason));\n"
                 "  }\n"
-                "  window.__lumenInitError = String(e.reason && (e.reason.message || e.reason));\n"
+                "  window.__candelaInitError = String(e.reason && (e.reason.message || e.reason));\n"
                 "});\n"
                 "</script>\n"
             )
@@ -377,7 +380,7 @@ def validate_site(out):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Build the lumen-engine docs site.")
+    ap = argparse.ArgumentParser(description="Build the candela-engine docs site.")
     ap.add_argument("--out", default="_site", help="output directory (default: _site)")
     ap.add_argument("--check", action="store_true", help="build to a temp dir and validate")
     args = ap.parse_args(argv)
@@ -386,7 +389,7 @@ def main(argv=None):
         # Keep the check dir on the same filesystem as apps/docs: in the
         # docker CI job /tmp is a separate mount from the /work bind, and
         # Astro's prerender asset rename() then fails with EXDEV.
-        out = Path(tempfile.mkdtemp(prefix="lumen-docs-", dir=ROOT))
+        out = Path(tempfile.mkdtemp(prefix="candela-docs-", dir=ROOT))
     else:
         out = ROOT / args.out
         if out.exists():
@@ -395,7 +398,7 @@ def main(argv=None):
 
     env = {**os.environ, "DOCS_OUT": str(out)}
     result = subprocess.run(
-        ["pnpm", "--filter", "@lumen/docs", "build"],
+        ["pnpm", "--filter", "@candela/docs", "build"],
         cwd=ROOT, env=env, capture_output=True, text=True,
     )
     if result.returncode != 0:

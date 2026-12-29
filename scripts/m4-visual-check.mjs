@@ -5,7 +5,7 @@
 // (fixed-step ticks from fixed spawns), so screenshot #scene on
 // desktop 960x540 + phone 390x844 DPR 2 and diff against
 // tests/visual/golden/m4-<lane>.png with pixelmatch (threshold 0.1,
-// pass if diff ratio < 0.1%). Waits for window.__lumenPython.ok ===
+// pass if diff ratio < 0.1%). Waits for window.__candelaPython.ok ===
 // true (the full gate: physics ticks/collisions, light, hot reload).
 //   node scripts/m4-visual-check.mjs [--lane desktop|phone|all]
 //     [--golden-dir DIR] [--out-dir DIR] [--out FILE] [--timeout-ms N]
@@ -47,7 +47,7 @@ const server = createServer((req, res) => {
   // Gate page fetches bare 'physics-sandbox.py' / 'light-playground.py'
   // relative to /apps/web/, but they live in examples/ at the repo root
   // (same mapping as scripts/m4-demo-check.mjs). Without this the fetch
-  // 404s, __lumenPython becomes {ok:false} and the ok===true wait below
+  // 404s, __candelaPython becomes {ok:false} and the ok===true wait below
   // times out instead of failing with the fetch error.
   const _pn = new URL(req.url, 'http://x').pathname; const reqPath = _pn.startsWith('/') ? _pn.slice(1) : _pn;
   if (['physics-sandbox.py', 'light-playground.py'].includes(reqPath.split('/').pop())) {
@@ -88,9 +88,9 @@ const LANES = {
 async function capture(browser, lane) {
   const page = await browser.newPage();
   await page.setViewport(LANES[lane].viewport);
-  // Offline/sandboxed runners: LUMEN_PYODIDE_DIR points at a local
+  // Offline/sandboxed runners: CANDELA_PYODIDE_DIR points at a local
   // pyodide npm package; CDN requests are served from it (#217).
-  const pyodideDir = process.env.LUMEN_PYODIDE_DIR;
+  const pyodideDir = process.env.CANDELA_PYODIDE_DIR;
   if (pyodideDir) {
     await page.setRequestInterception(true);
     page.on('request', (req) => {
@@ -110,19 +110,19 @@ async function capture(browser, lane) {
       req.continue();
     });
   }
-  const entry = { name: `m4-${lane}`, lane, viewport: LANES[lane].viewport, ok: false, failures: [], lumen: null };
+  const entry = { name: `m4-${lane}`, lane, viewport: LANES[lane].viewport, ok: false, failures: [], candela: null };
   try {
     await page.goto(`${base}/apps/web/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
-    entry.lumen = await page.evaluate(() => window.__lumen);
-    const L = entry.lumen || {};
-    if (!L.ok) entry.failures.push(`__lumen.ok=${L.ok}`);
-    if (L.error) entry.failures.push(`__lumen.error=${L.error}`);
+    await page.waitForFunction(() => window.__candelaPython !== undefined, { timeout: timeoutMs });
+    entry.candela = await page.evaluate(() => window.__candela);
+    const L = entry.candela || {};
+    if (!L.ok) entry.failures.push(`__candela.ok=${L.ok}`);
+    if (L.error) entry.failures.push(`__candela.error=${L.error}`);
     if (L.python && L.python.physics) {
       if (!(L.python.physics.ticks >= 30)) entry.failures.push(`physics ticks=${L.python.physics.ticks} < 30`);
       if (!(L.python.physics.collisions > 0)) entry.failures.push(`physics collisions=${L.python.physics.collisions}`);
       if (!(L.python.physics.forces > 0)) entry.failures.push(`physics forces=${L.python.physics.forces}`);
-    } else entry.failures.push('no physics report in __lumen.python');
+    } else entry.failures.push('no physics report in __candela.python');
     const el = await page.$('#scene');
     if (!el) entry.failures.push('no #scene canvas');
     else {
@@ -153,9 +153,9 @@ try {
   for (const lane of lanes) {
     const goldenPath = join(goldenDir, `m4-${lane}.png`);
     const actualPath = join(outDir, `m4-${lane}-actual.png`);
-    const entry = { name: `m4-${lane}`, lane, viewport: LANES[lane].viewport, ok: false, failures: [], lumen: null, diffRatio: null, diffPixels: null, totalPixels: null, stabilityRatio: null, actual: actualPath, golden: goldenPath, expected: null, diff: null, updateGolden: updateGolden || null };
+    const entry = { name: `m4-${lane}`, lane, viewport: LANES[lane].viewport, ok: false, failures: [], candela: null, diffRatio: null, diffPixels: null, totalPixels: null, stabilityRatio: null, actual: actualPath, golden: goldenPath, expected: null, diff: null, updateGolden: updateGolden || null };
     const first = await capture(browser, lane);
-    entry.lumen = first.lumen;
+    entry.candela = first.candela;
     entry.failures.push(...first.failures);
     if (!first.png) { entry.failures.push('no capture produced'); results.push(entry); continue; }
     writeFileSync(actualPath, first.png);

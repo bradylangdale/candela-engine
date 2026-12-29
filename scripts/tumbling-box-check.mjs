@@ -25,7 +25,7 @@ const root = REPO_ROOT;
 // Reproduce the docs-build static layout (scripts/build-docs.py
 // theme_demos): page at demos/tumbling-box/index.html with
 // engine.js/physics.js/vendor copied alongside.
-const site = mkdtempSync(join(tmpdir(), 'lumen-tumbling-site-'));
+const site = mkdtempSync(join(tmpdir(), 'candela-tumbling-site-'));
 const demoDir = join(site, 'demos', 'tumbling-box');
 cpSync(join(root, 'apps/web/tumbling-box-demo.html'),
   join(demoDir, 'index.html'), { recursive: true });
@@ -47,7 +47,7 @@ try {
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
   await page.goto(record.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  const state = () => page.evaluate(() => window.__lumenTumbling);
+  const state = () => page.evaluate(() => window.__candelaTumbling);
   const waitFor = (fn, timeout = 30000) =>
     page.waitForFunction(fn, { timeout, polling: 100 });
   // Observation-window waits (#244 S6): wait for the asserted state
@@ -58,7 +58,7 @@ try {
   };
 
   // Leg 1: default drop — tilted, spins, tumbles, settles flat.
-  await waitFor(() => window.__lumenTumbling?.proof?.settled === true);
+  await waitFor(() => window.__candelaTumbling?.proof?.settled === true);
   let r = await state();
   record.legs.default = { lane: r.lane, proof: r.proof,
     main: { position: r.main.position, eulerDeg: r.main.eulerDeg,
@@ -76,7 +76,7 @@ try {
 
   // Pixels: lit scene draws; gradient levels (dither, no banding).
   const pixels = await page.evaluate(async () => {
-    const { px, width, height } = await window.__lumenSample();
+    const { px, width, height } = await window.__candelaSample();
     let nonBg = 0;
     const colors = new Set();
     for (let i = 0; i < px.length; i += 4) {
@@ -111,7 +111,7 @@ try {
     fail(`live friction=${r.main.friction} != 0.1`);
   const dropsBefore = r.dropCount;
   await page.click('#drop');
-  await waitFor(() => window.__lumenTumbling.proof.startEuler !== null);
+  await waitFor(() => window.__candelaTumbling.proof.startEuler !== null);
   r = await state();
   record.legs.redrop = { dropCount: r.dropCount,
     startEuler: r.proof.startEuler };
@@ -129,16 +129,16 @@ try {
     set('angle', 25); set('spin', 2);
   });
   await page.click('#drop');
-  await waitFor(() => window.__lumenTumbling.proof.settled === true);
+  await waitFor(() => window.__candelaTumbling.proof.settled === true);
 
   // Leg 3: Add a box x3 — stacks and rests stably, none sink.
   await page.click('#add');
-  await waitFor(() => window.__lumenTumbling.boxCount === 2);
+  await waitFor(() => window.__candelaTumbling.boxCount === 2);
   await page.click('#add');
-  await waitFor(() => window.__lumenTumbling.boxCount === 3);
+  await waitFor(() => window.__candelaTumbling.boxCount === 3);
   await page.click('#add');
-  await waitFor(() => window.__lumenTumbling.boxCount === 4);
-  await waitForState(() => window.__lumenTumbling.main.speed < 0.5);
+  await waitFor(() => window.__candelaTumbling.boxCount === 4);
+  await waitForState(() => window.__candelaTumbling.main.speed < 0.5);
   r = await state();
   record.legs.stack = { boxCount: r.boxCount,
     mainY: r.main.position[1], mainSpeed: r.main.speed };
@@ -147,14 +147,14 @@ try {
 
   // Leg 4: Clear resets to the single main box.
   await page.click('#clear');
-  await waitFor(() => window.__lumenTumbling.boxCount === 1);
+  await waitFor(() => window.__candelaTumbling.boxCount === 1);
   record.legs.clear = { boxCount: (await state()).boxCount };
 
   // Leg 5: revolute pin — attach point stays at the anchor while
   // the box swings (orientation changes).
   await page.click('[data-joint="revolute"]');
-  await waitForState(() => window.__lumenTumbling.proof.rotated === true &&
-    window.__lumenTumbling.jointStats.maxDist > 0);
+  await waitForState(() => window.__candelaTumbling.proof.rotated === true &&
+    window.__candelaTumbling.jointStats.maxDist > 0);
   r = await state();
   record.legs.revolute = { jointStats: r.jointStats,
     eulerDeg: r.main.eulerDeg, position: r.main.position };
@@ -166,7 +166,7 @@ try {
   // Leg 6: spring — anchor distance oscillates around rest length.
   await page.click('[data-joint="spring"]');
   await waitForState(() => {
-    const j = window.__lumenTumbling.jointStats;
+    const j = window.__candelaTumbling.jointStats;
     return j.maxDist - j.minDist > 0.25;
   });
   r = await state();
@@ -176,7 +176,7 @@ try {
 
   // Leg 7: rope — never exceeds length, goes slack at some point.
   await page.click('[data-joint="rope"]');
-  await waitForState(() => window.__lumenTumbling.jointStats.minDist < 1.6);
+  await waitForState(() => window.__candelaTumbling.jointStats.minDist < 1.6);
   r = await state();
   record.legs.rope = { jointStats: r.jointStats };
   if (!(r.jointStats.maxDist <= 1.9 + 0.08))

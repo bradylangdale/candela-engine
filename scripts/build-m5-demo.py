@@ -2,7 +2,7 @@
 """Generate apps/web/m5-demo.html (#202 M5 dynamic-lighting demo).
 
 Same pattern as scripts/build-m4-demo.py: the page's worker twin
-embeds LUMEN_PYTHON_PRELUDE verbatim from
+embeds CANDELA_PYTHON_PRELUDE verbatim from
 packages/python-bridge/src/worker-source.ts (JSON-escaped), so the
 demo can never drift from the bridge prelude the tests prove. The
 editor's default script is examples/m5-dynamic-lighting.py,
@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ws = (ROOT / "packages/python-bridge/src/worker-source.ts").read_text()
-start = ws.index("LUMEN_PYTHON_PRELUDE = `") + len("LUMEN_PYTHON_PRELUDE = `")
+start = ws.index("CANDELA_PYTHON_PRELUDE = `") + len("CANDELA_PYTHON_PRELUDE = `")
 end = ws.index("\n`;", start)
 prelude = ws[start:end]
 bstart = ws.index("PHYSICS_BACKEND_JS = `") + len("PHYSICS_BACKEND_JS = `")
@@ -30,17 +30,17 @@ TEMPLATE = r"""<!doctype html>
      page; createEngineRenderer picks WebGPU/WebGL2 (?api= forces
      a lane, default WebGL2 like the other migrated demos). Scene
      (ground + boxes) lit by
-     a point light driven from Python through lumen.light; the
+     a point light driven from Python through candela.light; the
      script in the editor runs in the Pyodide v0.27.4 worker
      (prelude embedded verbatim from
      packages/python-bridge/src/worker-source.ts, default script
      verbatim from examples/m5-dynamic-lighting.py). Run/Re-run
      clears the previous run's handlers + spawned objects and
      resets the light before executing. The default script drops
-     a physics box (lumen.physics.add_body) onto a fixed floor
+     a physics box (candela.physics.add_body) onto a fixed floor
      body; dynamic bodies are drawn at their body positions.
-     Contract: window.__lumenM5
-     (+ window.__lumen, M5_JSON line in #out) reports ok, lane,
+     Contract: window.__candelaM5
+     (+ window.__candela, M5_JSON line in #out) reports ok, lane,
      boxCount, physics fall/settle proof, light state +
      lightMoved animation proof, the
      deliberate error case, runCount and lastError; published only
@@ -50,7 +50,7 @@ TEMPLATE = r"""<!doctype html>
      shell precache). Regenerate: python3 scripts/build-m5-demo.py -->
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lumen M5 — dynamic lighting + Python (#202)</title>
+<title>Candela M5 — dynamic lighting + Python (#202)</title>
 <style>
 body{font:14px/1.5 system-ui;margin:0;background:#0d1117;color:#e6edf3}
 main{max-width:960px;margin:0 auto;padding:1rem}
@@ -67,10 +67,10 @@ pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-
 </style></head>
 <body>
 <main>
-<h1>Lumen M5 — dynamic lighting + editable Python</h1>
+<h1>Candela M5 — dynamic lighting + editable Python</h1>
 <p>The box drops under real physics and the light orbiting it is driven
-from the Python script below (<code>lumen.physics.add_body</code> +
-<code>lumen.light</code> in an <code>lumen.animate</code> handler, Pyodide
+from the Python script below (<code>candela.physics.add_body</code> +
+<code>candela.light</code> in an <code>candela.animate</code> handler, Pyodide
 worker). Edit the script — change the drop height, add more physics
 boxes, change the light — then hit <strong>Run / Re-run</strong>.
 Re-running clears the previous run's bodies, boxes and handlers first,
@@ -115,9 +115,9 @@ let py = null, loadMs = null, version = null;
 const loadedIds = new Set();
 let stdoutBuf = [];
 function reportState() {
-  const objects = JSON.parse(py.runPython("import json; json.dumps(lumen.scene.state())"));
-  const bodies = JSON.parse(py.runPython("import json; json.dumps(lumen.physics.state())"));
-  const light = JSON.parse(py.runPython("import json; json.dumps(lumen.light.state())"));
+  const objects = JSON.parse(py.runPython("import json; json.dumps(candela.scene.state())"));
+  const bodies = JSON.parse(py.runPython("import json; json.dumps(candela.physics.state())"));
+  const light = JSON.parse(py.runPython("import json; json.dumps(candela.light.state())"));
   return { objects, bodies, light };
 }
 async function init() {
@@ -128,7 +128,7 @@ async function init() {
   py.setStdout({ batched: (s) => stdoutBuf.push(s) });
   py.setStderr({ batched: (s) => stdoutBuf.push(s) });
   const physics = await import(PHYSICS_URL);
-  py.globals.set('_lumen_physics_backend', createPhysicsBackend(physics.PhysicsWorld));
+  py.globals.set('_candela_physics_backend', createPhysicsBackend(physics.PhysicsWorld));
   py.runPython(PRELUDE);
   ready = true;
   for (const e of queue) void handle(e);
@@ -158,7 +158,7 @@ async function handle(e) {
     }
     if (kind === 'tick') {
       stdoutBuf = [];
-      const raw = await py.runPythonAsync("import json; json.dumps(lumen._tick(" + JSON.stringify(Number(e.data.dt) || 1/60) + "))");
+      const raw = await py.runPythonAsync("import json; json.dumps(candela._tick(" + JSON.stringify(Number(e.data.dt) || 1/60) + "))");
       const tick = JSON.parse(String(raw));
       const s = reportState();
       postMessage({ id, ok: true, tickCount: tick.tickCount,
@@ -166,7 +166,7 @@ async function handle(e) {
       return;
     }
     if (kind === 'clear-handlers') {
-      await py.runPythonAsync('lumen._clear_handlers()');
+      await py.runPythonAsync('candela._clear_handlers()');
       postMessage({ id, ok: true }); return;
     }
     postMessage({ id, ok: false, error: 'unknown kind: ' + kind });
@@ -213,8 +213,8 @@ function syncReport() {
   report.tickCount = tickCount;
   report.lastError = lastError;
   if (published) {
-    window.__lumenM5 = report;
-    window.__lumen = { ok: report.ok, frame: report.frame,
+    window.__candelaM5 = report;
+    window.__candela = { ok: report.ok, frame: report.frame,
       drawCalls: report.drawCalls, lane: report.lane,
       error: report.error, m5: report };
   }
@@ -250,7 +250,7 @@ let renderer = null;
 try {
   renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   report.lane = renderer.backend;
-  window.__lumenSample = () => renderer.sample();
+  window.__candelaSample = () => renderer.sample();
 } catch (e) {
   const msg = String(e && e.message || e);
   report.error = msg; published = true; syncReport();
@@ -333,11 +333,11 @@ function render() {
 
 // --- Run / re-run ---
 const RESET_SRC = [
-  'lumen.scene.clear()',
-  'lumen.physics.clear()',
-  'lumen.light.set_intensity(1.0)',
-  'lumen.light.set_color((1.0, 1.0, 1.0))',
-  'lumen.light.set_position((0.0, 2.0, 0.0))',
+  'candela.scene.clear()',
+  'candela.physics.clear()',
+  'candela.light.set_intensity(1.0)',
+  'candela.light.set_color((1.0, 1.0, 1.0))',
+  'candela.light.set_position((0.0, 2.0, 0.0))',
 ].join('\n');
 async function runScript(source) {
   if (running) return { ok: false, error: 'already running' };

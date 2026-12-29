@@ -37,9 +37,9 @@ ADR-002).
 ## HTML spikes (`spikes/m0/`)
 
 - No build step, raw APIs only (WebGPU / WebGL2 / Pyodide as-is).
-- Machine-readable result: a `window.__lumen*__` global plus a final
-  `*_JSON` line printed in-page (e.g. `__lumenCapabilities__` +
-  `CAPABILITIES_JSON`, `__lumenPerf__` + `PERF_JSON`).
+- Machine-readable result: a `window.__candela*__` global plus a final
+  `*_JSON` line printed in-page (e.g. `__candelaCapabilities__` +
+  `CAPABILITIES_JSON`, `__candelaPerf__` + `PERF_JSON`).
 - Human-readable log goes to the in-page `#out` element only.
 - A probe that throws must not blank the page: catch per-probe and
   record `present: false` / `error` in the result object.
@@ -60,7 +60,7 @@ ADR-002).
 - [ ] `pnpm lint` and `pnpm typecheck` pass on the head commit (CI green)
 - [ ] Naming / casing follows this file; no bare `any`; no new
       non-stdlib Python import without justification
-- [ ] Spike PRs publish `window.__lumen*__` + `*_JSON` and log to `#out`
+- [ ] Spike PRs publish `window.__candela*__` + `*_JSON` and log to `#out`
 - [ ] PR body records what changed, how it was verified (real output),
       and the tier/platform proven
 - [ ] No scope creep beyond the issue's acceptance criteria

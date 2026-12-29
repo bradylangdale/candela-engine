@@ -1,6 +1,8 @@
 # Project management
 
-Setup: GitHub only — repo `lumen-engine`, Issues, Projects board,
+Setup: GitHub only — repo `bradylangdale/lumen-engine` (→
+`candela-engine` when Brady renames it in Settings, #266), Issues,
+Projects board,
 Milestones (M0–M6), labels, and Actions CI. `docs/` is the narrative
 source of truth; GitHub is the task source of truth. No external
 PM tool until team > 1.

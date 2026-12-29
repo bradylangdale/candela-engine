@@ -10,9 +10,9 @@
 //   3. Serve ONLY the staged dist tree (never the repo root — serving
 //      the root masked the sibling 404s on head c7312f5) and load
 //      /demo.html + /m4-demo.html at their bundled paths. demo must
-//      paint with the __lumen contract (frame>=30, fps>0,
+//      paint with the __candela contract (frame>=30, fps>0,
 //      drawCalls===4, triangles===3952, ok===true) and m4 must report
-//      __lumenPython ok with warm Pyodide <2s, bodies moving/colliding,
+//      __candelaPython ok with warm Pyodide <2s, bodies moving/colliding,
 //      light ticks/toggles, reload handler count 1, and no 404s
 //      (except demo's first-try ../../packages/... .gltf/.bin misses,
 //      which the sibling fallback then resolves — triangles prove it).
@@ -30,7 +30,7 @@ const out = process.argv.includes('--out')
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const srcTauri = join(root, 'apps', 'desktop', 'src-tauri');
 const dist = stageDist(root);
-const record = { ok: false, failures: [], config: null, lumen: null, python: null,
+const record = { ok: false, failures: [], config: null, candela: null, python: null,
   startupMs: null, pyodideWarmMs: null, dist };
 const fail = (msg) => record.failures.push(msg);
 
@@ -89,22 +89,22 @@ try {
     page.on('response', (r) => { if (r.url().startsWith(base) && r.status() >= 400 && isFatalRequest(r.url())) badRequests.push(`${r.url()} HTTP ${r.status()}`); });
     const t0 = Date.now();
     await page.goto(`${base}/demo.html`, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await page.waitForFunction(() => window.__lumenFrame >= 30, { timeout: 60000 });
+    await page.waitForFunction(() => window.__candelaFrame >= 30, { timeout: 60000 });
     record.startupMs = Date.now() - t0;
-    const lumen = await page.evaluate(() => window.__lumen);
-    record.lumen = lumen;
-    if (!(lumen?.fps > 0)) fail(`demo fps=${lumen?.fps} not >0`);
-    if (lumen?.drawCalls !== 4) fail(`demo drawCalls=${lumen?.drawCalls} != 4`);
-    if (lumen?.triangles !== 3952) fail(`demo triangles=${lumen?.triangles} != 3952`);
-    if (lumen?.ok !== true) fail(`demo ok=${lumen?.ok} != true (error=${lumen?.error ?? 'none'})`);
+    const candela = await page.evaluate(() => window.__candela);
+    record.candela = candela;
+    if (!(candela?.fps > 0)) fail(`demo fps=${candela?.fps} not >0`);
+    if (candela?.drawCalls !== 4) fail(`demo drawCalls=${candela?.drawCalls} != 4`);
+    if (candela?.triangles !== 3952) fail(`demo triangles=${candela?.triangles} != 3952`);
+    if (candela?.ok !== true) fail(`demo ok=${candela?.ok} != true (error=${candela?.error ?? 'none'})`);
     await page.close();
     const m4 = await browser.newPage();
     m4.on('pageerror', (e) => fail(`m4 pageerror: ${e.message}`));
     m4.on('requestfailed', (r) => { if (r.url().startsWith(base) && isFatalRequest(r.url())) badRequests.push(`${r.url()} (${r.failure()?.errorText || 'failed'})`); });
     m4.on('response', (r) => { if (r.url().startsWith(base) && r.status() >= 400 && isFatalRequest(r.url())) badRequests.push(`${r.url()} HTTP ${r.status()}`); });
     await m4.goto(`${base}/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: 120000 });
-    await m4.waitForFunction(() => window.__lumenPython !== undefined, { timeout: 120000 });
-    const r = await m4.evaluate(() => window.__lumenPython);
+    await m4.waitForFunction(() => window.__candelaPython !== undefined, { timeout: 120000 });
+    const r = await m4.evaluate(() => window.__candelaPython);
     record.python = r;
     record.pyodideWarmMs = typeof r?.warmLoadMs === 'number' ? r.warmLoadMs : null;
     if (r?.ok !== true) fail(`m4 ok=${r?.ok}`);
@@ -146,5 +146,5 @@ finally { server.close(); }
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2));
 console.log(JSON.stringify({ ok: record.ok, failures: record.failures, startupMs: record.startupMs,
-  pyodideWarmMs: record.pyodideWarmMs, lumen: record.lumen, python: record.python }, null, 2));
+  pyodideWarmMs: record.pyodideWarmMs, candela: record.candela, python: record.python }, null, 2));
 process.exit(record.ok ? 0 : 1);

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // M4-4 (#179) demo-gate proof: drives apps/web/m4-demo.html on the
 // WebGL2/SwiftShader launch profile (scripts/harness.mjs) and asserts
-// the __lumenPython contract: Pyodide loaded, physics sandbox bodies
+// the __candelaPython contract: Pyodide loaded, physics sandbox bodies
 // move with real collision/contact-force counts, the light ramps and
 // toggles from Python, a hot reload leaves exactly one handler set,
 // per-tick overhead < 1 ms, warm second load reported, error drain
@@ -42,9 +42,9 @@ const fail = (msg) => record.failures.push(msg);
 const browser = await puppeteer.launch(launchOptions(profile));
 try {
   const page = await browser.newPage();
-  // Offline/sandboxed runners: LUMEN_PYODIDE_DIR points at a local
+  // Offline/sandboxed runners: CANDELA_PYODIDE_DIR points at a local
   // pyodide npm package; CDN requests are served from it (#217).
-  const pyodideDir = process.env.LUMEN_PYODIDE_DIR;
+  const pyodideDir = process.env.CANDELA_PYODIDE_DIR;
   if (pyodideDir) {
     await page.setRequestInterception(true);
     page.on('request', (req) => {
@@ -65,8 +65,8 @@ try {
     });
   }
   await page.goto(`${base}/apps/web/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-  await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
-  record.report = await page.evaluate(() => window.__lumenPython);
+  await page.waitForFunction(() => window.__candelaPython !== undefined, { timeout: timeoutMs });
+  record.report = await page.evaluate(() => window.__candelaPython);
   const r = record.report ?? {};
   if (r.ok !== true) fail(`ok=${r.ok}`);
   if (!(typeof r.loadMs === 'number' && r.loadMs > 0)) fail(`loadMs=${r.loadMs}`);

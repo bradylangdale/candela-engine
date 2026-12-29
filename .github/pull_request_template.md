@@ -11,4 +11,4 @@
 ## Standards
 
 - [ ] Read and followed [`docs/CODING-STANDARDS.md`](../docs/CODING-STANDARDS.md) — `pnpm lint` + `pnpm typecheck` green; reviewer `Approved:` means these were checked
-- [ ] Spike PRs: publishes `window.__lumen*__` + `*_JSON`, logs to `#out`
+- [ ] Spike PRs: publishes `window.__candela*__` + `*_JSON`, logs to `#out`

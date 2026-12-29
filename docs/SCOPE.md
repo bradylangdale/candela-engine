@@ -4,7 +4,7 @@
 
 Game/3D tools force a fork: WebGL engines are fast but lighting looks
 flat and scripting is bolted-on JS; desktop engines (Unity/Unreal) are
-heavy, closed, and not browser-native. Lumen aims at a small engine
+heavy, closed, and not browser-native. Candela aims at a small engine
 where **lighting is the headline** and **Python is a first-class
 language**, with a single build that runs everywhere a browser does
 plus native shells.
@@ -73,7 +73,8 @@ Stretch (post-v1): compute GI pass, editor MVP, iOS, audio.
 
 ## Open questions (owner: Brady)
 
-1. Name: `lumen-engine` (working) — keep, or rename?
+1. Name: **Candela** (decided 2026-12-29, #266; repo rename
+   `lumen-engine` → `candela-engine` is Brady's Settings step).
 2. Python first: Pyodide (real CPython, heavy) vs MicroPython (light,
    subset)? Recommendation: Pyodide.
 3. Desktop shell: Tauri (Rust, ~10 MB) vs Electron (Node, heavier,

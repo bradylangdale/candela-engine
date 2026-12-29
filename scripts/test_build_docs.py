@@ -57,7 +57,7 @@ class TestBuildDocs(unittest.TestCase):
                         (built.parent / "shared.js").exists(),
                         f"{dest} imports ./shared.js but no sibling copy",
                     )
-                self.assertIn("window.__lumenInitError", text, f"{dest} lacks error handler")
+                self.assertIn("window.__candelaInitError", text, f"{dest} lacks error handler")
 
 
 if __name__ == "__main__":

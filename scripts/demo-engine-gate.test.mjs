@@ -8,7 +8,7 @@ import { checkDemo, discoverDemos, EXEMPT, RAW_LANE } from './demo-engine-gate.m
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const CLEAN = `import { createEngineRenderer } from './engine.js';\n`;
-const WITH_BACKEND = `${CLEAN}const _LumenPhysics = createPhysicsBackend();\n`;
+const WITH_BACKEND = `${CLEAN}const _CandelaPhysics = createPhysicsBackend();\n`;
 
 test('discovery finds every apps/web/*.html, sorted, no manual list', () => {
   const found = discoverDemos();
@@ -58,7 +58,7 @@ test('RAW_LANE patterns are exported and non-empty', () => {
 });
 
 test('Python prelude without Rapier backend fails (#217)', () => {
-  const bad = checkDemo('apps/web/x.html', `${CLEAN}const _LumenPhysics = {};`);
+  const bad = checkDemo('apps/web/x.html', `${CLEAN}const _CandelaPhysics = {};`);
   assert.match(bad[0], /Rapier backend/);
   assert.deepEqual(checkDemo('apps/web/x.html', WITH_BACKEND), []);
 });

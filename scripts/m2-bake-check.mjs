@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // M2-5 headless proof (#146): drives apps/web/m2-bake-demo.html on
 // the WebGL2/SwiftShader lane and the WebGPU/SwiftShader lane.
-// Asserts the __lumen contract (frame>=30, drawCalls==1,
+// Asserts the __candela contract (frame>=30, drawCalls==1,
 // triangles==12, glError null, bake flag), the baked manifest
 // contract (version 1, 4 probes, 6 cascades, checksum ok, up >
 // down irradiance), and the on-disk bake JSON itself (payload
@@ -51,26 +51,26 @@ function checkBakeJson(entry) {
 }
 
 async function runLane(browser, api, timeout) {
-  const entry = { api, ok: false, failures: [], lumen: null, bake: null, bakeJson: null };
+  const entry = { api, ok: false, failures: [], candela: null, bake: null, bakeJson: null };
   const page = await browser.newPage();
   try {
     await page.goto(`${base}/apps/web/m2-bake-demo.html${api === 'webgpu' ? '?api=webgpu' : ''}`, { waitUntil: 'domcontentloaded', timeout });
-    await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout }, minFrames);
-    entry.lumen = await page.evaluate(() => window.__lumen);
-    entry.bake = await page.evaluate(() => window.__lumenBake);
-    const L = entry.lumen || {};
+    await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout }, minFrames);
+    entry.candela = await page.evaluate(() => window.__candela);
+    entry.bake = await page.evaluate(() => window.__candelaBake);
+    const L = entry.candela || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (L.drawCalls !== 1) entry.failures.push(`drawCalls=${L.drawCalls} != 1`);
     if (L.triangles !== 12) entry.failures.push(`triangles=${L.triangles} != 12`);
     if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);
     if (L.bake !== true) entry.failures.push('bake flag not set');
     const B = entry.bake || {};
-    if (B.version !== 1) entry.failures.push(`__lumenBake version=${B.version} != 1`);
-    if (B.probeCount !== 4) entry.failures.push(`__lumenBake probeCount=${B.probeCount} != 4`);
-    if (B.cascadeCount !== 6) entry.failures.push(`__lumenBake cascadeCount=${B.cascadeCount} != 6`);
-    if (B.checksumOk !== true) entry.failures.push('__lumenBake checksumOk not true');
+    if (B.version !== 1) entry.failures.push(`__candelaBake version=${B.version} != 1`);
+    if (B.probeCount !== 4) entry.failures.push(`__candelaBake probeCount=${B.probeCount} != 4`);
+    if (B.cascadeCount !== 6) entry.failures.push(`__candelaBake cascadeCount=${B.cascadeCount} != 6`);
+    if (B.checksumOk !== true) entry.failures.push('__candelaBake checksumOk not true');
     const up = B.upIrradiance, down = B.downIrradiance;
-    if (!up || !down) entry.failures.push('__lumenBake up/down irradiance missing');
+    if (!up || !down) entry.failures.push('__candelaBake up/down irradiance missing');
     else if (!(up[0] > down[0] && up[1] > down[1] && up[2] > down[2]))
       entry.failures.push(`up ${up} not > down ${down}`);
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }

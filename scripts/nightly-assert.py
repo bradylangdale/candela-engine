@@ -11,9 +11,9 @@ gfxinfo aggregate format (Android 14, API 34):
     90th percentile: 34ms
     Draw calls: 1234            (present on some builds; optional here)
 fps is derived from the 90th-percentile frame time: fps = 1000 / p90_ms.
-The probe page has no __lumen*__ contract (it publishes
-window.__lumenCapabilities__ / CAPABILITIES_JSON in #out); the demo page
-publishes window.__lumen / __lumenFps / __lumenDrawCalls every frame and
+The probe page has no __candela*__ contract (it publishes
+window.__candelaCapabilities__ / CAPABILITIES_JSON in #out); the demo page
+publishes window.__candela / __candelaFps / __candelaDrawCalls every frame and
 DEMO_JSON/PERF_JSON at frame 30. In the emulator there is no DOM access
 via adb, so the nightly asserts the gfxinfo frame/draw-call counters
 that the page's rAF loop drives, and uploads the raw dumps for review.

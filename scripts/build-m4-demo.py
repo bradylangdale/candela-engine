@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate apps/web/m4-demo.html (#179 M4 demo gate).
 
-The page's worker twin embeds LUMEN_PYTHON_PRELUDE verbatim from
+The page's worker twin embeds CANDELA_PYTHON_PRELUDE verbatim from
 packages/python-bridge/src/worker-source.ts (JSON-escaped), so the
 demo can never drift from the bridge prelude the tests prove.
 Regenerate with:  python3 scripts/build-m4-demo.py
@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ws = (ROOT / "packages/python-bridge/src/worker-source.ts").read_text()
-start = ws.index("LUMEN_PYTHON_PRELUDE = `") + len("LUMEN_PYTHON_PRELUDE = `")
+start = ws.index("CANDELA_PYTHON_PRELUDE = `") + len("CANDELA_PYTHON_PRELUDE = `")
 end = ws.index("\n`;", start)
 prelude = ws[start:end]
 bstart = ws.index("PHYSICS_BACKEND_JS = `") + len("PHYSICS_BACKEND_JS = `")
@@ -26,15 +26,15 @@ html = f"""<!doctype html>
      packages/python-bridge/src/worker-source.ts), ticks physics, reads
      demo_report() back, then hot-reloads the physics example
      (clear-handlers + unique loadId) and proves the second version's
-     handlers only. Contract: window.__lumenPython reports ok, worker
+     handlers only. Contract: window.__candelaPython reports ok, worker
      loadMs + warm second-load ms, version, physics + light reports,
      reload ticks, tick overhead, and the error drain. Regenerate:
      python3 scripts/build-m4-demo.py -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Lumen M4 — demo gate (#179)</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Candela M4 — demo gate (#179)</title>
 <style>body{{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}}pre{{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}}canvas{{border:1px solid #30363d;background:#111}}</style></head>
 <body>
-<h1>Lumen M4 — demo gate</h1>
-<p>Physics sandbox + light playground, both driven from Python through the <code>lumen</code> API (Pyodide v0.27.4 worker). Bodies drawn from physics readback below.</p>
+<h1>Candela M4 — demo gate</h1>
+<p>Physics sandbox + light playground, both driven from Python through the <code>candela</code> API (Pyodide v0.27.4 worker). Bodies drawn from physics readback below.</p>
 <canvas id="scene" width="480" height="270"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
@@ -56,9 +56,9 @@ const t0 = performance.now();
 let py = null, loadMs = null, version = null;
 const loadedIds = new Set();
 function reportState() {{
-  const objects = JSON.parse(py.runPython("import json; json.dumps(lumen.scene.state())"));
-  const physics = JSON.parse(py.runPython("import json; json.dumps(lumen.physics.state())"));
-  const light = JSON.parse(py.runPython("import json; json.dumps(lumen.light.state())"));
+  const objects = JSON.parse(py.runPython("import json; json.dumps(candela.scene.state())"));
+  const physics = JSON.parse(py.runPython("import json; json.dumps(candela.physics.state())"));
+  const light = JSON.parse(py.runPython("import json; json.dumps(candela.light.state())"));
   return {{ objects, physics, light }};
 }}
 async function init() {{
@@ -67,7 +67,7 @@ async function init() {{
   loadMs = Math.round(performance.now() - t0);
   version = py.versionString || py.version || '0.27.4';
   const physics = await import(PHYSICS_URL);
-  py.globals.set('_lumen_physics_backend', createPhysicsBackend(physics.PhysicsWorld));
+  py.globals.set('_candela_physics_backend', createPhysicsBackend(physics.PhysicsWorld));
   py.runPython(PRELUDE);
   ready = true;
   for (const e of queue) void handle(e);
@@ -97,7 +97,7 @@ async function handle(e) {{
       return;
     }}
     if (kind === 'tick') {{
-      const raw = await py.runPythonAsync("import json; json.dumps(lumen._tick(" + JSON.stringify(Number(e.data.dt) || 1/60) + "))");
+      const raw = await py.runPythonAsync("import json; json.dumps(candela._tick(" + JSON.stringify(Number(e.data.dt) || 1/60) + "))");
       const tick = JSON.parse(String(raw));
       const s = reportState();
       postMessage({{ id, ok: true, tickCount: tick.tickCount, overheadMs: tick.overheadMs, physics: s.physics, light: s.light }});
@@ -105,11 +105,11 @@ async function handle(e) {{
     }}
     if (kind === 'event') {{
       const payloadPy = e.data.payload === null || e.data.payload === undefined ? 'None' : JSON.stringify(e.data.payload);
-      const raw = await py.runPythonAsync("import json; json.dumps({{ 'handlerCount': lumen.input.emit(" + JSON.stringify(e.data.name) + ", " + payloadPy + ")}})");
+      const raw = await py.runPythonAsync("import json; json.dumps({{ 'handlerCount': candela.input.emit(" + JSON.stringify(e.data.name) + ", " + payloadPy + ")}})");
       postMessage({{ id, ok: true, handlerCount: JSON.parse(String(raw)).handlerCount }});
       return;
     }}
-    if (kind === 'clear-handlers') {{ await py.runPythonAsync('lumen._clear_handlers()'); postMessage({{ id, ok: true }}); return; }}
+    if (kind === 'clear-handlers') {{ await py.runPythonAsync('candela._clear_handlers()'); postMessage({{ id, ok: true }}); return; }}
     postMessage({{ id, ok: false, error: 'unknown kind: ' + kind }});
   }} catch (err) {{ postMessage({{ id, ok: false, error: String(err && err.message || err) }}); }}
 }}
@@ -124,7 +124,7 @@ worker.onerror = (e) => {{ errors.push(e.message || 'worker error'); for (const 
 const send = (msg) => new Promise((resolve) => {{ const id = nextId(); pending.set(id, resolve); worker.postMessage({{ ...msg, id }}); }});
 
 const fetchText = async (url) => {{ const r = await fetch(url); if (!r.ok) throw new Error(`fetch ${{url}}: HTTP ${{r.status}}`); return r.text(); }};
-const failEarly = (e) => {{ const msg = String(e && e.message || e); log('FAILED: ' + msg); window.__lumenPython = {{ ok: false, error: msg }}; window.__lumen = {{ ok: false, frame: 0, drawCalls: 0, fps: 0, lane: 'none', error: msg, python: window.__lumenPython }}; log('done'); }};
+const failEarly = (e) => {{ const msg = String(e && e.message || e); log('FAILED: ' + msg); window.__candelaPython = {{ ok: false, error: msg }}; window.__candela = {{ ok: false, frame: 0, drawCalls: 0, fps: 0, lane: 'none', error: msg, python: window.__candelaPython }}; log('done'); }};
 let physicsSrc, lightSrc;
 try {{
   physicsSrc = await fetchText('physics-sandbox.py');
@@ -237,8 +237,8 @@ try {{
 }}
 report.lane = lane; report.drawCalls = drawCalls; report.fps = fps;
 report.gpu = gpuInfo; report.gpuErrors = gpuErrors; report.canvasNonBgPixels = canvasNonBgPixels;
-window.__lumenPython = report;
-window.__lumen = {{ ok: report.ok, frame: 1, drawCalls, fps, lane, error: report.error ?? null, python: report }};
+window.__candelaPython = report;
+window.__candela = {{ ok: report.ok, frame: 1, drawCalls, fps, lane, error: report.error ?? null, python: report }};
 log('m4 gate:', report.ok ? `ok — physics ticks=${{physicsReport?.ticks}} collisions=${{physicsReport?.collisions}} light=${{JSON.stringify(lightReport?.light)}} reloadTicks=${{reloadReport?.ticks}} warmLoad=${{warmLoadMs}}ms` : 'FAILED');
 log('PYTHON_JSON: ' + JSON.stringify(report));
 log('done');

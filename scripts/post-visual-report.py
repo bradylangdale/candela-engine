@@ -10,7 +10,7 @@ base64 data URI renders as a dead link, not a picture
 (github/markup#270), and this instance has no REST issues/{n}/assets
 endpoint (404). Screenshots stay out of the repo either way. The
 data-URI fallback is used only when an upload fails or on --dry-run.
-Also reports diff ratio vs the <0.1% threshold and the __lumen
+Also reports diff ratio vs the <0.1% threshold and the __candela
 counters per lane.
 
 Usage:
@@ -125,11 +125,11 @@ def build_report(record, out_dir, uploader=None):
         lines.append("")
     for r in record.get("results", []):
         lines.append(f"### {r['name']} — {'PASS' if r['ok'] else 'FAIL'}")
-        lumen = r.get("lumen") or {}
+        candela = r.get("candela") or {}
         lines.append(
-            f"- __lumen: fps={lumen.get('fps')}, drawCalls={lumen.get('drawCalls')}, "
-            f"triangles={lumen.get('triangles')}, frame={lumen.get('frame')}, "
-            f"shadow={lumen.get('shadow')}"
+            f"- __candela: fps={candela.get('fps')}, drawCalls={candela.get('drawCalls')}, "
+            f"triangles={candela.get('triangles')}, frame={candela.get('frame')}, "
+            f"shadow={candela.get('shadow')}"
         )
         if r.get("diffRatio") is not None:
             lines.append(

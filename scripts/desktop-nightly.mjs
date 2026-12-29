@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Desktop nightly assertion (#46): drive apps/web/demo.html in headless
 // Chrome (SwiftShader on the runner) and read the page's debug contract.
-// window.__lumen is published every frame; wait until __lumenFrame >=
+// window.__candela is published every frame; wait until __candelaFrame >=
 // min-frames (default 30, the frame at which DEMO_JSON/PERF_JSON are
 // logged), then assert fps>0, drawCalls===4 and triangles===3952 — the
 // exact debug contract (main pass: box 12 + glTF quad 2 + ground 2;
@@ -32,22 +32,22 @@ try {
   const page = await browser.newPage();
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await page.waitForFunction(
-    (n) => window.__lumenFrame >= n,
+    (n) => window.__candelaFrame >= n,
     { timeout: timeoutMs },
     minFrames,
   );
-  const lumen = await page.evaluate(() => window.__lumen);
+  const candela = await page.evaluate(() => window.__candela);
   await page.screenshot({ path: 'desktop-nightly.png' });
-  const record = { url, minFrames, ...lumen, ok: false, failures: [] };
-  if (!lumen || lumen.frame < minFrames)
-    record.failures.push(`frames=${lumen?.frame} < min ${minFrames}`);
-  if (!lumen || !(lumen.fps > 0)) record.failures.push(`fps=${lumen?.fps} not >0`);
-  if (!lumen || !(lumen.drawCalls === 4))
-    record.failures.push(`drawCalls=${lumen?.drawCalls} != 4`);
-  if (!lumen || !(lumen.triangles === 3952))
-    record.failures.push(`triangles=${lumen?.triangles} != 3952`);
-  if (!lumen || lumen.ok !== true)
-    record.failures.push(`ok=${lumen?.ok} != true (error=${lumen?.error ?? 'none'})`);
+  const record = { url, minFrames, ...candela, ok: false, failures: [] };
+  if (!candela || candela.frame < minFrames)
+    record.failures.push(`frames=${candela?.frame} < min ${minFrames}`);
+  if (!candela || !(candela.fps > 0)) record.failures.push(`fps=${candela?.fps} not >0`);
+  if (!candela || !(candela.drawCalls === 4))
+    record.failures.push(`drawCalls=${candela?.drawCalls} != 4`);
+  if (!candela || !(candela.triangles === 3952))
+    record.failures.push(`triangles=${candela?.triangles} != 3952`);
+  if (!candela || candela.ok !== true)
+    record.failures.push(`ok=${candela?.ok} != true (error=${candela?.error ?? 'none'})`);
   record.ok = record.failures.length === 0;
   writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
   console.log(JSON.stringify(record));
