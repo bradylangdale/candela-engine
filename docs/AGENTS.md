@@ -14,6 +14,39 @@ split is by prompt (skills), not by login.
 | **PM** | Review board + issues against SCOPE/ARCHITECTURE/DECISIONS → triage, label, milestone, move Workflow cards; comment on issues after reviewer creates them; triage Brady's own issues; create issues from Brady's review comments; answer any `@lumen-pm` mention; opine on PRs (`PM opinion:`); final approver after reviewer `Approved:` — `gh pr review --approve` as `bradylangdale` (`PM approved:` body; PM only) unless unsure, then ask Brady | `lumen-pm` (`e4d03fb15f06`), every 15m, monitor-gated, attached to this session | `lumen-pm` |
 | **Brady** | Final approval only when PM is unsure: `gh pr review <n> --approve` (switch to `bradylangdale`) | — | — |
 
+## Issue ownership / claim protocol
+
+One owning agent per issue, claimed before any code. The signal
+is the `owner:<agent>` label plus a claim comment — assignee
+alone cannot distinguish agents, because PM, worker, and
+reviewer all post as `bradylangdale-agent` and Muse posts as
+`bradylangdale`.
+
+- **Owner labels:** exactly one of `owner:worker`, `owner:muse`,
+  `owner:brady`, `owner:pm`, or `owner:reviewer` per issue.
+  Unassigned (no owner label) means not-yet-dispatched.
+- **Filing does not claim.** The owner signals a claim before
+  writing code: a comment `Claim: <agent> — <branch/head or
+  plan>` (and/or a linked draft PR). Before starting, every
+  agent checks the owner label, any claim comment, and linked
+  PRs (`gh issue view` / `gh pr list`).
+- **Hard pre-flight stop:** no branch, no PR on an issue whose
+  owner label names another agent — full stop, regardless of
+  Ready status or idle time. A Ready card with `owner:muse`
+  is Muse's, not a free slot.
+- **Non-owner PRs:** PM closes a non-owner PR as duplicate on
+  sight rather than escalating a pick to Brady — ownership was
+  already decided, so there is no decision left for him. Brady
+  picks only when ownership itself was ambiguous or absent.
+- **Who claims:** worker claims by adding `owner:worker` +
+  claim comment; reviewer claims only review-leg issues;
+  Muse self-assigns only on Brady's direct direction or PM
+  assignment (owner label set by PM or Brady).
+- **Reassign / stale:** PM reassigns freely and records why
+  in a comment. A claim with no PR and no activity for 30
+  minutes is stale — PM may reassign or re-ping the owner. A
+  claim with an open PR is never stale until the PR closes.
+
 ## Mention convention
 
 Brady addresses work with a dual mention: `@bradylangdale-agent @<lumen-role>`, e.g. `@bradylangdale-agent @lumen-pm`.
