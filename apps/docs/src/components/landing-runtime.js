@@ -2,8 +2,8 @@
  * Shared runtime for the Candela landing embeds (#267).
  *
  * Palette is the approved mockup's pastel poster palette (muted
- * magenta #b83a6e, periwinkle #7d8cff, flame #ff7a3c, peach
- * #f6b97a, cream #f3ead8 on true black) — no saturated pink.
+ * magenta #b83a6e, periwinkle #7d8cff, horizon red #e63a4e, rose
+ * #f2a7c3, cream #f3ead8 on true black) — no saturated pink.
  * Every embed gets drag-orbit + wheel/pinch zoom cameras and the
  * real point-light cube shadow map (#250/#288) on its light.
  *

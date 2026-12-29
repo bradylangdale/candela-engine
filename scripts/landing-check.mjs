@@ -167,6 +167,15 @@ try {
         .getPropertyValue('--candela-magenta').trim(),
       periwinkleVar: getComputedStyle(document.documentElement)
         .getPropertyValue('--candela-periwinkle').trim(),
+      flameVar: getComputedStyle(document.documentElement)
+        .getPropertyValue('--candela-flame').trim(),
+      redVar: getComputedStyle(document.documentElement)
+        .getPropertyValue('--candela-red').trim(),
+      gradientVar: getComputedStyle(document.documentElement)
+        .getPropertyValue('--candela-gradient').trim(),
+      panelBgs: [...document.querySelectorAll(
+        '.candela-controls, .candela-readout, .candela-titlebar')]
+        .map((el) => getComputedStyle(el).backgroundColor),
       italics,
       title: document.title,
       bodyText: document.body.innerText,
@@ -194,6 +203,18 @@ try {
       audit.periwinkleVar === '#7d8cff',
     `magenta ${audit.magentaVar}, periwinkle ${audit.periwinkleVar}`);
 
+  check('red-to-blue palette, no orange accent',
+    audit.flameVar === '' && audit.redVar === '#e63a4e' &&
+      /#8ecfff/.test(audit.gradientVar) && /#e63a4e/.test(audit.gradientVar),
+    `flame '${audit.flameVar}', red ${audit.redVar}, gradient ${audit.gradientVar}`);
+  check('pitch black panels',
+    audit.panelBgs.length > 0 &&
+      audit.panelBgs.every((bg) => bg === 'rgb(0, 0, 0)'),
+    audit.panelBgs.join(' | '));
+  check('candle lingo kept to the tagline',
+    (audit.bodyText.match(/candle/gi) ?? []).length <= 3 &&
+      !/warm candle|wax/i.test(audit.bodyText),
+    `${(audit.bodyText.match(/candle/gi) ?? []).length} candle mentions`);
   check('no fictional commands in window headers',
     !/candela run|python3 scene/.test(audit.bodyText) &&
       audit.titlebars.every((s) => !s.startsWith('$')),

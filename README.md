@@ -1,5 +1,5 @@
 <!-- candela:hero:start -->
-<p align="center"><img src="apps/docs/public/logo.svg" width="112" height="112" alt="Candela candle logo"></p>
+<p align="center"><img src="apps/docs/public/logo.svg" width="112" height="112" alt="Candela point-source logo"></p>
 
 # CANDELA
 
@@ -10,7 +10,7 @@ A cross-platform 3D engine: **WebGPU/WebGL2**, real-time global
 illumination, Rapier physics, and **real Python scripting** — web,
 desktop, and mobile from one codebase. **v0.1**, all live below.
 
-Not a screenshot. Probes relight every frame as the candle orbits;
+Not a screenshot. Probes relight every frame as the light orbits;
 colour bleeding and shadows track the light. Drag to orbit, toggle
 GI/shadows off, compare.
 
@@ -36,8 +36,8 @@ box = candela.physics.add_body(
 candela.physics.add_body("sphere", [0.45], position=(1.6, 3.5, 0.0),
                          restitution=0.7)
 
-# One warm candle, orbiting. Edit the colour and hit Run.
-candela.light.set_color((1.0, 0.62, 0.32))
+# One point source, orbiting. Edit the colour and hit Run.
+candela.light.set_color((1.0, 0.42, 0.48))
 candela.light.set_intensity(2.6)
 
 _state = {"t": 0.0}
@@ -90,7 +90,7 @@ function frame(dt: number) {
     ],
     viewProj, cameraPosition: eye,
     clearColor: [0, 0, 0, 1], shading: "lit", ambient: 0.16,
-    light: { position: [3, 2.4, 0], color: [1, 0.66, 0.42],
+    light: { position: [3, 2.4, 0], color: [1, 0.42, 0.48],
              intensity: 2.6, shadow: true },
   });
 }
@@ -100,7 +100,7 @@ function frame(dt: number) {
 ## Light in a hall
 
 <!-- candela:atrium:start -->
-One warm light, every bounce. Toggle GI, shadows, and the
+One point source, every bounce. Toggle GI, shadows, and the
 stylized grade — watch the hall change.
 <!-- candela:atrium:end -->
 

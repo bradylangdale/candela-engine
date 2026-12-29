@@ -2,8 +2,9 @@
  *
  * Brand: true black, TRAPPIST-1e poster palette as approved in
  * the mockup — pastel/muted tones (indigo #232a6b, periwinkle
- * #7d8cff, muted magenta #b83a6e, flame #ff7a3c, peach #f6b97a,
- * cream #f3ead8), terminal chrome. No saturated pink.
+ * #7d8cff, muted magenta #b83a6e, horizon red #e63a4e, rose
+ * #f2a7c3, cream #f3ead8) on pitch black, red-to-blue gradients,
+ * terminal chrome. No orange, no saturated pink.
  * Type: JetBrains Mono everywhere at one consistent scale; the only
  * exception is the giant CANDELA wordmark in condensed poster caps.
  * No italics anywhere. Both Starlight themes resolve to the same
@@ -13,11 +14,13 @@
 :root[data-theme='light'] {
   --candela-black: #000000;
   --candela-indigo: #232a6b;
-  --candela-indigo-deep: #121633;
-  --candela-horizon: #f43a2e;
-  --candela-flame: #ff7a3c;
-  --candela-peach: #f6b97a;
-  --candela-gold: #f6b97a;
+  --candela-indigo-deep: #000000;
+  --candela-horizon: #e63a4e;
+  --candela-red: #e63a4e;
+  --candela-rose: #f2a7c3;
+  --candela-violet: #6e2a63;
+  --candela-gradient: linear-gradient(92deg, #8ecfff 0%, #7d8cff 30%, #b83a6e 68%, #e63a4e 100%);
+  --candela-gradient-v: linear-gradient(180deg, #000000 0%, #232a6b 34%, #6e2a63 58%, #b83a6e 78%, #e63a4e 100%);
   --candela-magenta: #b83a6e;
   --candela-pastel-pink: #f2a7a0;
   --candela-periwinkle: #7d8cff;
@@ -46,26 +49,26 @@
   --sl-color-bg: var(--candela-black);
   --sl-color-bg-nav: var(--candela-black);
   --sl-color-bg-sidebar: var(--candela-black);
-  --sl-color-bg-inline-code: var(--candela-indigo-deep);
+  --sl-color-bg-inline-code: #000000;
   --sl-color-bg-accent: var(--candela-magenta);
   --sl-color-text: var(--candela-paper);
-  --sl-color-text-accent: var(--candela-gold);
+  --sl-color-text-accent: var(--candela-rose);
   --sl-color-text-invert: var(--candela-black);
   --sl-color-accent-low: var(--candela-indigo);
-  --sl-color-accent: var(--candela-flame);
-  --sl-color-accent-high: var(--candela-gold);
+  --sl-color-accent: var(--candela-red);
+  --sl-color-accent-high: var(--candela-rose);
   --sl-color-white: var(--candela-paper);
   --sl-color-gray-1: #e6e1ff;
   --sl-color-gray-2: var(--candela-muted);
   --sl-color-gray-3: #8f96c4;
   --sl-color-gray-4: #5a619e;
   --sl-color-gray-5: var(--candela-line);
-  --sl-color-gray-6: var(--candela-indigo-deep);
-  --sl-color-gray-7: #07091c;
+  --sl-color-gray-6: #000000;
+  --sl-color-gray-7: #000000;
   --sl-color-black: var(--candela-black);
   --sl-color-hairline: var(--candela-line);
   --sl-color-hairline-light: var(--candela-line);
-  --sl-color-hairline-shade: var(--candela-indigo-deep);
+  --sl-color-hairline-shade: #000000;
   --sl-shadow-sm: none;
   --sl-shadow-md: none;
   --sl-shadow-lg: none;
@@ -98,8 +101,9 @@ body::after {
   bottom: 0;
   z-index: 60;
   padding: 0.3rem 0.75rem;
-  background: var(--candela-indigo-deep);
-  border-top: 1px solid var(--candela-periwinkle);
+  background: #000000;
+  border-top: 2px solid transparent;
+  border-image: var(--candela-gradient) 1;
   color: var(--candela-periwinkle);
   font-family: var(--sl-font);
   font-size: var(--sl-text-xs);
@@ -132,12 +136,12 @@ header.header {
 }
 
 .sl-markdown-content a:hover {
-  color: var(--candela-gold);
+  color: var(--candela-rose);
 }
 
 .sl-markdown-content code {
   font-family: var(--sl-font-mono);
-  color: var(--candela-gold);
+  color: var(--candela-rose);
 }
 
 .sl-markdown-content pre,
@@ -170,7 +174,7 @@ header.header {
 }
 
 .hero .tagline {
-  color: var(--candela-gold);
+  color: var(--candela-rose);
   font-size: var(--sl-text-lg);
 }
 
@@ -181,9 +185,9 @@ header.header {
 }
 
 .hero .actions a.primary {
-  background: var(--candela-flame);
-  border-color: var(--candela-flame);
-  color: #000000;
+  background: var(--candela-gradient);
+  border-color: transparent;
+  color: #ffffff;
 }
 
 /* ---------- Landing components ---------- */
@@ -201,9 +205,9 @@ header.header {
     radial-gradient(1px 1px at 45% 26%, #aab6ff 50%, transparent 51%),
     radial-gradient(1px 1px at 5% 42%, #ffffff 50%, transparent 51%),
     radial-gradient(1px 1px at 94% 48%, #cfd6ff 50%, transparent 51%),
-    linear-gradient(180deg, #07091c 0%, var(--candela-indigo) 30%,
-      #6e2a63 52%, var(--candela-magenta) 68%,
-      var(--candela-horizon) 84%, var(--candela-flame) 100%);
+    linear-gradient(180deg, #000000 0%, var(--candela-indigo) 30%,
+      var(--candela-violet) 52%, var(--candela-magenta) 72%,
+      var(--candela-horizon) 100%);
   border: 1px solid var(--candela-line);
   overflow: hidden;
 }
@@ -243,9 +247,9 @@ header.header {
   line-height: 0.92;
   letter-spacing: 0.06em;
   text-align: center;
-  background: linear-gradient(92deg, var(--candela-periwinkle) 0%,
-    var(--candela-pastel-pink) 45%, var(--candela-peach) 78%,
-    var(--candela-flame) 100%);
+  background: linear-gradient(92deg, var(--candela-sky) 0%,
+    var(--candela-periwinkle) 28%, var(--candela-magenta) 62%,
+    var(--candela-horizon) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -294,7 +298,7 @@ header.header {
   align-items: center;
   gap: 0.45rem;
   padding: 0.45rem 0.75rem;
-  background: var(--candela-indigo-deep);
+  background: #000000;
   border-bottom: 1px solid var(--candela-line);
   font-size: var(--sl-text-xs);
   color: var(--candela-muted);
@@ -308,7 +312,7 @@ header.header {
 }
 
 .candela-titlebar .dot-r { background: var(--candela-horizon); }
-.candela-titlebar .dot-y { background: var(--candela-gold); }
+.candela-titlebar .dot-y { background: var(--candela-periwinkle); }
 .candela-titlebar .dot-g { background: var(--candela-magenta); }
 
 .candela-titlebar .path {
@@ -333,7 +337,7 @@ header.header {
   align-items: center;
   padding: 0.65rem 0.75rem;
   border-top: 1px solid var(--candela-line);
-  background: #05030f;
+  background: #000000;
 }
 
 .candela-controls button {
@@ -368,7 +372,7 @@ header.header {
 .candela-readout {
   padding: 0.55rem 0.75rem;
   border-top: 1px solid var(--candela-line);
-  background: #05030f;
+  background: #000000;
   font-size: var(--sl-text-xs);
   line-height: 1.6;
   color: var(--candela-muted);
@@ -398,7 +402,7 @@ header.header {
 .candela-editor-wrap {
   position: relative;
   border-top: 1px solid var(--candela-line);
-  background: #030208;
+  background: #000000;
   min-width: 0;
 }
 
@@ -437,7 +441,7 @@ header.header {
   /* Text itself is transparent: the highlight layer behind shows
    * through, the caret and selection stay visible. */
   color: transparent;
-  caret-color: var(--candela-peach);
+  caret-color: var(--candela-rose);
   resize: vertical;
   overflow: auto;
 }
@@ -450,7 +454,7 @@ header.header {
   max-width: 100%;
   max-height: 24rem;
   overflow: auto;
-  background: #030208;
+  background: #000000;
   color: var(--candela-paper);
   border-top: 1px solid var(--candela-line);
 }
@@ -465,8 +469,8 @@ header.header {
  * the Python editor and the TypeScript listing. */
 .tok-kw { color: var(--candela-pastel-pink); font-weight: 700; }
 .tok-type { color: var(--candela-sky); }
-.tok-str { color: var(--candela-peach); }
-.tok-num { color: var(--candela-flame); }
+.tok-str { color: var(--candela-rose); }
+.tok-num { color: var(--candela-red); }
 .tok-fn { color: var(--candela-periwinkle); }
 .tok-prop { color: #d9a7c7; }
 .tok-com { color: #8f96c4; }
@@ -476,9 +480,9 @@ header.header {
   margin: 0;
   padding: 0.65rem 0.85rem;
   border-top: 1px solid var(--candela-line);
-  border-left: 3px solid var(--candela-flame);
-  background: #05030f;
-  color: var(--candela-gold);
+  border-left: 3px solid var(--candela-red);
+  background: #000000;
+  color: var(--candela-rose);
   font-family: var(--sl-font-mono);
   font-size: var(--sl-text-sm);
   white-space: pre-wrap;
@@ -487,7 +491,7 @@ header.header {
 
 .candela-output.error {
   border-left-color: var(--candela-horizon);
-  color: #ffb59d;
+  color: #f2a7c3;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -511,8 +515,8 @@ header.header {
   display: block;
   padding: 0.55rem 0.75rem;
   border-top: 1px solid var(--candela-line);
-  background: var(--candela-indigo-deep);
-  color: var(--candela-peach);
+  background: #000000;
+  color: var(--candela-rose);
   font-size: var(--sl-text-xs);
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -535,16 +539,16 @@ header.header {
 }
 .candela-edit-badge {
   padding: 0.15rem 0.55rem;
-  border: 1px solid var(--candela-flame);
-  background: var(--candela-flame);
-  color: #000000;
+  border: 1px solid transparent;
+  background: var(--candela-gradient);
+  color: #ffffff;
   letter-spacing: 0.04em;
 }
 .candela-caret {
   display: inline-block;
   width: 0.55em;
   height: 1.05em;
-  background: var(--candela-peach);
+  background: var(--candela-rose);
   animation: candela-blink 1.1s steps(1) infinite;
 }
 @keyframes candela-blink {
@@ -554,13 +558,36 @@ header.header {
   .candela-caret { animation: none; }
 }
 .candela-editor-wrap {
-  border-top: 2px solid var(--candela-flame);
-  box-shadow: inset 0 0 0 1px rgba(255, 122, 60, 0.35);
+  border-top: 2px solid transparent;
+  border-image: var(--candela-gradient) 1;
+  box-shadow: inset 0 0 0 1px rgba(184, 58, 110, 0.45);
 }
 .candela-editor { cursor: text; }
 .candela-controls button.candela-run {
-  background: var(--candela-flame);
-  border-color: var(--candela-flame);
-  color: #000000;
+  background: var(--candela-gradient);
+  border-color: transparent;
+  color: #ffffff;
   padding-inline: 1.4rem;
+}
+
+/* Red-to-blue gradient system on pitch black (#287 feedback). */
+.sl-markdown-content h2 {
+  background: var(--candela-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  width: fit-content;
+}
+.candela-controls button[aria-pressed='true'] {
+  background: var(--candela-gradient);
+  border-color: transparent;
+  color: #ffffff;
+}
+.candela-terminal {
+  border-top: 2px solid transparent;
+  border-image: var(--candela-gradient) 1;
+}
+header.header {
+  border-bottom: 2px solid transparent;
+  border-image: var(--candela-gradient) 1;
 }

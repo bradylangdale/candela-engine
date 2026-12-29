@@ -2,7 +2,7 @@
 /**
  * Atrium GI section (#267): a hall of columns and lintels built
  * from engine boxes, captured into the same SH2 probe grid as the
- * hero and lit by one warm source with the point-light shadow
+ * hero and lit by one point source with the point-light shadow
  * map (#250). Toggles: GI on/off (bounce vs direct only),
  * stylized on/off (mockup pastel grade vs natural stone/red/
  * green — flipping re-captures the probe grid in the new
@@ -19,7 +19,7 @@
     <span class="path">Atrium — live GI</span>
   </div>
   <canvas class="candela-canvas" width="960" height="600"
-    aria-label="Live atrium: columns and lintels lit by one warm source with global illumination"></canvas>
+    aria-label="Live atrium: columns and lintels lit by one point source with global illumination"></canvas>
   <div class="candela-controls">
     <button type="button" data-gi-toggle aria-pressed="true">GI on</button>
     <button type="button" data-stylized-toggle aria-pressed="true">Stylized on</button>
@@ -50,12 +50,12 @@
     // Hall x[-4.5,4.5] y[0,4.2] z[-5,3], open front. Columns in
     // two rows carry lintels. Stylized = mockup pastel (muted
     // magenta/periwinkle walls, indigo floor, cream stone);
-    // natural = stone with muted red/green walls, warm white
+    // natural = stone with muted red/green walls, neutral white
     // light. Same geometry either way.
     const PALETTES = {
       stylized: { stone: [0.95, 0.92, 0.85], floor: [0.4, 0.44, 0.74],
         left: [0.8, 0.45, 0.58], right: [0.6, 0.66, 1.0],
-        accent: [1.0, 0.48, 0.24], light: [1, 0.66, 0.42] },
+        accent: [1.0, 0.30, 0.38], light: [1, 0.42, 0.48] },
       natural: { stone: [0.72, 0.7, 0.66], floor: [0.5, 0.48, 0.45],
         left: [0.55, 0.25, 0.22], right: [0.25, 0.45, 0.3],
         accent: [0.75, 0.62, 0.45], light: [1, 0.95, 0.9] },

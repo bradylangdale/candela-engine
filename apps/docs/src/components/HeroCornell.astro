@@ -4,7 +4,7 @@
  * live Cornell-box GI scene in the mockup's pastel palette. The
  * bleeding is real engine GI: createGIProbeGrid raycast-captures
  * this exact room, then relights the cached hits every frame under
- * the orbiting candle; the direct term carries the real
+ * the orbiting point source; the direct term carries the real
  * point-light cube shadow map (#250), so the blocks cast visible
  * shadows on the floor and back wall. Drag to orbit, pinch/wheel
  * to zoom. Toggle GI or shadows off to compare. Pauses offscreen;
@@ -66,13 +66,13 @@
       { min: [-1.25, 0, -1.1], max: [-0.45, 1.7, -0.3], albedo: PALE },
       { min: [0.45, 0, -0.55], max: [1.25, 0.8, 0.25], albedo: PALE },
       { min: [-0.55, 2.94, -0.55], max: [0.55, 3, 0.55], albedo: PALE,
-        emissive: [0.95, 0.62, 0.38] },
+        emissive: [0.95, 0.42, 0.48] },
     ];
     const settings = {
       giOn: true,
       shadowsOn: true,
       animate: !still,
-      lightColor: [1, 0.66, 0.42],
+      lightColor: [1, 0.42, 0.48],
       lightIntensity: 1.7,
       lightPosition: [0, 2.55, 0.6],
     };
@@ -190,7 +190,7 @@
           `${settings.shadowsOn ? 'on' : 'off'} · ` +
           `${state.probesUpdated}/${state.probeCount} probes relit ` +
           `(${state.giUpdateMs} ms) · lane ${state.lane} · ` +
-          `candle [${state.lightPosition.join(', ')}]`;
+          `light [${state.lightPosition.join(', ')}]`;
       });
     } catch (e) {
       const msg = String(e?.message ?? e);
