@@ -14,6 +14,9 @@
 // no banding). Sample points are world-space, projected through
 // the page's own camera contract.
 //   node scripts/cornell-box-check.mjs [--out cornell-box-check.json]
+//   node scripts/cornell-box-check.mjs --api webgpu  (CI SwiftShader
+//   lane; Muse's VM has no usable WebGPU adapter for readback, so
+//   the WebGPU shadow leg is CI-verified, not locally — #250)
 import { createServer } from 'node:http';
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +24,9 @@ import { join, normalize, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { launchOptions } from './harness.mjs';
 
+const api = process.argv.includes('--api')
+  ? process.argv[process.argv.indexOf('--api') + 1]
+  : 'webgl2';
 const out = process.argv.includes('--out')
   ? process.argv[process.argv.indexOf('--out') + 1]
   : 'cornell-box-check.json';
@@ -49,7 +55,8 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-const record = { url: `${base}/demos/cornell-box/index.html?sample=1`,
+const record = { url: `${base}/demos/cornell-box/index.html?sample=1&api=${api}`,
+  api,
   ok: false, failures: [], legs: {} };
 const fail = (msg) => record.failures.push(msg);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -63,7 +70,8 @@ const POINTS = {
   backNearGreen: [1.55, 1.6, -1.98],
 };
 
-const browser = await puppeteer.launch(launchOptions('webgl2'));
+const browser = await puppeteer.launch(
+  launchOptions(api === 'webgpu' ? 'webgpu-vulkan' : 'webgl2'));
 try {
   const page = await browser.newPage();
   const pageErrors = [];
@@ -107,7 +115,7 @@ try {
 
   const state = await page.evaluate(() => window.__lumenCornell);
   record.legs.state = state;
-  if (state.lane !== 'webgl2') fail(`lane=${state.lane} != webgl2`);
+  if (state.lane !== api) fail(`lane=${state.lane} != ${api}`);
   if (state.giOn !== true) fail('GI not on by default');
 
   // Leg 0 (#241): light auto-orbits by default and the relight
@@ -226,6 +234,42 @@ try {
       `${lightRightState.floorNearGreen} vs ${lightRightState.floorNearRed}`);
   if (lightLeftState.animate !== false || lightRightState.animate !== false)
     fail('pinning the light did not stop the orbit');
+
+  // Leg 5 (#250): point-light cube shadows. Light pinned at the
+  // ceiling centre; floor behind the tall block (between block
+  // and red wall) must be measurably darker with shadows on than
+  // off, while open floor centre is unchanged (no acne / no
+  // global dimming), and the shadow passes show in draw calls.
+  await page.evaluate(() => window.__lumenCornellSetLight(0, 2.85, 0));
+  await waitFrames(4);
+  const shadowPts = {
+    behindTall: [-1.62, 0.02, -0.7],
+    floorCentre: [0, 0.02, 0.9],
+  };
+  const shadowOnPx = await samplePoints(shadowPts);
+  const shadowOnState = await page.evaluate(() => window.__lumenCornell);
+  await page.click('#shadow-toggle');
+  await waitFrames(3);
+  const shadowOffPx = await samplePoints(shadowPts);
+  const shadowOffState = await page.evaluate(() => window.__lumenCornell);
+  record.legs.pointShadow = {
+    on: shadowOnPx, off: shadowOffPx,
+    drawCallsOn: shadowOnState.drawCalls,
+    drawCallsOff: shadowOffState.drawCalls,
+    frameMsOn: shadowOnState.frameMs,
+    frameMsOff: shadowOffState.frameMs,
+  };
+  if (shadowOnState.shadowsOn !== true || shadowOffState.shadowsOn !== false)
+    fail(`shadow toggle state on=${shadowOnState.shadowsOn} off=${shadowOffState.shadowsOn}`);
+  if (!(total(shadowOnPx.behindTall) < total(shadowOffPx.behindTall) * 0.6))
+    fail(`floor behind tall block not shadowed: on=${shadowOnPx.behindTall} off=${shadowOffPx.behindTall}`);
+  if (!(Math.abs(total(shadowOnPx.floorCentre) - total(shadowOffPx.floorCentre))
+      <= total(shadowOffPx.floorCentre) * 0.1))
+    fail(`open floor centre changed with shadows: on=${shadowOnPx.floorCentre} off=${shadowOffPx.floorCentre}`);
+  if (shadowOnState.drawCalls !== shadowOffState.drawCalls + 6)
+    fail(`shadow draw calls on=${shadowOnState.drawCalls} off=${shadowOffState.drawCalls} (want +6 cube faces)`);
+  await page.click('#shadow-toggle');
+  await waitFrames(2);
 
   if (pageErrors.length) fail(`page errors: ${pageErrors.join('; ')}`);
 } finally {
