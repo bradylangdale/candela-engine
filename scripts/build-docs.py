@@ -268,7 +268,6 @@ def theme_demos(out):
         ".candela-demo-titlebar{display:flex;align-items:center;gap:.45rem;max-width:960px;margin:0 auto;padding:.45rem .75rem;background:#0d0a26;border:1px solid #332a63;border-top:0;color:#b9b3d9;font-size:.75rem}\n"
         ".candela-demo-titlebar .dot{width:11px;height:11px;border-radius:50%;flex:none}\n"
         ".candela-demo-titlebar .dot-r{background:#ff4d00}.candela-demo-titlebar .dot-y{background:#ffd166}.candela-demo-titlebar .dot-g{background:#ff2e88}\n"
-        ".candela-demo-titlebar .path::before{content:'$ ';color:#ff2e88;font-weight:700}\n"
         "body::after{content:'[candela] 0:demo* 1:demos 2:reference    \"One candle. Every bounce.\"' ;position:fixed;left:0;right:0;bottom:0;z-index:60;padding:.3rem .75rem;background:#0d0a26;border-top:1px solid #8ea2ff;color:#8ea2ff;font-size:.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}\n"
         "@media (prefers-reduced-motion: reduce){*{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}\n"
     )
@@ -285,7 +284,7 @@ def theme_demos(out):
         depth = dest.count("/")  # parent dirs to climb from dest to site root
         prefix = "../" * depth
         text = text.replace("</head>", f'<link rel="stylesheet" href="{prefix}docs-theme.css">{pwa_head_snippet(prefix)}</head>', 1)
-        # Terminal titlebar chrome (#267): window controls + $ prompt.
+        # Terminal titlebar chrome (#267): window controls + plain demo path.
         # Pure presentation; demo contracts and #out are untouched.
         if "<body>" in text and "candela-demo-titlebar" not in text:
             titlebar = (
@@ -293,7 +292,7 @@ def theme_demos(out):
                 '<span class="dot dot-r"></span>'
                 '<span class="dot dot-y"></span>'
                 '<span class="dot dot-g"></span>'
-                f'<span class="path">candela run {dest}</span></div>'
+                f'<span class="path">{dest}</span></div>'
             )
             text = text.replace("<body>", "<body>" + titlebar, 1)
         # Non-module error handler (#190): a classic <script> before the

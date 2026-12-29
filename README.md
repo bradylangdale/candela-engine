@@ -6,30 +6,18 @@
 **One candle. Every bounce.**
 <!-- candela:hero:end -->
 
-Candela is a cross-platform 3D engine with **WebGPU primary and
-WebGL2 fallback**, PBR rendering with real-time global illumination,
-rigid-body physics, and a **real Python interpreter for runtime
-scripting** — one codebase for **web, desktop, and mobile**. The
-current release line is **v0.1**, and every feature named on this
-page is shipped and exercised by a live demo below.
+A cross-platform 3D engine: **WebGPU/WebGL2**, real-time global
+illumination, Rapier physics, and **real Python scripting** — web,
+desktop, and mobile from one codebase. **v0.1**, all live below.
 
-The scene at the top of the docs homepage is not a screenshot: the
-engine captures the room into SH2 light probes, then relights those
-probes every frame as the candle orbits, so colour bleeding tracks
-the light, and the blocks cast real point-light shadows. Drag to
-orbit the camera; toggle GI or shadows off and the bounce/shadow
-is gone — that comparison is the point.
+Not a screenshot. Probes relight every frame as the candle orbits;
+colour bleeding and shadows track the light. Drag to orbit, toggle
+GI/shadows off, compare.
 
 ## Python first
 
-Python is a first-class scripting surface, not a console bolted on
-afterwards. Scripts run in a real CPython interpreter (Pyodide in a
-Web Worker) against typed engine bindings: spawn physics bodies,
-drive the key light, register per-tick animation handlers. On the
-docs homepage this exact script is live and editable — change the
-drop, the spin, or the light colour, hit Run, and the scene
-responds. An Add box button drops more rigid bodies into the
-running scene, and the camera drag-orbits like every demo here.
+Real CPython (Pyodide), typed engine bindings. This script is
+**live and editable** on the homepage — change it, hit **Run**.
 
 <!-- candela:python:start -->
 ```python
@@ -71,10 +59,7 @@ print("dropped", box.id, "from", box.position, "- edit me, hit Run")
 
 ## TypeScript, same engine
 
-The TypeScript surface drives the same renderer and the same Rapier
-physics world. Demos are plain static pages: import the engine
-artifact, create a renderer, step physics, render the poses. The
-docs homepage runs this scene live next to the code.
+Same renderer, same physics. Live next to the code.
 
 <!-- candela:typescript:start -->
 ```ts
@@ -115,41 +100,21 @@ function frame(dt: number) {
 ## Light in a hall
 
 <!-- candela:atrium:start -->
-Global illumination earns its keep in enclosed spaces: columns,
-lintels, and side walls that only ever see bounced light. The
-atrium on the docs homepage is built from engine boxes captured
-into the same SH2 probe grid as the hero scene, lit by a single
-warm source. Flip GI off and the hall collapses to direct light
-only; flip it back on and every bounce returns. A stylized
-on/off toggle switches between the pastel poster grade and
-natural stone, and the columns cast real shadows either way.
+One warm light, every bounce. Toggle GI, shadows, and the
+stylized grade — watch the hall change.
 <!-- candela:atrium:end -->
 
 ## Features
 
-- **Dual-lane renderer** — WebGPU primary, WebGL2 fallback, one
-  submission layer; demos never hand-roll lane code.
-- **Real-time global illumination** — raycast-captured SH2 probe
-  grids relit every frame under moving lights, with multi-bounce
-  feedback, point-light cube shadow maps, and GI/shadows on/off
-  comparisons in the Cornell demo.
-- **PBR and image-based lighting** — GGX materials, prefiltered
-  environment mip chains, SH2 light probes, cascaded shadow maps,
-  SSAO, and offline light bakes consumed at runtime.
-- **Rigid-body physics** — Rapier (WASM) behind a fixed-step
-  accumulator: bodies with full orientation, joints (revolute,
-  spring, rope, and more), motors, forces, scene queries, and
-  collision events, identical from TypeScript and Python.
-- **Python scripting** — real CPython via Pyodide in a worker,
-  typed `candela` module (`scene`, `physics`, `light`, `input`,
-  `animate`), editable scripts with Run/Re-run and hot reload.
-- **glTF loading** — meshes with PBR material factors straight into
-  the engine geometry format.
-- **Three shells, one build** — web, desktop (Tauri), and mobile
-  (Capacitor) run the same web build; the docs site is installable
-  as a PWA.
-- **Verified demos** — every demo page publishes a machine-readable
-  contract and runs in CI headless gates on both lanes.
+- **Dual-lane renderer** — WebGPU primary, WebGL2 fallback.
+- **Real-time GI** — SH2 probe grids relit every frame, multi-bounce,
+  point-light shadows.
+- **PBR + IBL** — GGX, prefiltered environments, CSM, SSAO, bakes.
+- **Physics** — Rapier: orientation, joints, motors, queries, events.
+- **Python** — real CPython via Pyodide, typed `candela` module.
+- **glTF** — PBR meshes straight into the engine.
+- **Three shells** — web, Tauri desktop, Capacitor mobile, one build.
+- **Verified demos** — CI headless gates on both lanes.
 
 ## Quick start
 
@@ -170,10 +135,7 @@ node scripts/demo-engine-gate.mjs
 
 ## Demos
 
-Every demo runs live from the docs site — the same pages used for
-product verification, publishing `window.__candela*` counters and a
-final JSON contract line. Links here are relative to this repo; the
-docs homepage rewrites them to the built demo pages.
+All live from the docs site. Same pages CI verifies.
 
 | Demo | What it proves |
 |---|---|

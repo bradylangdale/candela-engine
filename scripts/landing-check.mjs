@@ -169,6 +169,13 @@ try {
         .getPropertyValue('--candela-periwinkle').trim(),
       italics,
       title: document.title,
+      bodyText: document.body.innerText,
+      titlebars: [...document.querySelectorAll('.candela-titlebar .path')]
+        .map((el) => el.textContent.trim()),
+      editableBadge: document.querySelector('.candela-edit-badge')
+        ?.textContent.trim() ?? null,
+      runLabel: document.querySelector('[data-candela-python] [data-run]')
+        ?.textContent.trim() ?? null,
     };
   });
   check('title is Candela', /Candela/.test(audit.title), audit.title);
@@ -186,6 +193,15 @@ try {
     audit.magentaVar === '#b83a6e' &&
       audit.periwinkleVar === '#7d8cff',
     `magenta ${audit.magentaVar}, periwinkle ${audit.periwinkleVar}`);
+
+  check('no fictional commands in window headers',
+    !/candela run|python3 scene/.test(audit.bodyText) &&
+      audit.titlebars.every((s) => !s.startsWith('$')),
+    audit.titlebars.join(' | '));
+  check('python editor clearly editable',
+    /editable/.test(audit.editableBadge ?? '') &&
+      /Run/.test(audit.runLabel ?? ''),
+    `${audit.editableBadge} / ${audit.runLabel}`);
 
   // Python first: scroll into view, wait for Pyodide auto-run, then
   // edit + Run and prove the scene responds (body count changes).

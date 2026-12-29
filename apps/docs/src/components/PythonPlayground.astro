@@ -26,19 +26,21 @@ const highlighted = highlightCode(code, 'python');
 <div class="candela-terminal" data-candela-python>
   <div class="candela-titlebar">
     <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
-    <span class="path">python3 scene.py</span>
+    <span class="path">scene.py</span>
   </div>
   <canvas class="candela-canvas" width="960" height="540"
     aria-label="Live scene driven by the editable Python script below"></canvas>
   <div class="candela-controls">
-    <button type="button" data-run>Run / Re-run</button>
+    <button type="button" class="candela-run" data-run>▶ Run</button>
     <button type="button" data-add-box>Add box</button>
     <button type="button" data-reset>Reset script</button>
     <span class="candela-hint">drag to orbit · pinch / ctrl+wheel to zoom</span>
     <span class="candela-status" data-status role="status">scroll here to load Python…</span>
   </div>
-  <label class="candela-code-label" for="candela-python-script">
-    Python script — edit it, then Run (Ctrl/Cmd+Enter)
+  <label class="candela-code-label candela-editable-label" for="candela-python-script">
+    <span class="candela-edit-badge">✎ editable — try it</span>
+    scene.py · change the code, hit Run (Ctrl/Cmd+Enter)
+    <span class="candela-caret" aria-hidden="true"></span>
   </label>
   <div class="candela-editor-wrap">
     <pre class="candela-editor-highlight" aria-hidden="true"><code

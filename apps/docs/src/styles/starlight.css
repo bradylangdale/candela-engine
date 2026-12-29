@@ -123,17 +123,6 @@ header.header {
   text-transform: uppercase;
 }
 
-.site-title::before {
-  content: '$ ';
-  color: var(--candela-magenta);
-}
-
-/* $ prompts on section headings */
-.sl-markdown-content h2::before {
-  content: '$ ';
-  color: var(--candela-magenta);
-}
-
 .sl-markdown-content h2 {
   letter-spacing: 0.01em;
 }
@@ -327,12 +316,6 @@ header.header {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.candela-titlebar .path::before {
-  content: '$ ';
-  color: var(--candela-magenta);
-  font-weight: 700;
 }
 
 .candela-canvas {
@@ -534,10 +517,6 @@ header.header {
   font-weight: 700;
   letter-spacing: 0.06em;
 }
-.candela-code-label::before {
-  content: '$ ';
-  color: var(--candela-periwinkle);
-}
 .candela-hint {
   color: var(--candela-muted);
   font-size: var(--sl-text-xs);
@@ -545,4 +524,43 @@ header.header {
 .candela-canvas:focus-visible {
   outline: 2px solid var(--candela-periwinkle);
   outline-offset: -2px;
+}
+
+/* Python editor affordance: unmistakably editable. */
+.candela-editable-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.candela-edit-badge {
+  padding: 0.15rem 0.55rem;
+  border: 1px solid var(--candela-flame);
+  background: var(--candela-flame);
+  color: #000000;
+  letter-spacing: 0.04em;
+}
+.candela-caret {
+  display: inline-block;
+  width: 0.55em;
+  height: 1.05em;
+  background: var(--candela-peach);
+  animation: candela-blink 1.1s steps(1) infinite;
+}
+@keyframes candela-blink {
+  50% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .candela-caret { animation: none; }
+}
+.candela-editor-wrap {
+  border-top: 2px solid var(--candela-flame);
+  box-shadow: inset 0 0 0 1px rgba(255, 122, 60, 0.35);
+}
+.candela-editor { cursor: text; }
+.candela-controls button.candela-run {
+  background: var(--candela-flame);
+  border-color: var(--candela-flame);
+  color: #000000;
+  padding-inline: 1.4rem;
 }
