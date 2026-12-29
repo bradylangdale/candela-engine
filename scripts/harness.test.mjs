@@ -65,6 +65,22 @@ test('summarizeAdapter: missing info degrades to nulls, never throws', () => {
   assert.equal(summarizeAdapter(null).present, false);
 });
 
+test('launchOptions: windowSize overrides the profile --window-size', () => {
+  const o = launchOptions('webgl2', undefined, '1920,1080');
+  assert.ok(o.args.includes('--window-size=1920,1080'));
+  assert.ok(!o.args.includes('--window-size=960,540'));
+});
+
+test('isSoftwareAdapter: known software strings reject fallback=false adapters', () => {
+  for (const s of [
+    { vendor: 'Google LLC', device: 'SwiftShader Device', architecture: 'swiftshader', isFallbackAdapter: false },
+    { vendor: 'Mesa', device: 'llvmpipe (LLVM 15.0.7)', architecture: null, isFallbackAdapter: null },
+    { vendor: 'Mesa', device: 'llvmpipe', architecture: 'lavapipe', isFallbackAdapter: null },
+    { vendor: 'Microsoft', device: 'Microsoft Basic Render Driver', architecture: null, isFallbackAdapter: false },
+  ]) assert.equal(isSoftwareAdapter(s), true);
+  assert.equal(isSoftwareAdapter({ vendor: 'NVIDIA', device: 'GeForce RTX 4070 Ti SUPER', architecture: 'nvidia', isFallbackAdapter: false }), false);
+});
+
 test('classifyAdapterNull: explicit reason, not "no WebGPU"', () => {
   const r = classifyAdapterNull(3);
   assert.match(r, /after 3 attempt/);
