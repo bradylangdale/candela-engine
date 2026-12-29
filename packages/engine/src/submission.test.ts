@@ -4,9 +4,14 @@ import {
   modelDeterminantSign,
   packCSMUniforms,
   packPBRUniforms,
+  packPointShadowUniforms,
   packSubmissionUniforms,
+  pointShadowFaceVPs,
   resolveAlphaMode,
+  resolvePointShadow,
   SUBMISSION_UNIFORM_FLOATS,
+  shadowCasters,
+  shadowPlan,
 } from "./submission";
 
 const scene = {
@@ -62,6 +67,159 @@ describe("submission layer (#204)", () => {
     await expect(
       createEngineRenderer(canvas, { api: "webgpu" }),
     ).rejects.toThrow(/navigator\.gpu|no adapter/);
+  });
+
+  // ---- point-light shadows (#250) ----
+  const litScene = {
+    ...scene,
+    shading: "lit" as const,
+    light: {
+      position: [0, 2.5, 0] as const,
+      color: [1, 1, 1] as const,
+      intensity: 1,
+      shadow: true,
+    },
+  };
+
+  it("point shadow is opt-in with documented defaults (#250)", () => {
+    expect(
+      resolvePointShadow({
+        ...litScene,
+        light: { ...litScene.light, shadow: false },
+      }),
+    ).toBeNull();
+    expect(resolvePointShadow(litScene)).toEqual({
+      mapSize: 512,
+      bias: 0.0015,
+      normalBias: 0.02,
+      near: 0.05,
+      far: 30,
+    });
+    const custom = resolvePointShadow({
+      ...litScene,
+      light: {
+        ...litScene.light,
+        shadow: {
+          mapSize: 1024,
+          bias: 0.01,
+          normalBias: 0.05,
+          near: 0.2,
+          far: 12,
+        },
+      },
+    });
+    expect(custom).toEqual({
+      mapSize: 1024,
+      bias: 0.01,
+      normalBias: 0.05,
+      near: 0.2,
+      far: 12,
+    });
+    // CSM modes keep their key light; the layers are shared.
+    expect(
+      resolvePointShadow({ ...litScene, shading: "combined" as const }),
+    ).toBeNull();
+    expect(
+      resolvePointShadow({ ...litScene, shading: "gi" as const }),
+    ).not.toBeNull();
+  });
+
+  it("packs point-shadow params + receive flag (#250)", () => {
+    const u = packSubmissionUniforms(litScene, litScene.meshes[0]!);
+    expect(u[108]).toBe(1); // enabled
+    expect(u[109]).toBeCloseTo(0.0015); // bias
+    expect(u[110]).toBeCloseTo(0.02); // normalBias
+    expect(u[111]).toBeCloseTo(1 / 512); // texel
+    expect(u[112]).toBeCloseTo(0.05); // near
+    expect(u[113]).toBeCloseTo(30); // far
+    expect(u[106]).toBe(1); // receiveShadow default
+    const off = packSubmissionUniforms(
+      { ...litScene, light: { ...litScene.light, shadow: false } },
+      { ...litScene.meshes[0]!, receiveShadow: false },
+    );
+    expect(off[108]).toBe(0);
+    expect(off[106]).toBe(0);
+  });
+
+  it("cube face VPs project face-axis points to centre, depth ordered (#250)", () => {
+    const project = (vp: Float32Array, p: number[]) => {
+      const clip = [0, 1, 2, 3].map(
+        (r) =>
+          vp[r]! * p[0]! +
+          vp[4 + r]! * p[1]! +
+          vp[8 + r]! * p[2]! +
+          vp[12 + r]!,
+      );
+      return clip.map((v) => v / clip[3]!);
+    };
+    const dirs = [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ];
+    for (const remap of [false, true]) {
+      const vps = pointShadowFaceVPs([0, 2.5, 0], 0.05, 30, remap);
+      expect(vps).toHaveLength(6);
+      dirs.forEach((d, face) => {
+        const near = project(
+          vps[face]!,
+          d.map((v, i) => v * 1 + [0, 2.5, 0][i]!),
+        );
+        const far = project(
+          vps[face]!,
+          d.map((v, i) => v * 5 + [0, 2.5, 0][i]!),
+        );
+        expect(Math.abs(near[0]!)).toBeLessThan(1e-6); // centred
+        expect(Math.abs(near[1]!)).toBeLessThan(1e-6);
+        // Receiver depth (shader formula per lane) increases with
+        // distance and stays inside the compare range.
+        const depth = (ndc: number[]) =>
+          remap ? ndc[2]! : ndc[2]! * 0.5 + 0.5;
+        expect(depth(near)).toBeGreaterThan(0);
+        expect(depth(far)).toBeGreaterThan(depth(near));
+        expect(depth(far)).toBeLessThan(1);
+      });
+    }
+    // Off-axis point inside its dominant face frustum.
+    const vps = pointShadowFaceVPs([0, 0, 0], 0.05, 30, false);
+    const ndc = project(vps[2]!, [0.5, 2, -0.5]); // +Y face
+    expect(Math.abs(ndc[0]!)).toBeLessThan(1);
+    expect(Math.abs(ndc[1]!)).toBeLessThan(1);
+  });
+
+  it("shadow plan: 6 passes only when opted in, casters filtered (#250)", () => {
+    const geo = { data: new Float32Array(9), indices: new Uint16Array(3) };
+    const meshes = [
+      { geometry: geo },
+      { geometry: geo, lines: true },
+      { geometry: geo, castShadow: false },
+      // BLEND writes no depth (#261), so it never casts.
+      {
+        geometry: geo,
+        material: { metalness: 0, roughness: 1, alphaMode: "BLEND" as const },
+      },
+    ];
+    expect(shadowCasters({ ...litScene, meshes })).toHaveLength(1);
+    const plan = shadowPlan({ ...litScene, meshes }, false);
+    expect(plan?.vps).toHaveLength(6);
+    expect(plan?.resolution).toBe(512);
+    expect(plan?.casters).toHaveLength(1);
+    expect(
+      shadowPlan(
+        {
+          ...litScene,
+          meshes,
+          light: { ...litScene.light, shadow: false },
+        },
+        false,
+      ),
+    ).toBeNull();
+    const packed = packPointShadowUniforms(litScene, true);
+    expect(packed).toHaveLength(136);
+    expect(packed[131]).toBeCloseTo(1 / 512);
   });
 });
 
@@ -211,10 +369,46 @@ describe("submission packing: all shading modes (#244 S4)", () => {
     expect([u[100], u[101], u[102]]).toEqual([4, 5, 6]);
   });
 
-  it("uniform block size matches the WGSL Uniforms struct (108 floats)", () => {
+  it("uniform block size matches the WGSL Uniforms struct (116 floats)", () => {
     // mat4+mat4 (32) + 5 vec4 rows (20) + sh array<vec4,9> (36)
-    // + metalness row (4) + gi 3 vec4 rows (12) + alpha row (4) = 108.
-    expect(SUBMISSION_UNIFORM_FLOATS).toBe(108);
+    // + metalness row (4) + gi 3 vec4 rows (12) + alpha row (4)
+    // + point-shadow 2 vec4 rows (8, #250) = 116.
+    expect(SUBMISSION_UNIFORM_FLOATS).toBe(116);
+  });
+
+  it("#250+#260/#261 packing composes: texFlags/alpha/receive/shadow", () => {
+    // Textured MASK material in a shadowed lit scene: every tail
+    // slot must land at its own offset, none clobbering another.
+    const u = packSubmissionUniforms(
+      {
+        ...scene,
+        shading: "lit",
+        light: {
+          position: [0, 2.5, 0],
+          color: [1, 1, 1],
+          intensity: 1,
+          shadow: { mapSize: 1024 },
+        },
+      } as never,
+      {
+        ...scene.meshes[0]!,
+        material: {
+          metalness: 0,
+          roughness: 0.9,
+          alphaMode: "MASK",
+          alphaCutoff: 0.25,
+          textures: {
+            baseColor: { width: 1, height: 1, data: new Uint8Array(4) },
+          },
+        },
+      } as never,
+    );
+    expect(u[90]).toBe(1); // texFlags: baseColor
+    expect(u[104]).toBe(1); // alphaMode MASK
+    expect(u[105]).toBeCloseTo(0.25); // alphaCutoff
+    expect(u[106]).toBe(1); // receiveShadow
+    expect(u[108]).toBe(1); // shadow enabled
+    expect(u[111]).toBeCloseTo(1 / 1024); // shadow texel
   });
 
   it("#261 resolveAlphaMode: modes, cull, depthWrite, cutoff clamp", () => {

@@ -24,7 +24,12 @@
   depth pre-pass on mobile.
 - PBR: metallic-roughness, HDR env maps (PMREM-style precompute on
   GPU, baked LOD mip chain), ACES tonemap, sRGB output.
-- Shadows: cascaded shadow maps, PCF soft, per-tier resolution.
+- Shadows: cascaded shadow maps for directional/key lights
+  (`combined`/`pbr` modes) and opt-in point-light cube shadow
+  maps for `lit`/`gi` direct terms (#250), both PCF-softened and
+  sharing the same six depth layers in the submission layer —
+  the modes are disjoint, so no second shadow system. GI probe
+  terms stay unshadowed (probes integrate occlusion).
 
 ## Lighting / GI (tiered — see SCOPE)
 

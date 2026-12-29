@@ -90,6 +90,58 @@ try {
   if (!(pixels.uniqueColors >= 200))
     fail(`unique colors=${pixels.uniqueColors} < 200 (banding?)`);
 
+  // Shadow leg (#250): paired on/off samples a frame apart — the
+  // pixels that darken with shadows on are the box's ground
+  // shadow footprint; two pairs seconds apart must show the
+  // footprint centroid moving with the orbiting light.
+  const shadowPair = () => page.evaluate(async () => {
+    const wait2 = () => new Promise((res) =>
+      requestAnimationFrame(() => requestAnimationFrame(res)));
+    window.__candelaTumblingSetShadows(true);
+    await wait2();
+    const on = await window.__candelaSample();
+    const drawCallsOn = window.__candelaTumbling.drawCalls;
+    window.__candelaTumblingSetShadows(false);
+    await wait2();
+    const off = await window.__candelaSample();
+    const drawCallsOff = window.__candelaTumbling.drawCalls;
+    window.__candelaTumblingSetShadows(true);
+    let shadowPx = 0, cx = 0, cy = 0;
+    for (let y = 0; y < on.h; y++)
+      for (let x = 0; x < on.w; x++) {
+        const i = (y * on.w + x) * 4;
+        const drop = (off.px[i] + off.px[i + 1] + off.px[i + 2])
+          - (on.px[i] + on.px[i + 1] + on.px[i + 2]);
+        if (drop > 60) { shadowPx++; cx += x; cy += y; }
+      }
+    return { shadowPx, drawCallsOn, drawCallsOff,
+      centroid: shadowPx ? [cx / shadowPx, cy / shadowPx] : null };
+  });
+  const light0 = (await state()).light.position;
+  const shadow1 = await shadowPair();
+  // State wait (#244 S6), not a fixed sleep: the light orbits on
+  // wall-clock time (0.9 rad/s, radius 3.2), so wait until it has
+  // swung to roughly the opposite side (horizontal displacement
+  // > 5.8 of the 6.4 diameter, ~2.6s) before the second pair.
+  try {
+    await page.waitForFunction(([x0, z0]) => {
+      const p = window.__candelaTumbling?.light?.position;
+      return p && Math.hypot(p[0] - x0, p[2] - z0) > 5.8;
+    }, { timeout: 20000, polling: 100 }, [light0[0], light0[2]]);
+  } catch { /* centroid assertion below reports observed values */ }
+  const shadow2 = await shadowPair();
+  record.legs.pointShadow = { first: shadow1, second: shadow2 };
+  if (!(shadow1.shadowPx > 2000 && shadow2.shadowPx > 2000))
+    fail(`shadow footprint too small: ${shadow1.shadowPx}/${shadow2.shadowPx}px`);
+  if (shadow1.drawCallsOn !== shadow1.drawCallsOff + 6)
+    fail(`shadow draw calls on=${shadow1.drawCallsOn} off=${shadow1.drawCallsOff} (want +6)`);
+  const centroidMove = shadow1.centroid && shadow2.centroid
+    ? Math.hypot(shadow2.centroid[0] - shadow1.centroid[0],
+        shadow2.centroid[1] - shadow1.centroid[1])
+    : 0;
+  if (!(centroidMove > 40))
+    fail(`shadow centroid did not move with light: ${JSON.stringify(shadow1.centroid)} -> ${JSON.stringify(shadow2.centroid)}`);
+
   // Leg 2: sliders change live parameters; angle/spin apply on drop.
   await page.evaluate(() => {
     const set = (id, v) => {

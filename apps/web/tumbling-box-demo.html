@@ -77,6 +77,7 @@ const readoutEl = document.querySelector('#readout');
 const canvas = document.querySelector('#scene');
 const params = new URLSearchParams(location.search);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
+let shadowsOn = params.get('shadows') !== '0'; // #250, check hook below
 
 const settings = { angle: 25, spin: 2.0, gravity: 9.81, restitution: 0.25, friction: 0.6 };
 let jointMode = 'none';
@@ -309,7 +310,7 @@ function render(now) {
       model: modelMatrixQuat(pose.position, pose.rotation, size) });
   }
   if (anchorId) {
-    meshes.push({ geometry: boxGeometry,
+    meshes.push({ geometry: boxGeometry, castShadow: false,
       model: modelMatrixQuat(anchorPoint, [0, 0, 0, 1], 0.18),
       emissive: [0.9, 0.9, 0.9] });
     const main = world.getBodyState(mainId);
@@ -318,12 +319,16 @@ function render(now) {
     meshes.push({ geometry: lineGeometry(anchorPoint, attach, [1, 0.8, 0.3]),
       lines: true, dynamic: true });
   }
-  meshes.push({ geometry: boxGeometry,
+  meshes.push({ geometry: boxGeometry, castShadow: false,
     model: modelMatrixQuat(lightPos, [0, 0, 0, 1], 0.18),
     emissive: [1.6, 1.2, 0.72] });
   const stats = renderer.render({ meshes, viewProj: vp, cameraPosition: eye,
     clearColor: [0.04, 0.06, 0.09, 1], shading: 'lit', ambient: 0.16,
-    light: { position: lightPos, color: [1, 0.75, 0.45], intensity: 2.6 } });
+    light: { position: lightPos, color: [1, 0.75, 0.45], intensity: 2.6,
+      // Point-light cube shadows (#250): the tumbling box casts a
+      // ground shadow that tracks box + orbiting light per frame.
+      shadow: shadowsOn ? { mapSize: 1024, bias: 0.0015,
+        normalBias: 0.02, near: 0.1, far: 25 } : false } });
   frame++;
   const main = mainState();
   updateProof(main);
@@ -335,7 +340,8 @@ function render(now) {
   report.dropCount = dropCount;
   report.boxCount = 1 + extraIds.length;
   report.main = main;
-  report.light = { position: lightPos };
+  report.light = { position: lightPos, shadow: shadowsOn };
+  report.shadowsOn = shadowsOn;
   report.ok = !report.error && frame > 0;
   publish();
   const e = main.eulerDeg.map((v) => v.toFixed(0)).join(', ');
@@ -395,6 +401,7 @@ for (const btn of document.querySelectorAll('[data-joint]')) {
   });
 }
 
+window.__candelaTumblingSetShadows = (on) => { shadowsOn = !!on; };
 drop();
 publish();
 requestAnimationFrame(loop);

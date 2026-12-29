@@ -84,6 +84,33 @@ try {
   if (!(typeof pixels === 'number' && pixels >= 500))
     fail(`canvas non-background pixels=${pixels} < 500`);
 
+  // Shadow leg (#250): paired on/off samples a frame apart; the
+  // darkened footprint is the physics box's ground shadow under
+  // the Python-driven light. Draw calls carry +6 cube faces.
+  const shadow = await page.evaluate(async () => {
+    const wait2 = () => new Promise((res) =>
+      requestAnimationFrame(() => requestAnimationFrame(res)));
+    window.__candelaM5SetShadows(true);
+    await wait2();
+    const on = await window.__candelaSample();
+    window.__candelaM5SetShadows(false);
+    await wait2();
+    const off = await window.__candelaSample();
+    window.__candelaM5SetShadows(true);
+    let shadowPx = 0;
+    for (let i = 0; i < on.px.length; i += 4) {
+      const drop = (off.px[i] + off.px[i + 1] + off.px[i + 2])
+        - (on.px[i] + on.px[i + 1] + on.px[i + 2]);
+      if (drop > 60) shadowPx++;
+    }
+    return { shadowPx, shadowsOn: window.__candelaM5?.shadowsOn };
+  });
+  record.pointShadow = shadow;
+  if (!(shadow.shadowPx > 1000))
+    fail(`M5 shadow footprint=${shadow.shadowPx}px <= 1000`);
+  if (!(r.drawCalls >= 9))
+    fail(`drawCalls=${r.drawCalls} < 9 (ground+box+marker+6 shadow faces)`);
+
   // UI leg 1: edit the script to two boxes, click Re-run.
   const twoBoxes = [
     'candela.scene.spawn("box", position=(-1.4, 0.0, 0.0))',
