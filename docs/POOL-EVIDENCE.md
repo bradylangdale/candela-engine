@@ -13,7 +13,7 @@ claims.
 |---|---|---|
 | Steady allocations / frame (WebGPU) | 2,500 (1,500 buffers, 500 bind groups, 500 samplers) | 1 (one shared shadow sampler) |
 | Warm frame allocations (frame 2) | 2,500 | 1 (pool filled once, then held) |
-| Cumulative buffers created (30 frames) | ~45,000 (2,500/frame × 30, minus one-time) | 502 |
+| Cumulative buffers created (30 frames) | ~45,000 (1,500 buffers/frame × 30) | 502 |
 | Cumulative bind groups created (30 frames) | ~15,000 (500/frame × 30) | 500 |
 | Cache hits (30 frames) | n/a (no pool) | 14,558 |
 | Cache size at steady state | n/a | 1,002 entries |
@@ -48,16 +48,16 @@ Draw counts identical on both heads: `drawCalls=500`,
   uniforms (`submission.ts:1753-1766`: `main:${mainHash}` lookup,
   miss → allocate + `writeBuffer` + store).
 - **Resize:** viewProj is packed at offsets 0-15 of every mesh's
-  uniform block (`submission-uniforms.ts:131`), so a resize
+  uniform block (`submission-uniforms.ts:50`), so a resize
   changes every hash and re-creates entries once; no pool reset
   is needed. No resize-specific pool code exists.
 - **Shadow / GI / IBL changes:** the bind-group key includes
   `csmHash`, `pbrHash` and `scene.gi?.version`
   (`submission.ts:1753`); CSM/PBR buffers pool under their own
-  hashes (`submission.ts:2509-2538` pattern). GI textures
+  hashes (`submission.ts:1721-1746` pattern). GI textures
   re-upload when `gi.version` changes
   (`submission.ts:1600`, `1624`; version bumped on every relight,
-  `submission.ts:140-141`).
+  `gi.ts:890-891`).
 - **Device loss / recreation:** pools are instance fields on the
   renderer (`submission.ts:1285-1287`); a new device comes from a
   new renderer via `create()`, so pools are dropped with the
