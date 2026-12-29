@@ -83,7 +83,15 @@ export function resolveExecutable(executablePath) {
   // Puppeteer checks executablePath with existsSync — a bare
   // `google-chrome-stable` resolves relative to cwd and is never found,
   // even when /usr/bin/google-chrome-stable is in PATH.
-  for (const candidate of ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome']) {
+  for (const candidate of [
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/google-chrome',
+    // Windows: the tauri gate runs on windows-latest, where Chrome
+    // lives under Program Files and there is no /usr/bin. A bare
+    // `google-chrome-stable` fallback fails existsSync there.
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  ]) {
     if (existsSync(candidate)) return candidate;
   }
   return 'google-chrome-stable';

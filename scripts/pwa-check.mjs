@@ -38,7 +38,8 @@ const record = { url: `${base}/demos/smoke/`, ok: false, failures: [], report: n
 const fail = (msg) => record.failures.push(msg);
 
 // Chrome resolution: harness launchOptions (CHROME_PATH override,
-// /usr/bin/google-chrome-stable on CI runners).
+// /usr/bin/google-chrome-stable on Linux CI, Program Files chrome.exe
+// on Windows CI).
 const browser = await puppeteer.launch(launchOptions('webgl2'));
 try {
   const page = await browser.newPage();

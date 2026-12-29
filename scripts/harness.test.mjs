@@ -34,15 +34,18 @@ test('resolveExecutable: explicit path and CHROME_PATH win, bare name falls back
   process.env.CHROME_PATH = '/usr/bin/chromium';
   try { assert.equal(resolveExecutable(), '/usr/bin/chromium'); }
   finally { if (prev === undefined) delete process.env.CHROME_PATH; else process.env.CHROME_PATH = prev; }
-  // No CHROME_PATH: first existing /usr/bin candidate wins (CI Linux
-  // runner has google-chrome-stable installed by the .deb step), else
-  // the bare name is kept (Windows host).
+  // No CHROME_PATH: first existing candidate wins in order —
+  // /usr/bin (Linux CI), then Program Files chrome.exe (Windows CI,
+  // e.g. the tauri gate on windows-latest) — else the bare name.
   const { existsSync } = await import('node:fs');
   const had = process.env.CHROME_PATH;
   delete process.env.CHROME_PATH;
   try {
-    const expected = ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome']
-      .find((c) => existsSync(c)) ?? 'google-chrome-stable';
+    const expected = [
+      '/usr/bin/google-chrome-stable', '/usr/bin/google-chrome',
+      'C:/Program Files/Google/Chrome/Application/chrome.exe',
+      'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    ].find((c) => existsSync(c)) ?? 'google-chrome-stable';
     assert.equal(resolveExecutable(), expected);
   }
   finally { if (had !== undefined) process.env.CHROME_PATH = had; }

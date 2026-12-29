@@ -61,7 +61,8 @@ for (const f of walk(join(root, 'apps', 'desktop'))) {
 // hand-rolled createServer + MIME table + Chrome-candidate list).
 // serveDir confines requests to dist, so any request outside it is a
 // 404 by construction. Chrome resolution is harness launchOptions
-// (CHROME_PATH override, /usr/bin/google-chrome-stable on CI).
+// (CHROME_PATH override, /usr/bin/google-chrome-stable on Linux CI,
+// Program Files chrome.exe on Windows CI).
 const served = await serveDir(dist);
 const base = served.base;
 const badRequests = [];
