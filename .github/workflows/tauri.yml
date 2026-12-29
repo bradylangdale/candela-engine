@@ -39,7 +39,13 @@ jobs:
         run: pip install pillow && python3 scripts/gen-tauri-icons.py --check
       - run: pnpm install --frozen-lockfile
       - name: Install puppeteer-core
-        run: npm install --no-save --no-package-lock puppeteer-core
+        run: |
+          # npm 11 (Node 24) crashes in pruneDedupable on the pnpm
+          # .pnpm tree ('Cannot read properties of null (reading
+          # 'matches')'); install puppeteer-core via pnpm instead,
+          # then restore the manifest/lockfile (node_modules keeps it).
+          pnpm add -w --save-dev puppeteer-core
+          git checkout -- package.json pnpm-lock.yaml || true
       # Local dev/build stage frontendDist via the package scripts and
       # beforeDevCommand/beforeBuildCommand in tauri.conf.json, but those
       # only fire through the tauri CLI — a bare `cargo check` below still
