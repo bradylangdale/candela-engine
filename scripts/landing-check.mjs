@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // Landing gate (#267): serve the built docs site as plain static
 // files and prove the homepage live embeds actually run — hero
-// Cornell GI (toggle flips GI state), editable Python through the
-// real Pyodide bridge (edit + Run changes the scene), TypeScript
-// tumbling-box physics (falls, rotates, settles), and the atrium GI
-// toggle. Also audits fonts (JetBrains Mono everywhere except the
-// CANDELA wordmark), true-black background, and no italics.
+// Cornell GI + point-light shadows (toggles flip state, shadow
+// passes add draw calls), editable Python through the real
+// Pyodide bridge (edit + Run, Add box drops a body), TypeScript
+// code block + tumbling-box physics (falls, rotates, settles),
+// atrium GI/stylized/shadows toggles, and drag-orbit cameras on
+// every demo. Also audits the mockup pastel palette (no
+// saturated pink), fonts (JetBrains Mono except the CANDELA
+// wordmark), true-black background, and no italics.
 //   python3 scripts/build-docs.py --out _site
 //   node scripts/landing-check.mjs --site _site [--screenshot landing.png]
 // No repo dependency: puppeteer-core + preinstalled Chrome (CHROME_PATH).
@@ -100,6 +103,41 @@ try {
   await page.waitForFunction(
     () => window.__candelaLanding?.hero?.giOn === true, { timeout: 10000 });
   check('hero GI toggle on', true);
+  check('hero shadows on by default', hero.shadowsOn === true);
+  const heroDrawsOn = hero.drawCalls;
+  await page.click('[data-candela-hero] [data-shadow-toggle]');
+  await page.waitForFunction(
+    () => window.__candelaLanding?.hero?.shadowsOn === false,
+    { timeout: 10000 });
+  const heroNoShadow = await page.evaluate(
+    () => window.__candelaLanding.hero);
+  check('hero shadow toggle off drops shadow passes',
+    heroNoShadow.drawCalls < heroDrawsOn,
+    `${heroDrawsOn} -> ${heroNoShadow.drawCalls} draw calls`);
+  await page.click('[data-candela-hero] [data-shadow-toggle]');
+  await page.waitForFunction(
+    () => window.__candelaLanding?.hero?.shadowsOn === true,
+    { timeout: 10000 });
+  check('hero shadow toggle on', true);
+
+  // Drag-orbit camera helper: real pointer drag on the canvas.
+  const dragCanvas = async (selector) => {
+    const box = await (await page.$(selector)).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 120,
+      box.y + box.height / 2 + 40, { steps: 8 });
+    await page.mouse.up();
+    await new Promise((r) => setTimeout(r, 400));
+  };
+  const heroCamBefore = await page.evaluate(
+    () => window.__candelaLanding.hero.camera);
+  await dragCanvas('[data-candela-hero] canvas');
+  const heroCamAfter = await page.evaluate(
+    () => window.__candelaLanding.hero.camera);
+  check('hero camera drag-orbits',
+    Math.abs(heroCamAfter.yaw - heroCamBefore.yaw) > 0.1,
+    `yaw ${heroCamBefore.yaw} -> ${heroCamAfter.yaw}`);
 
   if (screenshot) {
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -125,6 +163,10 @@ try {
       bodyBg: bodyStyle.backgroundColor,
       bodyFont: bodyStyle.fontFamily,
       fonts: [...fonts],
+      magentaVar: getComputedStyle(document.documentElement)
+        .getPropertyValue('--candela-magenta').trim(),
+      periwinkleVar: getComputedStyle(document.documentElement)
+        .getPropertyValue('--candela-periwinkle').trim(),
       italics,
       title: document.title,
     };
@@ -140,6 +182,10 @@ try {
     nonMono.join(' | '));
   check('true black background', audit.bodyBg === 'rgb(0, 0, 0)', audit.bodyBg);
   check('no italics', audit.italics === 0, `${audit.italics} italic elements`);
+  check('mockup pastel palette, no saturated pink',
+    audit.magentaVar === '#b83a6e' &&
+      audit.periwinkleVar === '#7d8cff',
+    `magenta ${audit.magentaVar}, periwinkle ${audit.periwinkleVar}`);
 
   // Python first: scroll into view, wait for Pyodide auto-run, then
   // edit + Run and prove the scene responds (body count changes).
@@ -173,6 +219,24 @@ try {
   check('python edit + Run responds',
     pyAfter.state.ok && pyAfter.output.includes('landing-check extra box'),
     `${pyAfter.state.bodyCount} bodies after edit`);
+  await page.click('[data-candela-python] [data-add-box]');
+  await page.waitForFunction(
+    (before) => window.__candelaLanding?.python?.addedBoxes >= 1 &&
+      window.__candelaLanding.python.bodyCount > before,
+    { timeout: 30000 }, pyAfter.state.bodyCount);
+  const pyAdded = await page.evaluate(
+    () => window.__candelaLanding.python);
+  check('python Add box drops a body',
+    pyAdded.addedBoxes >= 1 &&
+      pyAdded.bodyCount > pyAfter.state.bodyCount,
+    `${pyAfter.state.bodyCount} -> ${pyAdded.bodyCount} bodies`);
+  const pyCamBefore = pyAdded.camera;
+  await dragCanvas('[data-candela-python] canvas');
+  const pyCamAfter = await page.evaluate(
+    () => window.__candelaLanding.python.camera);
+  check('python camera drag-orbits',
+    Math.abs(pyCamAfter.yaw - pyCamBefore.yaw) > 0.1,
+    `yaw ${pyCamBefore.yaw} -> ${pyCamAfter.yaw}`);
 
   // TypeScript tumbling box: falls, rotates, settles.
   await page.evaluate(() => {
@@ -186,6 +250,27 @@ try {
   check('typescript box tumbles and settles',
     ts.ok && ts.proof.fell && ts.proof.rotated && ts.proof.settled,
     `state ${ts.mainState}, lane ${ts.lane}`);
+  const tsCode = await page.evaluate(() => {
+    const el = document.querySelector(
+      '[data-candela-typescript] [data-ts-code]');
+    const label = document.querySelector(
+      '[data-candela-typescript] .candela-code-label');
+    return { text: el?.textContent ?? '', label: label?.textContent ?? '',
+      visible: !!el && el.getBoundingClientRect().height > 40 };
+  });
+  check('typescript shown as labelled code block',
+    tsCode.visible && tsCode.text.includes('PhysicsWorld') &&
+      tsCode.text.includes('shadow: true') &&
+      /scene\.ts/.test(tsCode.label),
+    tsCode.label.trim());
+  check('typescript shadows on', ts.shadowsOn === true);
+  const tsCamBefore = ts.camera;
+  await dragCanvas('[data-candela-typescript] canvas');
+  const tsCamAfter = await page.evaluate(
+    () => window.__candelaLanding.typescript.camera);
+  check('typescript camera drag-orbits',
+    Math.abs(tsCamAfter.yaw - tsCamBefore.yaw) > 0.1,
+    `yaw ${tsCamBefore.yaw} -> ${tsCamAfter.yaw}`);
 
   // Atrium GI toggle.
   await page.evaluate(() => {
@@ -207,6 +292,36 @@ try {
   await page.waitForFunction(
     () => window.__candelaLanding?.atrium?.giOn === true, { timeout: 10000 });
   check('atrium GI toggle on', true);
+  check('atrium stylized + shadows on by default',
+    atrium.stylized === true && atrium.shadowsOn === true);
+  await page.click('[data-candela-atrium] [data-stylized-toggle]');
+  await page.waitForFunction(
+    () => window.__candelaLanding?.atrium?.stylized === false &&
+      window.__candelaLanding.atrium.frame > 5,
+    { timeout: 30000 });
+  check('atrium stylized toggle off (natural grade)', true);
+  await page.click('[data-candela-atrium] [data-stylized-toggle]');
+  await page.waitForFunction(
+    () => window.__candelaLanding?.atrium?.stylized === true,
+    { timeout: 30000 });
+  check('atrium stylized toggle on', true);
+  await page.click('[data-candela-atrium] [data-shadow-toggle]');
+  await page.waitForFunction(
+    () => window.__candelaLanding?.atrium?.shadowsOn === false,
+    { timeout: 10000 });
+  check('atrium shadow toggle off', true);
+  await page.click('[data-candela-atrium] [data-shadow-toggle]');
+  await page.waitForFunction(
+    () => window.__candelaLanding?.atrium?.shadowsOn === true,
+    { timeout: 10000 });
+  const atriumCamBefore = await page.evaluate(
+    () => window.__candelaLanding.atrium.camera);
+  await dragCanvas('[data-candela-atrium] canvas');
+  const atriumCamAfter = await page.evaluate(
+    () => window.__candelaLanding.atrium.camera);
+  check('atrium camera drag-orbits',
+    Math.abs(atriumCamAfter.yaw - atriumCamBefore.yaw) > 0.1,
+    `yaw ${atriumCamBefore.yaw} -> ${atriumCamAfter.yaw}`);
 
   // Order: Python section before TypeScript section.
   const order = await page.evaluate(() => {

@@ -9,7 +9,10 @@
  * .generated-python-bridge.js by sync-content.mjs) and imports the
  * sibling physics.js for the Rapier backend — no fake sim.
  * Pyodide loads lazily when the section approaches the viewport;
- * ticking/rendering pause offscreen.
+ * ticking/rendering pause offscreen. The Add box button drops a
+ * real rigid body through the same bridge (no scene reset), the
+ * light carries the point-light shadow map (#250), and the
+ * camera drag-orbits / pinch-zooms like every landing demo.
  */
 interface Props {
   code: string;
@@ -26,10 +29,12 @@ const { code } = Astro.props;
     aria-label="Live scene driven by the editable Python script below"></canvas>
   <div class="candela-controls">
     <button type="button" data-run>Run / Re-run</button>
+    <button type="button" data-add-box>Add box</button>
     <button type="button" data-reset>Reset script</button>
+    <span class="candela-hint">drag to orbit · pinch / ctrl+wheel to zoom</span>
     <span class="candela-status" data-status role="status">scroll here to load Python…</span>
   </div>
-  <label class="candela-readout" for="candela-python-script">
+  <label class="candela-code-label" for="candela-python-script">
     Python script — edit it, then Run (Ctrl/Cmd+Enter)
   </label>
   <textarea id="candela-python-script" class="candela-editor" rows="16"
@@ -40,7 +45,8 @@ const { code } = Astro.props;
 <script>
   // @ts-nocheck — runtime engine artifacts are untyped JS siblings.
   import {
-    loadEngine, orbitCamera, publishLanding, visibleLoop, whenNear,
+    dragOrbit, loadEngine, orbitCamera, publishLanding, shadowOpts,
+    visibleLoop, whenNear,
   } from './landing-runtime.js';
   import {
     PHYSICS_BACKEND_JS, PRELUDE, PYODIDE_CDN,
@@ -55,7 +61,9 @@ const { code } = Astro.props;
     const runBtn = /** @type {HTMLButtonElement} */ (
       root.querySelector('[data-run]'));
     const resetBtn = root.querySelector('[data-reset]');
+    const addBoxBtn = root.querySelector('[data-add-box]');
     const defaultScript = scriptEl.value;
+    const cam = dragOrbit(canvas, { yaw: 0.7, pitch: 0.42, dist: 1 }, 1.4);
 
     let objects = [];
     let bodies = [];
@@ -63,6 +71,7 @@ const { code } = Astro.props;
     let runCount = 0;
     let tickCount = 0;
     let running = false;
+    let addedBoxes = 0;
     let ticking = false;
     let send = null;
 
@@ -72,6 +81,9 @@ const { code } = Astro.props;
       tickCount,
       bodyCount: bodies.length,
       boxCount: objects.length + bodies.filter((b) => !b.fixed).length,
+      addedBoxes,
+      camera: cam ? { yaw: +cam.yaw.toFixed(3),
+        pitch: +cam.pitch.toFixed(3), dist: +cam.dist.toFixed(3) } : null,
       light,
       ...extra,
     });
@@ -98,6 +110,7 @@ const { code } = Astro.props;
       statusEl.textContent = 'running…';
       try {
         await send({ kind: 'clear-handlers' });
+        addedBoxes = 0;
         const reset = await send({ kind: 'run', source: RESET_SRC });
         if (!reset.ok) throw new Error(reset.error);
         applyState(reset);
@@ -135,6 +148,39 @@ const { code } = Astro.props;
       }
     }
 
+    // Add box: one more rigid body through the live bridge, no
+    // reset — drops tilted with spin above the pile. Run/Re-run
+    // (which resets first) clears added boxes with the scene.
+    async function addBox() {
+      if (!send || running) return;
+      const spots = [[1.4, 3.4, 0.3], [-1.4, 3.8, -0.3],
+        [0.7, 4.4, -0.6], [-0.7, 4.8, 0.6], [0.0, 5.2, 0.0]];
+      const [x, y, z] = spots[addedBoxes % spots.length];
+      running = true;
+      addBoxBtn.disabled = true;
+      try {
+        const res = await send({ kind: 'run', source:
+          `candela.physics.add_body("box", [0.8, 0.8, 0.8], ` +
+          `position=(${x}, ${y}, ${z}), ` +
+          `euler_deg=(20.0, 30.0, 10.0), angvel=(0.8, 1.4, 0.5), ` +
+          `restitution=0.25)` });
+        if (!res.ok) throw new Error(res.error);
+        addedBoxes++;
+        applyState(res);
+        ticking = true;
+        statusEl.textContent =
+          `box added (${addedBoxes}) — Run resets the scene`;
+        publish({ error: null });
+      } catch (e) {
+        statusEl.textContent = 'add box failed — see output below';
+        outputEl.classList.add('error');
+        outputEl.textContent = String(e?.message ?? e);
+      } finally {
+        running = false;
+        addBoxBtn.disabled = false;
+      }
+    }
+    addBoxBtn.addEventListener('click', () => void addBox());
     runBtn.addEventListener('click', () => void runScript(scriptEl.value));
     resetBtn.addEventListener('click', () => {
       scriptEl.value = defaultScript;
@@ -292,28 +338,37 @@ async function handle(e) {
       let lastTickAt = performance.now();
       visibleLoop(canvas, (now) => {
         const { eye, vp } = orbitCamera(
-          engine, canvas, [0, 0.2, 0], 6.5, 0.7, 0.42, Math.PI / 3);
+          engine, canvas, [0, 0.2, 0], 6.5 * cam.dist,
+          cam.yaw, cam.pitch, Math.PI / 3);
+        // Mockup pastel cycle for dynamic bodies; cream statics.
+        const PASTEL = [[0.49, 0.55, 1.0], [1.0, 0.48, 0.24],
+          [0.72, 0.23, 0.43], [0.56, 0.81, 1.0],
+          [0.96, 0.73, 0.48]];
         /** @type {any[]} */
-        const meshes = [{ geometry: ground }];
+        const meshes = [{ geometry: ground, color: [0.3, 0.33, 0.62],
+          castShadow: false }];
         for (const o of objects) {
-          meshes.push({ geometry: boxGeometry,
+          meshes.push({ geometry: boxGeometry, color: [0.95, 0.92, 0.85],
             model: modelMatrix(o.position, o.rotation, 1) });
         }
+        let bodyIndex = 0;
         for (const b of bodies.filter((x) => !x.fixed)) {
           const size = b.kind === 'box' ? b.size
             : b.kind === 'capsule'
               ? [b.size[1] * 2, (b.size[0] + b.size[1]) * 2, b.size[1] * 2]
               : [b.size[0] * 2, b.size[0] * 2, b.size[0] * 2];
           meshes.push({ geometry: boxGeometry,
+            color: PASTEL[bodyIndex++ % PASTEL.length],
             model: modelMatrix(b.position, b.eulerDeg || [0, 0, 0], size) });
         }
-        meshes.push({ geometry: boxGeometry,
+        meshes.push({ geometry: boxGeometry, castShadow: false,
           model: modelMatrix(light.position, [0, 0, 0], 0.18),
           emissive: light.color.map((c) => c * 1.6) });
         renderer.render({ meshes, viewProj: vp, cameraPosition: eye,
           clearColor: [0, 0, 0, 1], shading: 'lit', ambient: 0.16,
           light: { position: light.position, color: light.color,
-            intensity: light.intensity } });
+            intensity: light.intensity,
+            shadow: shadowOpts(16) } });
         if (ticking && !running && !tickInFlight) {
           const dt = Math.min(
             0.1, Math.max(0.001, (now - lastTickAt) / 1000));

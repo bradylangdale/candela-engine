@@ -1,6 +1,12 @@
 /**
  * Shared runtime for the Candela landing embeds (#267).
  *
+ * Palette is the approved mockup's pastel poster palette (muted
+ * magenta #b83a6e, periwinkle #7d8cff, flame #ff7a3c, peach
+ * #f6b97a, cream #f3ead8 on true black) — no saturated pink.
+ * Every embed gets drag-orbit + wheel/pinch zoom cameras and the
+ * real point-light cube shadow map (#250/#288) on its light.
+ *
  * The live scenes import the real engine artifacts as siblings of
  * the built homepage: scripts/build-docs.py copies apps/web/engine.js
  * and apps/web/physics.js (plus the Rapier vendor tree physics.js
@@ -136,27 +142,81 @@ export function orbitCamera(engine, canvas, target, dist, yaw, pitch, fov = 0.92
   return { eye, vp };
 }
 
-/** Drag-to-orbit wiring; returns live {yaw, pitch} state. */
+/**
+ * Drag-to-orbit + zoom wiring for every landing canvas; returns
+ * live {yaw, pitch, dist} state. Pointer events cover mouse and
+ * touch; two-pointer pinch and wheel zoom (wheel only with
+ * ctrl/meta or after the canvas has focus, so page scroll is
+ * never hijacked on the way past a demo).
+ */
 export function dragOrbit(canvas, state, yawLimit = 0.85) {
-  let dragging = null;
+  state.dist = state.dist ?? 1;
+  const pointers = new Map();
+  let pinchDist = 0;
+  canvas.style.touchAction = 'none';
+  canvas.style.cursor = 'grab';
+  canvas.tabIndex = 0;
   canvas.addEventListener('pointerdown', (e) => {
-    dragging = { x: e.clientX, y: e.clientY };
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     canvas.setPointerCapture(e.pointerId);
+    canvas.style.cursor = 'grabbing';
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+    }
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    state.yaw = Math.max(
-      -yawLimit,
-      Math.min(yawLimit, state.yaw - (e.clientX - dragging.x) * 0.005),
-    );
-    state.pitch = Math.max(
-      -0.3,
-      Math.min(0.6, state.pitch + (e.clientY - dragging.y) * 0.005),
-    );
-    dragging = { x: e.clientX, y: e.clientY };
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    if (pointers.size === 2) {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDist > 0) {
+        state.dist = Math.max(0.45, Math.min(1.9,
+          state.dist * pinchDist / Math.max(1, d)));
+      }
+      pinchDist = d;
+      return;
+    }
+    state.yaw = Math.max(-yawLimit, Math.min(yawLimit,
+      state.yaw - (e.clientX - prev.x) * 0.005));
+    state.pitch = Math.max(-0.25, Math.min(0.85,
+      state.pitch + (e.clientY - prev.y) * 0.005));
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   });
-  canvas.addEventListener('pointerup', () => {
-    dragging = null;
+  const release = (e) => {
+    pointers.delete(e.pointerId);
+    pinchDist = 0;
+    if (!pointers.size) canvas.style.cursor = 'grab';
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey && !e.metaKey &&
+        document.activeElement !== canvas) return;
+    e.preventDefault();
+    state.dist = Math.max(0.45, Math.min(1.9,
+      state.dist * (e.deltaY > 0 ? 1.09 : 0.92)));
+  }, { passive: false });
+  canvas.addEventListener('keydown', (e) => {
+    const step = 0.08;
+    if (e.key === 'ArrowLeft') state.yaw -= step;
+    else if (e.key === 'ArrowRight') state.yaw += step;
+    else if (e.key === 'ArrowUp') state.pitch += step;
+    else if (e.key === 'ArrowDown') state.pitch -= step;
+    else if (e.key === '+' || e.key === '=') state.dist *= 0.92;
+    else if (e.key === '-') state.dist *= 1.09;
+    else return;
+    state.yaw = Math.max(-yawLimit, Math.min(yawLimit, state.yaw));
+    state.pitch = Math.max(-0.25, Math.min(0.85, state.pitch));
+    state.dist = Math.max(0.45, Math.min(1.9, state.dist));
+    e.preventDefault();
   });
   return state;
 }
+
+/** Point-light cube shadow options (#250) sized to a scene. */
+export const shadowOpts = (far = 14) => ({
+  mapSize: 1024, bias: 0.0015, normalBias: 0.02, near: 0.05, far,
+});

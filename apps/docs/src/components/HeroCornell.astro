@@ -1,11 +1,14 @@
 ---
 /**
  * Candela homepage hero (#267): TRAPPIST-1e poster framing around a
- * live Cornell-box GI scene. The bleeding is real engine GI:
- * createGIProbeGrid raycast-captures this exact room, then relights
- * the cached hits every frame under the orbiting candle. Toggle GI
- * off and the bounce is gone. Pauses offscreen; the light holds
- * still under prefers-reduced-motion.
+ * live Cornell-box GI scene in the mockup's pastel palette. The
+ * bleeding is real engine GI: createGIProbeGrid raycast-captures
+ * this exact room, then relights the cached hits every frame under
+ * the orbiting candle; the direct term carries the real
+ * point-light cube shadow map (#250), so the blocks cast visible
+ * shadows on the floor and back wall. Drag to orbit, pinch/wheel
+ * to zoom. Toggle GI or shadows off to compare. Pauses offscreen;
+ * the light holds still under prefers-reduced-motion.
  */
 ---
 
@@ -22,7 +25,9 @@
       aria-label="Live Cornell box: magenta and periwinkle walls bleeding colour under an orbiting light"></canvas>
     <div class="candela-controls">
       <button type="button" data-gi-toggle aria-pressed="true">GI on</button>
+      <button type="button" data-shadow-toggle aria-pressed="true">Shadows on</button>
       <button type="button" data-orbit-toggle aria-pressed="true">Candle orbiting</button>
+      <span class="candela-hint">drag to orbit · pinch / ctrl+wheel to zoom</span>
       <span class="candela-status" data-status role="status">capturing GI probes…</span>
     </div>
     <div class="candela-readout" data-readout></div>
@@ -33,7 +38,7 @@
   // @ts-nocheck — runtime engine artifacts are untyped JS siblings.
   import {
     albedoCube, boxMesh, dragOrbit, loadEngine, orbitCamera,
-    publishLanding, reducedMotion, visibleLoop,
+    publishLanding, reducedMotion, shadowOpts, visibleLoop,
   } from './landing-runtime.js';
 
   const root = document.querySelector('[data-candela-hero]');
@@ -43,29 +48,32 @@
     const readoutEl = root.querySelector('[data-readout]');
     const giToggle = root.querySelector('[data-gi-toggle]');
     const orbitToggle = root.querySelector('[data-orbit-toggle]');
+    const shadowToggle = root.querySelector('[data-shadow-toggle]');
     const still = reducedMotion();
 
-    // Poster-palette Cornell room: magenta wall, periwinkle wall,
-    // indigo floor/ceiling, pale blocks. Room x[-2,2] y[0,3] z[-2,2].
+    // Mockup pastel Cornell room: muted-magenta wall (#b83a6e),
+    // periwinkle wall (#7d8cff), indigo floor (#232a6b), cream
+    // blocks (#f3ead8). Room x[-2,2] y[0,3] z[-2,2].
     const T = 0.1;
-    const PALE = [0.82, 0.8, 0.92];
+    const PALE = [0.95, 0.92, 0.85];
     /** @type {any[]} */
     const BOXES = [
-      { min: [-2 - T, -T, -2], max: [2 + T, 0, 2], albedo: [0.32, 0.28, 0.55] },
+      { min: [-2 - T, -T, -2], max: [2 + T, 0, 2], albedo: [0.4, 0.44, 0.74] },
       { min: [-2 - T, 3, -2], max: [2 + T, 3 + T, 2], albedo: PALE },
       { min: [-2 - T, 0, -2 - T], max: [2 + T, 3, -2], albedo: PALE },
-      { min: [-2 - T, 0, -2], max: [-2, 3, 2], albedo: [0.85, 0.1, 0.42] },
-      { min: [2, 0, -2], max: [2 + T, 3, 2], albedo: [0.3, 0.38, 0.95] },
+      { min: [-2 - T, 0, -2], max: [-2, 3, 2], albedo: [0.8, 0.45, 0.58] },
+      { min: [2, 0, -2], max: [2 + T, 3, 2], albedo: [0.6, 0.66, 1.0] },
       { min: [-1.25, 0, -1.1], max: [-0.45, 1.7, -0.3], albedo: PALE },
       { min: [0.45, 0, -0.55], max: [1.25, 0.8, 0.25], albedo: PALE },
       { min: [-0.55, 2.94, -0.55], max: [0.55, 3, 0.55], albedo: PALE,
-        emissive: [1.4, 0.75, 0.35] },
+        emissive: [0.95, 0.62, 0.38] },
     ];
     const settings = {
       giOn: true,
+      shadowsOn: true,
       animate: !still,
-      lightColor: [1, 0.62, 0.32],
-      lightIntensity: 1.15,
+      lightColor: [1, 0.66, 0.42],
+      lightIntensity: 1.7,
       lightPosition: [0, 2.55, 0.6],
     };
 
@@ -87,6 +95,7 @@
       const meshes = BOXES.map((box) => boxMesh(engine, cube, box));
       const marker = {
         geometry: cube,
+        castShadow: false,
         model: engine.multiply(
           engine.translation(...settings.lightPosition),
           engine.scale(0.14, 0.14, 0.14)),
@@ -96,7 +105,7 @@
       meshes.push(marker);
 
       const renderer = await engine.createEngineRenderer(canvas, { api: 'webgl2' });
-      const cam = dragOrbit(canvas, { yaw: 0, pitch: 0.02 }, 0.7);
+      const cam = dragOrbit(canvas, { yaw: 0, pitch: 0.02, dist: 1 }, 0.7);
       let phase = 0;
       let frame = 0;
 
@@ -106,9 +115,17 @@
         orbitToggle.setAttribute('aria-pressed', String(settings.animate));
         orbitToggle.textContent =
           settings.animate ? 'Candle orbiting' : 'Candle still';
+        shadowToggle.setAttribute(
+          'aria-pressed', String(settings.shadowsOn));
+        shadowToggle.textContent =
+          settings.shadowsOn ? 'Shadows on' : 'Shadows off';
       };
       giToggle.addEventListener('click', () => {
         settings.giOn = !settings.giOn;
+        syncToggles();
+      });
+      shadowToggle.addEventListener('click', () => {
+        settings.shadowsOn = !settings.shadowsOn;
         syncToggles();
       });
       orbitToggle.addEventListener('click', () => {
@@ -116,7 +133,8 @@
         syncToggles();
       });
       syncToggles();
-      statusEl.textContent = 'live — drag to orbit, toggle GI to compare';
+      statusEl.textContent =
+        'live — drag to orbit, toggle GI/shadows to compare';
 
       visibleLoop(canvas, (_now, dt) => {
         if (settings.animate) {
@@ -131,17 +149,22 @@
           color: settings.lightColor, intensity: settings.lightIntensity }]);
         gi.update(dt);
         giSubmission.version = grid.version;
-        giSubmission.intensity = settings.giOn ? 1 : 0;
+        giSubmission.intensity = settings.giOn ? 1.3 : 0;
         marker.model = engine.multiply(
           engine.translation(...settings.lightPosition),
           engine.scale(0.14, 0.14, 0.14));
         const { eye, vp } = orbitCamera(
-          engine, canvas, [0, 1.35, -0.4], 5.6, cam.yaw, cam.pitch);
+          engine, canvas, [0, 1.35, -0.4], 5.6 * cam.dist,
+          cam.yaw, cam.pitch);
         const stats = renderer.render({
           meshes, viewProj: vp, cameraPosition: eye,
-          clearColor: [0, 0, 0, 1], shading: 'gi', ambient: 0.015,
+          clearColor: [0, 0, 0, 1], shading: 'gi', ambient: 0.07,
           light: { position: settings.lightPosition,
-            color: settings.lightColor, intensity: settings.lightIntensity },
+            color: settings.lightColor,
+            intensity: settings.lightIntensity,
+            // Real cube shadow map (#250): blocks shadow the
+            // floor/back wall; GI probe term stays unshadowed.
+            shadow: settings.shadowsOn ? shadowOpts(12) : false },
           gi: giSubmission,
         });
         frame++;
@@ -149,6 +172,9 @@
           ok: renderer.error() === null,
           lane: renderer.backend,
           giOn: settings.giOn,
+          shadowsOn: settings.shadowsOn,
+          camera: { yaw: +cam.yaw.toFixed(3),
+            pitch: +cam.pitch.toFixed(3), dist: +cam.dist.toFixed(3) },
           animate: settings.animate,
           frame,
           drawCalls: stats?.drawCalls ?? null,
@@ -160,7 +186,9 @@
         };
         publishLanding('hero', state);
         readoutEl.textContent =
-          `GI ${settings.giOn ? 'on' : 'off'} · ${state.probesUpdated}/${state.probeCount} probes relit ` +
+          `GI ${settings.giOn ? 'on' : 'off'} · shadows ` +
+          `${settings.shadowsOn ? 'on' : 'off'} · ` +
+          `${state.probesUpdated}/${state.probeCount} probes relit ` +
           `(${state.giUpdateMs} ms) · lane ${state.lane} · ` +
           `candle [${state.lightPosition.join(', ')}]`;
       });

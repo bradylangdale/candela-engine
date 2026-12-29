@@ -16,8 +16,9 @@ page is shipped and exercised by a live demo below.
 The scene at the top of the docs homepage is not a screenshot: the
 engine captures the room into SH2 light probes, then relights those
 probes every frame as the candle orbits, so colour bleeding tracks
-the light. Toggle GI off and the bounce is gone — that comparison
-is the point.
+the light, and the blocks cast real point-light shadows. Drag to
+orbit the camera; toggle GI or shadows off and the bounce/shadow
+is gone — that comparison is the point.
 
 ## Python first
 
@@ -27,7 +28,8 @@ Web Worker) against typed engine bindings: spawn physics bodies,
 drive the key light, register per-tick animation handlers. On the
 docs homepage this exact script is live and editable — change the
 drop, the spin, or the light colour, hit Run, and the scene
-responds.
+responds. An Add box button drops more rigid bodies into the
+running scene, and the camera drag-orbits like every demo here.
 
 <!-- candela:python:start -->
 ```python
@@ -103,8 +105,8 @@ function frame(dt: number) {
     ],
     viewProj, cameraPosition: eye,
     clearColor: [0, 0, 0, 1], shading: "lit", ambient: 0.16,
-    light: { position: [3, 2.4, 0], color: [1, 0.62, 0.32],
-             intensity: 2.6 },
+    light: { position: [3, 2.4, 0], color: [1, 0.66, 0.42],
+             intensity: 2.6, shadow: true },
   });
 }
 ```
@@ -118,7 +120,9 @@ lintels, and side walls that only ever see bounced light. The
 atrium on the docs homepage is built from engine boxes captured
 into the same SH2 probe grid as the hero scene, lit by a single
 warm source. Flip GI off and the hall collapses to direct light
-only; flip it back on and every bounce returns.
+only; flip it back on and every bounce returns. A stylized
+on/off toggle switches between the pastel poster grade and
+natural stone, and the columns cast real shadows either way.
 <!-- candela:atrium:end -->
 
 ## Features
@@ -127,7 +131,8 @@ only; flip it back on and every bounce returns.
   submission layer; demos never hand-roll lane code.
 - **Real-time global illumination** — raycast-captured SH2 probe
   grids relit every frame under moving lights, with multi-bounce
-  feedback and a GI on/off comparison in the Cornell demo.
+  feedback, point-light cube shadow maps, and GI/shadows on/off
+  comparisons in the Cornell demo.
 - **PBR and image-based lighting** — GGX materials, prefiltered
   environment mip chains, SH2 light probes, cascaded shadow maps,
   SSAO, and offline light bakes consumed at runtime.
