@@ -19,10 +19,13 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
-      - run: node --test scripts/harness.test.mjs
       # S1 (#244): gate logic itself unit-tested; discovery replaces
-      # the manual MIGRATED list.
-      - run: node --test scripts/demo-engine-gate.test.mjs
+      # the manual MIGRATED list. #253: all three unit files in one
+      # step (whichever of #245/#247 landed second was to add both —
+      # verified, not assumed).
+      - run: node --test scripts/harness.test.mjs scripts/demo-engine-gate.test.mjs scripts/static-demo-check.test.mjs
+      # #253: report-only coverage, no threshold — coverage never gates.
+      - run: pnpm coverage
       # #204: generated engine artifact must stay in sync with
       # packages/engine sources, and migrated demos must keep using it.
       - run: node scripts/build-engine-web.mjs --check
@@ -30,17 +33,20 @@ jobs:
 
   harness:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # WebGL2 + WebGPU lanes (#93): SwiftShader WebGL2 pixelCheck plus a
     # WebGPU adapter probe on the Vulkan profile — libvulkan1 /
     # mesa-vulkan-drivers provide the loader/ICD without which
     # requestAdapter() returns null. Same puppeteer-core driver as
-    # desktop-nightly; no second driver.
+    # desktop-nightly; no second driver. #253: demo-check self-serves
+    # since #248, so this is the only demo-check run per PR
+    # (demo-check.yml deleted).
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install --no-save --no-package-lock puppeteer-core
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
       # ubuntu-26.04 runner image ships no google-chrome-stable in PATH
       # (desktop-nightly.yml assumes it) — install from Google's deb repo.
@@ -49,11 +55,15 @@ jobs:
           sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
           which google-chrome-stable && google-chrome-stable --version
       - run: |
-          nohup python3 -m http.server 8000 --bind 127.0.0.1 >/tmp/http-server.log 2>&1 &
-          sleep 2
-          curl -fsS http://127.0.0.1:8000/apps/web/demo.html >/dev/null
-          node scripts/demo-check.mjs --url http://127.0.0.1:8000/apps/web/demo.html --profile webgpu-vulkan --out demo-check.json
+          node scripts/demo-check.mjs --profile webgpu-vulkan --out demo-check.json
           cat demo-check.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo-check
+          path: demo-check.json
+          if-no-files-found: warn
+          retention-days: 14
 
   m4-demo:
     runs-on: ubuntu-latest
@@ -109,6 +119,13 @@ jobs:
       - run: |
           node scripts/integration-check.mjs --out integration-check.json --screenshot-dir integration-check-artifacts
           cat integration-check.json
+      # #253 / #248: negative control — --drop-ground must FAIL (the
+      # ground leg and drawCalls/triangles go red). A green run here
+      # means the main run is not actually seeing the scene.
+      - run: |
+          if node scripts/integration-check.mjs --drop-ground --no-determinism --out /tmp/drop.json --screenshot-dir /tmp/drop-shots; then
+            echo "negative control FAILED: --drop-ground passed"; exit 1; fi
+          echo "negative control ok: --drop-ground failed as expected"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -155,6 +172,48 @@ jobs:
             orbit-check.json
             orbit-check-artifacts/
             cube-faces-artifacts/
+
+  # #253: the four self-serving checks that were never wired into any
+  # workflow. Each serves the repo itself (harness serveDir/serveRepo
+  # or its own staging server) and exits non-zero on failure; same
+  # puppeteer-core + Chrome driver as the integration job. python-bridge
+  # has a 120s Pyodide budget, hence the 20-minute job timeout.
+  self-serve-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
+      - run: |
+          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+          which google-chrome-stable && google-chrome-stable --version
+      - run: |
+          node scripts/tumbling-box-check.mjs --out tumbling-box-check.json
+          cat tumbling-box-check.json
+      - run: |
+          node scripts/python-bridge-check.mjs --out python-bridge-check.json
+          cat python-bridge-check.json
+      - run: |
+          node scripts/shadow-coverage-check.mjs --out shadow-coverage-check.json
+          cat shadow-coverage-check.json
+      - run: |
+          node scripts/cornell-box-check.mjs --out cornell-box-check.json
+          cat cornell-box-check.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-serve-checks
+          path: |
+            tumbling-box-check.json
+            python-bridge-check.json
+            shadow-coverage-check.json
+            cornell-box-check.json
+          if-no-files-found: warn
+          retention-days: 14
 
   docs:
     runs-on: ubuntu-latest
