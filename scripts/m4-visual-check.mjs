@@ -10,14 +10,13 @@
 //   node scripts/m4-visual-check.mjs [--lane desktop|phone|all]
 //     [--golden-dir DIR] [--out-dir DIR] [--out FILE] [--timeout-ms N]
 //     [--threshold N] [--max-diff-ratio N] [--update-golden] [--no-stability]
-import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, statSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
-import { launchOptions } from './harness.mjs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { collectPageErrors, hasFlag as hasFlagH, launchOptions, opt as optH, REPO_ROOT, serveRepo } from './harness.mjs';
 
 const args = process.argv.slice(2);
-const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 && args[i + 1] ? args[i + 1] : dflt; };
-const has = (name) => args.includes(`--${name}`);
+const opt = (name, dflt) => optH(name, dflt, args);
+const has = (name) => hasFlagH(name, args);
 const laneArg = opt('lane', 'all');
 const goldenDir = opt('golden-dir', 'tests/visual/golden');
 const outDir = opt('out-dir', 'm4-visual-check');
@@ -41,33 +40,17 @@ try {
   process.exit(2);
 }
 
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm', '.py': 'text/plain' };
-const server = createServer((req, res) => {
-  // Gate page fetches bare 'physics-sandbox.py' / 'light-playground.py'
-  // relative to /apps/web/, but they live in examples/ at the repo root
-  // (same mapping as scripts/m4-demo-check.mjs). Without this the fetch
-  // 404s, __lumenPython becomes {ok:false} and the ok===true wait below
-  // times out instead of failing with the fetch error.
-  const _pn = new URL(req.url, 'http://x').pathname; const reqPath = _pn.startsWith('/') ? _pn.slice(1) : _pn;
-  if (['physics-sandbox.py', 'light-playground.py'].includes(reqPath.split('/').pop())) {
-    const ex = join(root, 'examples', reqPath.split('/').pop());
-    if (existsSync(ex)) { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(readFileSync(ex)); return; }
-  }
-  let path = normalize(join(root, reqPath));
-  if (existsSync(path) && statSync(path).isDirectory()) {
-    if (!req.url.endsWith('/')) { res.writeHead(302, { Location: req.url + '/' }); res.end(); return; }
-    path = join(path, 'index.js');
-  } else if (!path.includes('.')) {
-    if (existsSync(path + '.js')) path = path + '.js';
-    else if (existsSync(path + '/index.js')) path = path + '/index.js';
-  }
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 3: shared harness server. The gate page fetches bare
+// 'physics-sandbox.py' / 'light-playground.py' relative to
+// /apps/web/, but they live in examples/ — alias them (was a
+// special case in the hand-rolled server). Exact-file only:
+// the old extensionless `.js`/`/index.js` fallback masked
+// vendored Rapier imports, #187.
+const served = await serveRepo({ aliases: {
+  '/apps/web/physics-sandbox.py': join(REPO_ROOT, 'examples', 'physics-sandbox.py'),
+  '/apps/web/light-playground.py': join(REPO_ROOT, 'examples', 'light-playground.py'),
+} });
+const base = served.base;
 
 function diffPng(aBuf, bBuf) {
   const a = PNG.sync.read(Buffer.from(aBuf));
@@ -111,6 +94,7 @@ async function capture(browser, lane) {
     });
   }
   const entry = { name: `m4-${lane}`, lane, viewport: LANES[lane].viewport, ok: false, failures: [], lumen: null };
+  const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
@@ -142,6 +126,7 @@ async function capture(browser, lane) {
   } catch (e) {
     entry.failures.push(`exception: ${e.message}`);
   }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
   return entry;
 }
@@ -190,7 +175,7 @@ try {
     results.push(entry);
   }
 } finally { await browser.close(); }
-server.close();
+await served.close();
 const ok = results.every((r) => r.ok);
 const report = { when: new Date().toISOString(), ok, results };
 writeFileSync(out, JSON.stringify(report, null, 2));
