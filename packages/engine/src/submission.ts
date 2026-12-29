@@ -129,7 +129,7 @@ export interface SubmissionLight {
 
 /** Shading mode for a scene. */
 export type SubmissionShading =
-  "lit" | "unlit" | "sh2" | "ibl" | "combined" | "pbr" | "gi";
+  "lit" | "unlit" | "sh2" | "ibl" | "combined" | "pbr" | "gi" | "merged";
 
 /** Everything needed to submit one frame. */
 export interface SubmissionScene {

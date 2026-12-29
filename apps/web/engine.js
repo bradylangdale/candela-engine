@@ -30,7 +30,9 @@ function modeOf(scene) {
                         ? 5
                         : scene.shading === "gi"
                             ? 6
-                            : 0;
+                            : scene.shading === "merged"
+                                ? 7
+                                : 0;
 }
 /** Uniform block layout shared by both lanes (float offsets).
  * Tail slots: 90 `texFlags` bitmask (#260: 1 baseColor, 2
@@ -462,7 +464,65 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
       clamp(u.pad0, 0.0, 1.0) * u.pad1).rgb;
     let diff = textureSampleLevel(envTex, envSamp, n, u.pad1).rgb;
     rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
-  } else if (u.mode > 5.5) {
+  } else if (u.mode > 6.5 && u.mode < 7.5) {
+    // Merged (#262): textured albedo x (CSM-shadowed key + point
+    // direct + GI probe indirect) + ACES. GI is NOT shadow-mapped
+    // again (probes already integrate occlusion/bounce); no env/fill
+    // term — deferred, stated in the PR.
+    var n = normalize(in.normal);
+    var metal = u.metalness;
+    var rough = u.pad0;
+    var albedo = select(base, in.color, u.useFace > 0.5);
+    var occ = 1.0;
+    if (hasTex(1.0)) { albedo = textureSample(baseColorTex, baseColorSamp, in.uv).rgb * u.color; }
+    if (hasTex(2.0)) {
+      let mr = textureSample(mrTex, mrSamp, in.uv);
+      metal = u.metalness * mr.b;
+      rough = u.pad0 * mr.g;
+    }
+    if (hasTex(4.0)) { n = perturbNormal(in.normal, in.tangent, in.uv); }
+    if (hasTex(16.0)) { occ = mix(1.0, textureSample(occlusionTex, occlusionSamp, in.uv).r, u.occlusionStrength); }
+    let lPos = csm.shadowView * vec4f(in.worldPos, 1.0);
+    var ci = 5;
+    for (var i: i32 = 0; i < 6; i = i + 1) {
+      if (-lPos.z < splitAt(i + 1)) { ci = i; break; } }
+    var shadow = 1.0;
+    let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
+    if (all(abs(sClip.xy) < vec2(1.0))) {
+      let suv = sClip.xy * 0.5 + 0.5;
+      let d = sClip.z * 0.5 + 0.5;
+      let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
+      let bias = biasAt(ci);
+      var lit = 0.0;
+      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, -texel), ci, 0));
+      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, -texel), ci, 0));
+      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, texel), ci, 0));
+      lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, texel), ci, 0));
+      shadow = lit * 0.25; }
+    var radiance = vec3f(0.0);
+    let keyDir = normalize(csm.keyPos - in.worldPos);
+    let keyNdl = max(dot(n, keyDir), 0.0);
+    let kh = normalize(keyDir + vec3f(0.0, 0.0, -1.0));
+    let keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
+    radiance += albedo * occ * csm.keyColor * keyNdl * shadow
+      + csm.keyColor * keySpec * shadow;
+    let toLight = u.lightPos - in.worldPos;
+    let dist = length(toLight);
+    let l = toLight / max(dist, 0.0001);
+    let diff = max(dot(n, l), 0.0);
+    let atten = u.intensity / (1.0 + 0.12 * dist * dist);
+    let v = normalize(u.cameraPos - in.worldPos);
+    let h = normalize(l + v);
+    let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35 * metal;
+    radiance += albedo * occ * u.lightColor * diff * atten
+      + u.lightColor * spec * atten;
+    radiance += albedo * occ * u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265;
+    let x = max(radiance, vec3f(0.0));
+    let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
+      vec3f(0.0), vec3f(1.0));
+    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
+      step(vec3f(0.0031308), aces));
+  } else if (u.mode > 5.5 && u.mode < 6.5) {
     // GI (#234): direct point light + baked probe-grid irradiance.
     let n = normalize(in.normal);
     let toLight = u.lightPos - in.worldPos;
@@ -761,7 +821,67 @@ void main() {
     vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
     vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
     rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
-  } else if (uMode > 5.5) {
+  } else if (uMode > 6.5 && uMode < 7.5) {
+    // Merged (#262): textured albedo x (CSM-shadowed key + point
+    // direct + GI probe indirect) + ACES. GI is NOT shadow-mapped
+    // again (probes already integrate occlusion/bounce); no env/fill
+    // term — deferred, stated in the PR.
+    vec3 n = normalize(vNormal);
+    float metal = uMetalness;
+    float rough = uRoughness;
+    vec3 albedo = uUseFace > 0.5 ? vColor : base;
+    float occ = 1.0;
+    if (hasTex(1.0)) albedo = textureLod(uBaseColorTex, vUv, 0.0).rgb * uColor;
+    if (hasTex(2.0)) {
+      vec4 mr = textureLod(uMrTex, vUv, 0.0);
+      metal = uMetalness * mr.b;
+      rough = uRoughness * mr.g;
+    }
+    if (hasTex(4.0)) n = perturbNormal(vNormal, vTangent, vUv);
+    if (hasTex(16.0)) occ = mix(1.0, textureLod(uOcclusionTex, vUv, 0.0).r, uOcclusionStrength);
+    vec4 lPos = uShadowView * vec4(vWorld, 1.0);
+    int ci = 5;
+    for (int i = 0; i < 6; i++) { if (-lPos.z < uSplits[i + 1]) { ci = i; break; } }
+    float shadow = 1.0;
+    vec4 sClip = vec4(0.0);
+    if (ci == 0) sClip = uShadowVPs[0] * vec4(vWorld, 1.0);
+    if (ci == 1) sClip = uShadowVPs[1] * vec4(vWorld, 1.0);
+    if (ci == 2) sClip = uShadowVPs[2] * vec4(vWorld, 1.0);
+    if (ci == 3) sClip = uShadowVPs[3] * vec4(vWorld, 1.0);
+    if (ci == 4) sClip = uShadowVPs[4] * vec4(vWorld, 1.0);
+    if (ci == 5) sClip = uShadowVPs[5] * vec4(vWorld, 1.0);
+    if (all(lessThan(abs(sClip.xy), vec2(1.0)))) {
+      vec2 suv = sClip.xy * 0.5 + 0.5;
+      float d = sClip.z * 0.5 + 0.5;
+      float texel = uTexel > 0.0 ? uTexel : 1.0 / 1024.0;
+      if (ci == 0) shadow = pcf4(uShadowMaps[0], suv, d, texel, uCascadeBias[0]);
+      if (ci == 1) shadow = pcf4(uShadowMaps[1], suv, d, texel, uCascadeBias[1]);
+      if (ci == 2) shadow = pcf4(uShadowMaps[2], suv, d, texel, uCascadeBias[2]);
+      if (ci == 3) shadow = pcf4(uShadowMaps[3], suv, d, texel, uCascadeBias[3]);
+      if (ci == 4) shadow = pcf4(uShadowMaps[4], suv, d, texel, uCascadeBias[4]);
+      if (ci == 5) shadow = pcf4(uShadowMaps[5], suv, d, texel, uCascadeBias[5]);
+    }
+    vec3 radiance = vec3(0.0);
+    vec3 keyDir = normalize(uKeyPos - vWorld);
+    float keyNdl = max(dot(n, keyDir), 0.0);
+    vec3 kh = normalize(keyDir + vec3(0.0, 0.0, -1.0));
+    float keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
+    radiance += albedo * occ * uKeyColor * keyNdl * shadow + uKeyColor * keySpec * shadow;
+    vec3 toLight = uLightPos - vWorld;
+    float dist = length(toLight);
+    vec3 l = toLight / max(dist, 0.0001);
+    float diff = max(dot(n, l), 0.0);
+    float atten = uIntensity / (1.0 + 0.12 * dist * dist);
+    vec3 v = normalize(uCameraPos - vWorld);
+    vec3 h = normalize(l + v);
+    float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35 * metal;
+    radiance += albedo * occ * uLightColor * diff * atten + uLightColor * spec * atten;
+    radiance += albedo * occ * uGiIntensity * giIrradiance(vWorld, n) / 3.14159265;
+    vec3 x = max(radiance, vec3(0.0));
+    vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
+      step(vec3(0.0031308), aces));
+  } else if (uMode > 5.5 && uMode < 6.5) {
     vec3 n = normalize(vNormal);
     vec3 toLight = uLightPos - vWorld;
     float dist = length(toLight);
