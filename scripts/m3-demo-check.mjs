@@ -5,37 +5,23 @@
 // stepCount>0, bodyCount>=6, jointCount>=1, eventCount>0, glError null,
 // fps reported) and that a sample readback contains non-background colour.
 //   node scripts/m3-demo-check.mjs [--out m3-demo-check.json]
-import { createServer } from 'node:http';
-import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
-import { launchOptions } from './harness.mjs';
+import { collectPageErrors, launchOptions, opt, serveRepo, waitForFrames } from './harness.mjs';
 
-const out = process.argv.includes('--out')
-  ? process.argv[process.argv.indexOf('--out') + 1] : 'm3-demo-check.json';
+const out = opt('out', 'm3-demo-check.json');
 const minFrames = 30, timeoutMs = 30000, webgpuTimeoutMs = 120000;
-const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
-const server = createServer((req, res) => {
-  // Strict static hosting, GitHub Pages parity: serve only exact
-  // files, no extensionless `.js`/`/index.js` resolution (#187 —
-  // the old fallback masked vendored Rapier's extensionless imports
-  // in CI while Pages 404'd them).
-  let path = normalize(join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\//, '')));
-  if (existsSync(path) && statSync(path).isDirectory()) {
-    const idx = join(path, 'index.html');
-    if (existsSync(idx)) path = idx;
-  }
-  if (!path.startsWith(root) || !existsSync(path)) { res.writeHead(404); res.end('not found'); return; }
-  res.writeHead(200, { 'Content-Type': MIME[path.split('.').pop() ? '.' + path.split('.').pop() : ''] || 'application/octet-stream' });
-  res.end(readFileSync(path));
-});
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+// #254 batch 2: shared harness server (serveRepo is exact-file only,
+// GitHub Pages parity — no extensionless `.js`/`/index.js` fallback,
+// #187: the old fallback masked vendored Rapier's extensionless
+// imports in CI while Pages 404'd them).
+const served = await serveRepo();
+const base = served.base;
 
 async function runLane(browser, api, timeout) {
   const entry = { api, ok: false, failures: [], lumen: null, sample: null };
   const page = await browser.newPage();
+  const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/physics-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__lumen?.frame ?? 0) >= n && (window.__lumen?.eventCount ?? 0) > 0, { timeout }, minFrames);
@@ -51,7 +37,8 @@ async function runLane(browser, api, timeout) {
     if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);
     if (!Number.isFinite(L.fps)) entry.failures.push(`fps=${L.fps}`);
     if (L.initError) entry.failures.push(`initError=${L.initError}`);
-    await new Promise((r) => setTimeout(r, 500)); // let a frame present before sampling
+    // Let a frame present before sampling (was fixed 500ms sleep).
+    await waitForFrames(page, 3, timeout);
     // Use __lumenSample on both lanes: an element screenshot of the
     // WebGPU canvas comes back white (bright trap — white counts as
     // bright), while the readback proves debug lines actually drew.
@@ -63,6 +50,7 @@ async function runLane(browser, api, timeout) {
     entry.sample.brightPixels = bright;
     if (bright < 20) entry.failures.push(`bright pixels=${bright} < 20 (debug lines not rendering?)`);
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }
+  if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
   entry.ok = entry.failures.length === 0;
   return entry;
@@ -73,7 +61,7 @@ let wg;
 try { wg = await runLane(webgl2, 'webgl2', timeoutMs); } finally { await webgl2.close(); }
 const webgpu = await puppeteer.launch(launchOptions('webgpu-vulkan', process.env.CHROME_PATH));
 let wgp;
-try { wgp = await runLane(webgpu, 'webgpu', webgpuTimeoutMs); } finally { await webgpu.close(); server.close(); }
+try { wgp = await runLane(webgpu, 'webgpu', webgpuTimeoutMs); } finally { await webgpu.close(); await served.close(); }
 const record = { when: new Date().toISOString(), url: `${base}/apps/web/physics-demo.html`, webgl2: wg, webgpu: wgp, ok: wg.ok && wgp.ok };
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record, null, 2));
