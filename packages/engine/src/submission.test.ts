@@ -89,9 +89,16 @@ describe("submission packing: all shading modes (#244 S4)", () => {
   });
 
   it("mode numbers are pairwise distinct across the 8 modes", () => {
-    const modes = ["lit", "unlit", "sh2", "ibl", "combined", "pbr", "gi", "merged"].map(
-      (m) => modeFor(m),
-    );
+    const modes = [
+      "lit",
+      "unlit",
+      "sh2",
+      "ibl",
+      "combined",
+      "pbr",
+      "gi",
+      "merged",
+    ].map((m) => modeFor(m));
     expect(new Set(modes).size).toBe(8);
   });
 
