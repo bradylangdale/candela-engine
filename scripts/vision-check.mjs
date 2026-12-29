@@ -20,8 +20,9 @@ import { collectPageErrors, launchOptions, opt, serveRepo } from './harness.mjs'
 // #244 S2: shared harness launch/server/opt (was own Chrome-candidate
 // list + external-server default). Kept, not deleted: PLANNING.md
 // uses it for PR evidence screenshots (deletion is a Brady waiver).
-const served = opt('base', null) ? null : await serveRepo();
-const base = opt('base', served.base);
+const baseOpt = opt('base', null);
+const served = baseOpt ? null : await serveRepo();
+const base = baseOpt ?? served.base;
 const outDir = opt('out-dir', 'vision-check');
 const timeoutMs = Number(opt('timeout-ms', '60000'));
 const minFrames = Number(opt('min-frames', '30'));
