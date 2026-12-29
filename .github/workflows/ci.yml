@@ -29,6 +29,8 @@ jobs:
       # #204: generated engine artifact must stay in sync with
       # packages/engine sources, and migrated demos must keep using it.
       - run: node scripts/build-engine-web.mjs --check
+      # #258: physics.js sync gate (was missing — generator existed, no CI step)
+      - run: node scripts/build-physics-web.mjs --check
       - run: node scripts/demo-engine-gate.mjs
 
   harness:
@@ -246,6 +248,25 @@ jobs:
             alpha-check-webgpu.json
           if-no-files-found: warn
           retention-days: 14
+
+  pool:
+    runs-on: ubuntu-latest
+    # #257: 500-draw pooling proof — WebGL2 + WebGPU steady-state
+    # allocations collapse to <= 1/frame (WebGPU) / 0 (WebGL2) and
+    # pixels keep both colours. Same puppeteer-core + Chrome driver
+    # as the integration job; script self-serves the repo.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-package-lock puppeteer-core
+      - run: |
+          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+          which google-chrome-stable && google-chrome-stable --version
+      - run: node scripts/pool-check.mjs
+
   docs:
     runs-on: ubuntu-latest
     steps:

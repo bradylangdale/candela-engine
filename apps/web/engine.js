@@ -318,6 +318,80 @@ export class TextureCache {
     }
 }
 
+// ---- packages/engine/src/uniform-pool.ts ----
+/**
+ * Per-draw uniform / bind-group pooling for the submission layer (#257).
+ *
+ * Before this, the WebGPU draw loop created a main uniform buffer, a
+ * CSM uniform buffer, a PBR uniform buffer, a fresh sampler, and a
+ * bind group per mesh per frame — and re-packed the scene-level CSM
+ * and PBR blocks for every mesh even though they are identical for
+ * all draws in a frame. At Sponza scale (hundreds of draws) that is
+ * hundreds of device allocations per frame for one frame's worth of
+ * data.
+ *
+ * Pooling is keyed by packed content, not by mesh identity: a mesh
+ * whose packed uniforms hash to an existing entry reuses that buffer
+ * (and bind group); a changed model/material/light produces a new
+ * entry and is drawn with the new contents the same frame — no
+ * one-frame lag, no stale uniforms. Scene-level blocks (CSM, PBR)
+ * pool under their own hashes and are shared by every draw.
+ *
+ * Memory is bounded: each pool holds at most `cap` entries; past
+ * the cap the whole pool is cleared and rebuilt (the next frame
+ * re-creates its entries once, then steady state returns). Pools
+ * live on the renderer, so device loss / recreation is handled by
+ * the renderer dropping its pools with the device.
+ *
+ * Pure helpers only — no GPU types here, so the keying and cap
+ * behaviour is unit-testable without a device.
+ */
+/** FNV-1a over the float32 bytes of `data` (deterministic, cheap). */
+export function hashFloats(data) {
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    let h = 0x811c9dc5;
+    for (let i = 0; i < data.byteLength; i++) {
+        h ^= view.getUint8(i);
+        h = Math.imul(h, 0x01000193);
+    }
+    return `${h >>> 0}`;
+}
+/**
+ * Content-keyed value cache with a hard entry cap. `get` returns
+ * the stored value on hit; on miss it returns undefined and the
+ * caller creates + stores. Callers count allocations themselves
+ * (see WebGPURenderer.draw) — the pool only tracks hits/misses.
+ */
+export class UniformPool {
+    entries = new Map();
+    cap;
+    hits = 0;
+    misses = 0;
+    constructor(cap = 4096) {
+        this.cap = cap;
+    }
+    get(key) {
+        const v = this.entries.get(key);
+        if (v === undefined) {
+            this.misses++;
+            return undefined;
+        }
+        this.hits++;
+        return v;
+    }
+    set(key, value) {
+        if (this.entries.size >= this.cap)
+            this.entries.clear();
+        this.entries.set(key, value);
+    }
+    get size() {
+        return this.entries.size;
+    }
+    clear() {
+        this.entries.clear();
+    }
+}
+
 // ---- packages/engine/src/submission.ts ----
 /**
  * GPU submission layer (#204): the real dual-lane scene renderer.
@@ -340,6 +414,8 @@ export class TextureCache {
  * `scripts/build-engine-web.mjs` (generated artifact, sync-checked —
  * never hand-edit the JS twin).
  */
+
+
 
 
 /** Sentinel key for the shared 1x1 fallback texture in WebGPU caches. */
@@ -1313,6 +1389,12 @@ void main() {
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.useProgram(this.program);
         const loc = (n) => this.uniforms.get(n);
+        // Scene-level blocks are identical for every draw in a frame:
+        // pack once here instead of per mesh (#257; WebGL2 uploads are
+        // immediate, so there are no buffers to pool — this only avoids
+        // redundant packing).
+        const framePbr = scene.pbr ? packPBRUniforms(scene.pbr) : null;
+        const frameCsm = scene.csm ? packCSMUniforms(scene.csm) : null;
         let triangles = 0;
         // #261: opaque/MASK first, BLEND second (no depth write, alpha
         // blend) — stable scene order within each pass.
@@ -1353,8 +1435,8 @@ void main() {
             gl.uniform3fv(loc("uEmissive"), u.subarray(48, 51));
             gl.uniform1f(loc("uMetalness"), u[88]);
             gl.uniform1f(loc("uUseFace"), u[89]);
-            if (scene.pbr) {
-                const pb = packPBRUniforms(scene.pbr);
+            if (scene.pbr && framePbr) {
+                const pb = framePbr;
                 for (let i = 0; i < 8; i++) {
                     gl.uniform3fv(loc(`uLightPos8[${i}]`), pb.subarray(i * 4, i * 4 + 3));
                     gl.uniform3fv(loc(`uLightColor8[${i}]`), pb.subarray(32 + i * 4, 35 + i * 4));
@@ -1386,8 +1468,8 @@ void main() {
             // same unit -> GL_INVALID_OPERATION on every draw. Always assign.
             for (let i = 0; i < 6; i++)
                 gl.uniform1i(loc(`uShadowMaps[${i}]`), 1 + i);
-            if (scene.csm) {
-                const c = packCSMUniforms(scene.csm);
+            if (scene.csm && frameCsm) {
+                const c = frameCsm;
                 gl.uniformMatrix4fv(loc("uShadowView"), false, c.subarray(0, 16));
                 for (let i = 0; i < 6; i++) {
                     gl.uniformMatrix4fv(loc(`uShadowVPs[${i}]`), false, c.subarray(16 + i * 16, 32 + i * 16));
@@ -1516,6 +1598,17 @@ void main() {
     error() {
         return this.lastError;
     }
+    poolStats() {
+        // Immediate uniform uploads: no per-draw buffers/bind groups.
+        return {
+            frameAllocations: 0,
+            totalBuffersCreated: 0,
+            totalBindGroupsCreated: 0,
+            cacheHits: 0,
+            cacheMisses: 0,
+            cacheSize: 0,
+        };
+    }
 }
 class WebGPURenderer {
     backend = "webgpu";
@@ -1576,6 +1669,15 @@ class WebGPURenderer {
     // aborts the map with "A valid external Instance reference no
     // longer exists".
     sampling = false;
+    // #257 pooling: content-keyed uniform/bind-group caches. Reset
+    // per frameAllocations only for the frame counter; pools persist
+    // across frames so a steady scene allocates ~0 per frame.
+    uniformPool = new UniformPool();
+    bindGroupPool = new UniformPool();
+    depthPool = new UniformPool();
+    frameAllocations = 0;
+    totalBuffersCreated = 0;
+    totalBindGroupsCreated = 0;
     constructor(canvas) {
         this.canvas = canvas;
         this.format = "bgra8unorm";
@@ -2095,6 +2197,20 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         return tex;
     }
     draw(scene, target) {
+        this.frameAllocations = 0;
+        const allocBuf = (size) => {
+            this.frameAllocations++;
+            this.totalBuffersCreated++;
+            return this.device.createBuffer({
+                size,
+                usage: 0x40 | 0x08, // UNIFORM | COPY_DST
+            });
+        };
+        const allocBindGroup = (layout, entries) => {
+            this.frameAllocations++;
+            this.totalBindGroupsCreated++;
+            return this.device.createBindGroup({ layout, entries });
+        };
         const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
         const encoder = this.device.createCommandEncoder();
         let shadowTriangles = 0;
@@ -2199,6 +2315,38 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             },
         });
         let triangles = 0;
+        // Scene-level resources are computed once per frame, not per
+        // draw (#257): CSM/PBR blocks are identical for every mesh, and
+        // env/GI/shadow views + the shadow sampler are frame constants.
+        const csmData = packCSMUniforms(scene.csm);
+        const pbrData = packPBRUniforms(scene.pbr);
+        const csmHash = csmData ? hashFloats(csmData) : "none";
+        const pbrHash = pbrData ? hashFloats(pbrData) : "none";
+        const envView = this.envTexture(scene.envChain).createView({
+            dimension: "cube",
+        });
+        const giView = this.giTexture(scene.gi).createView();
+        const shadowView = (scene.csm && this.shadowTex ? this.shadowTex : this.dummyShadow).createView({ dimension: "2d-array" });
+        const shadowSampler = this.device.createSampler({});
+        this.frameAllocations++; // one shared shadow sampler per frame
+        const sharedCsmBuffer = (() => {
+            let buf = this.uniformPool.get(`csm:${csmHash}`);
+            if (!buf) {
+                buf = allocBuf(csmData.byteLength);
+                this.device.queue.writeBuffer(buf, 0, csmData);
+                this.uniformPool.set(`csm:${csmHash}`, buf);
+            }
+            return buf;
+        })();
+        const sharedPbrBuffer = (() => {
+            let buf = this.uniformPool.get(`pbr:${pbrHash}`);
+            if (!buf) {
+                buf = allocBuf(pbrData.byteLength);
+                this.device.queue.writeBuffer(buf, 0, pbrData);
+                this.uniformPool.set(`pbr:${pbrHash}`, buf);
+            }
+            return buf;
+        })();
         // #261: opaque/MASK first, BLEND second (no depth write, alpha
         // blend) — stable scene order within each pass.
         const orderedMeshes = [
@@ -2207,63 +2355,34 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         ];
         for (const mesh of orderedMeshes) {
             const uniforms = packSubmissionUniforms(scene, mesh);
-            const uniformBuffer = this.device.createBuffer({
-                size: uniforms.byteLength,
-                usage: 0x40 | 0x08, // UNIFORM | COPY_DST
-            });
-            this.device.queue.writeBuffer(uniformBuffer, 0, uniforms);
-            const bindGroup = this.device.createBindGroup({
-                layout: this.layout,
-                entries: [
+            const mainHash = hashFloats(uniforms);
+            const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}`;
+            let bindGroup = this.bindGroupPool.get(bindKey);
+            if (!bindGroup) {
+                let uniformBuffer = this.uniformPool.get(`main:${mainHash}`);
+                if (!uniformBuffer) {
+                    uniformBuffer = allocBuf(uniforms.byteLength);
+                    this.device.queue.writeBuffer(uniformBuffer, 0, uniforms);
+                    this.uniformPool.set(`main:${mainHash}`, uniformBuffer);
+                }
+                bindGroup = allocBindGroup(this.layout, [
                     { binding: 0, resource: { buffer: uniformBuffer } },
-                    {
-                        binding: 1,
-                        resource: this.envTexture(scene.envChain).createView({
-                            dimension: "cube",
-                        }),
-                    },
+                    { binding: 1, resource: envView },
                     { binding: 2, resource: this.envSampler },
                     {
                         binding: 3,
-                        resource: {
-                            buffer: (() => {
-                                const data = packCSMUniforms(scene.csm);
-                                const buf = this.device.createBuffer({
-                                    size: data.byteLength,
-                                    usage: 0x40 | 0x08, // UNIFORM | COPY_DST
-                                });
-                                this.device.queue.writeBuffer(buf, 0, data);
-                                return buf;
-                            })(),
-                        },
+                        resource: { buffer: sharedCsmBuffer },
                     },
-                    {
-                        binding: 4,
-                        resource: (scene.csm && this.shadowTex
-                            ? this.shadowTex
-                            : this.dummyShadow).createView({ dimension: "2d-array" }),
-                    },
-                    { binding: 5, resource: this.device.createSampler({}) },
-                    {
-                        binding: 7,
-                        resource: this.giTexture(scene.gi).createView(),
-                    },
+                    { binding: 4, resource: shadowView },
+                    { binding: 5, resource: shadowSampler },
+                    { binding: 7, resource: giView },
                     {
                         binding: 6,
-                        resource: {
-                            buffer: (() => {
-                                const data = packPBRUniforms(scene.pbr);
-                                const buf = this.device.createBuffer({
-                                    size: data.byteLength,
-                                    usage: 0x40 | 0x08, // UNIFORM | COPY_DST
-                                });
-                                this.device.queue.writeBuffer(buf, 0, data);
-                                return buf;
-                            })(),
-                        },
+                        resource: { buffer: sharedPbrBuffer },
                     },
-                ],
-            });
+                ]);
+                this.bindGroupPool.set(bindKey, bindGroup);
+            }
             const { vbo, ibo, uvb, tanb } = this.bufferFor(mesh.geometry, mesh.dynamic);
             const tex = !!mesh.geometry.uvs;
             // #261: lazy pipeline variant by cull / depthWrite / winding flip.
@@ -2304,30 +2423,24 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             for (let i = 0; i < 32; i++)
                 kernelPadded.set(ao.kernel.subarray(i * 3, i * 3 + 3), i * 4);
             const mkUniform = (data) => {
-                const buf = this.device.createBuffer({
-                    size: data.byteLength,
-                    usage: 0x40 | 0x08, // UNIFORM | COPY_DST
-                });
+                const buf = allocBuf(data.byteLength);
                 this.device.queue.writeBuffer(buf, 0, data);
                 return buf;
             };
-            const bindGroup = this.device.createBindGroup({
-                layout: this.aoLayout,
-                entries: [
-                    { binding: 0, resource: { buffer: mkUniform(aoData) } },
-                    { binding: 1, resource: { buffer: mkUniform(kernelPadded) } },
-                    { binding: 2, resource: this.depthTex.createView() },
-                    { binding: 3, resource: this.device.createSampler({}) },
-                    { binding: 4, resource: this.sceneTex.createView() },
-                    {
-                        binding: 5,
-                        resource: this.device.createSampler({
-                            magFilter: "linear",
-                            minFilter: "linear",
-                        }),
-                    },
-                ],
-            });
+            const bindGroup = allocBindGroup(this.aoLayout, [
+                { binding: 0, resource: { buffer: mkUniform(aoData) } },
+                { binding: 1, resource: { buffer: mkUniform(kernelPadded) } },
+                { binding: 2, resource: this.depthTex.createView() },
+                { binding: 3, resource: this.device.createSampler({}) },
+                { binding: 4, resource: this.sceneTex.createView() },
+                {
+                    binding: 5,
+                    resource: this.device.createSampler({
+                        magFilter: "linear",
+                        minFilter: "linear",
+                    }),
+                },
+            ]);
             const aoPass = encoder.beginRenderPass({
                 colorAttachments: [
                     {
@@ -2485,6 +2598,18 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     }
     error() {
         return this.lastError;
+    }
+    poolStats() {
+        return {
+            frameAllocations: this.frameAllocations,
+            totalBuffersCreated: this.totalBuffersCreated,
+            totalBindGroupsCreated: this.totalBindGroupsCreated,
+            cacheHits: this.uniformPool.hits + this.bindGroupPool.hits + this.depthPool.hits,
+            cacheMisses: this.uniformPool.misses +
+                this.bindGroupPool.misses +
+                this.depthPool.misses,
+            cacheSize: this.uniformPool.size + this.bindGroupPool.size + this.depthPool.size,
+        };
     }
 }
 /**
