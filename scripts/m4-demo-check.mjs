@@ -136,25 +136,12 @@ try {
 // overhead, fps) on a contended runner. Retry ONCE when every
 // failure is timing-only; budgets are unchanged and must pass on
 // the retry, and both attempts are recorded in the artifact. Any
-// functional failure (physics/light/reload/pixels/errors) fails
-// immediately with no retry.
-//
-// Same treatment for the adapter-enumeration flake (2026-12-28/29,
-// PR #230 runs 52422967326 / 52446371822): on the webgpu-vulkan
-// profile the runner's SwiftShader Vulkan adapter intermittently
-// fails to enumerate, the engine correctly falls back to webgl2,
-// and the SOLE failure is lane=webgl2 != webgpu with every other
-// leg (physics/light/pixels/format) green; identical trees pass
-// on other runs. Retry ONCE when that is the only failure — the
-// retry must still prove the full webgpu lane, so a genuinely
-// broken adapter path fails both attempts.
+// functional failure (physics/light/reload/pixels/lane/errors)
+// fails immediately with no retry.
 const TIMING_FAILURE = /^(warmLoadMs=.*budget|tickOverheadMs=.*budget|fps=)/;
-const LANE_FALLBACK_FAILURE = /^lane=webgl2 != webgpu \(profile webgpu-vulkan\)$/;
 let record = await runOnce();
 if (!record.ok && record.failures.length > 0
-    && (record.failures.every((f) => TIMING_FAILURE.test(f))
-      || (record.failures.length === 1
-        && LANE_FALLBACK_FAILURE.test(record.failures[0])))) {
+    && record.failures.every((f) => TIMING_FAILURE.test(f))) {
   const firstAttempt = { failures: record.failures, report: record.report };
   record = await runOnce();
   record.firstAttempt = firstAttempt;
