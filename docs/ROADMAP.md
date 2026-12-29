@@ -44,10 +44,10 @@
 - [x] Tauri desktop (Windows first, then macOS/Linux) — #195
 - [x] Capacitor Android, then iOS; touch + safe-area pass — #196
 
-## M6 — v1.0 — build work done, sign-off #225 Ready
+## M6 — v0.1 — build work done, sign-off #225 Ready
 - [x] Published demo scene via engine submission layer — #204 (stack #210–#216), full Rapier bridge #217 (#220/#223/#224)
 - [ ] Perf budget verified on test devices — #225
-- [ ] v1.0.0 release notes, changelog
+- [ ] v0.1.0 release notes, changelog
 
 ## Post-v1 stretch
 - Editor MVP, compute GI accumulation, audio, iOS polish, multiplayer spike

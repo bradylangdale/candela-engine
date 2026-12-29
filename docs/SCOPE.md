@@ -50,7 +50,7 @@ degrades by capability probe, not by feature removal.
 | **M3 Physics** | Rapier world, rigid bodies, joints, collision events, debug draw |
 | **M4 Python** | Pyodide bridge: spawn/move/rotate/animate objects, hot reload, typed API |
 | **M5 Platforms** | Tauri desktop + Capacitor Android run the M1–M4 demo; PWA installable |
-| **M6 v1.0** | Published demo scene, docs, perf budget met on test devices |
+| **M6 v0.1** | Published demo scene, docs, perf budget met on test devices |
 
 Stretch (post-v1): compute GI pass, editor MVP, iOS, audio.
 
