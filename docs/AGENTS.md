@@ -138,8 +138,35 @@ failures were twins.
 - Check CI at your final head before calling anything done; a
   conflicted PR with zero check runs is unverified, not green.
 
-### Reviewer — assume the gate is lying
+### Reviewer — assume the gate is lying (5-pass gate)
 
+- Muse catches what a first-pass reviewer approves because Muse
+  maps acceptance, probes independently, opens the user path, and
+  opens every citation. The reviewer earns the same verdict the
+  same way, on the frozen head, and no verdict is posted before
+  CI finishes on that head. Passes: (0) freeze head SHA + linked issue acceptance
+  verbatim + PM opinion / Muse verdict on *this* head; fetch the
+  head, never probe stale main. (1) Acceptance map — every
+  checkbox → diff line, evidence artifact, or check; unmapped =
+  blocked; deferrals only count if stated in the PR body or a
+  linked issue with a named owner. (2) Independent probe the
+  worker did not write: every advertised API/dispatch entry and
+  edge inputs (0, negative, omitted, bogus, throwing handler);
+  spec/enum values looked up independently of the code claiming
+  them; grep for silent drops (`??`, warning-path exemptions);
+  grep `.github/workflows/` for every new/changed check and
+  generated `--check` across all files the issue names; open
+  every cited file:line and re-do evidence arithmetic; mutation
+  each new gate once (break it, watch red, restore). (3) Open
+  the demo/check page as a visitor — no query params, default
+  API, no `sample()`/unlock first; if it cannot be opened
+  headlessly, say so explicitly. (4) Twin/silent-success sweep:
+  `packages/` real implementation, generated `--check` clean,
+  no swallowed errors. `Approved:` only when all five pass on
+  that head; `blocked` names unmet items with file:line.
+- If a Muse HOLD overturns an `Approved:`, supersede with a
+  `blocked` verdict re-verified line-by-line and a
+  `Reviewer self-check: missed by pass <n> — <what>` line.
 - Find what CI can't. For each PR: (1) does it use the engine, or
   twin it? (2) does the acceptance check exercise the visible
   behaviour, or poke internal state until it passes? (3) were
