@@ -2463,7 +2463,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
               }),
             );
             pass.setVertexBuffer(0, vbo);
-          }          pass.setIndexBuffer(ibo, "uint32");
+          }
+          pass.setIndexBuffer(ibo, "uint32");
           pass.drawIndexed(mesh.geometry.indices.length, 1, 0);
           shadowTriangles += mesh.geometry.indices.length / 3;
         }
@@ -2528,7 +2529,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       ...scene.meshes.filter((m) => !resolveAlphaMode(m.material).blend),
       ...scene.meshes.filter((m) => resolveAlphaMode(m.material).blend),
     ];
-    for (const mesh of orderedMeshes) {      const uniforms = packSubmissionUniforms(scene, mesh);
+    for (const mesh of orderedMeshes) {
+      const uniforms = packSubmissionUniforms(scene, mesh);
       const mainHash = hashFloats(uniforms);
       const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}`;
       let bindGroup = this.bindGroupPool.get(bindKey);
@@ -2560,7 +2562,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       const { vbo, ibo, uvb, tanb } = this.bufferFor(
         mesh.geometry,
         mesh.dynamic,
-      );      const tex = !!mesh.geometry.uvs;
+      );
+      const tex = !!mesh.geometry.uvs;
       // #261: lazy pipeline variant by cull / depthWrite / winding flip.
       const alpha = resolveAlphaMode(mesh.material);
       const flip = modelDeterminantSign(mesh.model) < 0;

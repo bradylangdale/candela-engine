@@ -51,7 +51,7 @@ describe("generateMipChain", () => {
       [2, 2],
       [1, 1],
     ]);
-    const px = chain[2]!.data[0]!;
+    const px = chain[2]?.data[0] ?? 0;
     expect(px).toBe(128); // exact half of black/white checker
   });
 

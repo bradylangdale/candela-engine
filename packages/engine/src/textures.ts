@@ -97,10 +97,10 @@ export function downsample2x(
           const sx = Math.min(width - 1, x * 2 + dx);
           const sy = Math.min(height - 1, y * 2 + dy);
           const i = (sy * width + sx) * 4;
-          r += data[i]!;
-          g += data[i + 1]!;
-          b += data[i + 2]!;
-          a += data[i + 3]!;
+          r += data[i] ?? 0;
+          g += data[i + 1] ?? 0;
+          b += data[i + 2] ?? 0;
+          a += data[i + 3] ?? 0;
           n++;
         }
       const o = (y * w + x) * 4;

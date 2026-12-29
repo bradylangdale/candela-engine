@@ -141,17 +141,25 @@ describe("geometry area coverage (#244 S5)", () => {
     t: number,
   ) => {
     const p = (i: number) => [
-      positions[indices[t * 3 + i]! * 3]!,
-      positions[indices[t * 3 + i]! * 3 + 1]!,
-      positions[indices[t * 3 + i]! * 3 + 2]!,
+      positions[(indices[t * 3 + i] ?? 0) * 3] ?? 0,
+      positions[(indices[t * 3 + i] ?? 0) * 3 + 1] ?? 0,
+      positions[(indices[t * 3 + i] ?? 0) * 3 + 2] ?? 0,
     ];
     const [a, b, c] = [p(0), p(1), p(2)];
-    const u = [b[0]! - a[0]!, b[1]! - a[1]!, b[2]! - a[2]!];
-    const v = [c[0]! - a[0]!, c[1]! - a[1]!, c[2]! - a[2]!];
+    const u = [
+      (b[0] ?? 0) - (a[0] ?? 0),
+      (b[1] ?? 0) - (a[1] ?? 0),
+      (b[2] ?? 0) - (a[2] ?? 0),
+    ];
+    const v = [
+      (c[0] ?? 0) - (a[0] ?? 0),
+      (c[1] ?? 0) - (a[1] ?? 0),
+      (c[2] ?? 0) - (a[2] ?? 0),
+    ];
     const cross = [
-      u[1]! * v[2]! - u[2]! * v[1]!,
-      u[2]! * v[0]! - u[0]! * v[2]!,
-      u[0]! * v[1]! - u[1]! * v[0]!,
+      (u[1] ?? 0) * (v[2] ?? 0) - (u[2] ?? 0) * (v[1] ?? 0),
+      (u[2] ?? 0) * (v[0] ?? 0) - (u[0] ?? 0) * (v[2] ?? 0),
+      (u[0] ?? 0) * (v[1] ?? 0) - (u[1] ?? 0) * (v[0] ?? 0),
     ];
     return { area: Math.hypot(...cross) / 2, cross };
   };
@@ -163,7 +171,7 @@ describe("geometry area coverage (#244 S5)", () => {
     // so the assertion does not depend on emission order.
     const byNormal = new Map<string, number>();
     for (let t = 0; t < g.triangleCount; t++) {
-      const vi = g.indices[t * 3]!;
+      const vi = g.indices[t * 3] ?? 0;
       const key = [0, 1, 2].map((k) => g.normals[vi * 3 + k]).join(",");
       byNormal.set(
         key,

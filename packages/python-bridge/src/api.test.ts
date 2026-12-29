@@ -11,7 +11,7 @@ describe("Python typed API (prelude + Rapier backend)", () => {
 
   it("add_body falls, collides, rotates, joints, queries", async () => {
     const { runJson } = await freshLumen();
-    const report = runJson<Record<string, any>>(`
+    const report = runJson<Record<string, unknown>>(`
 import json, math
 report = {}
 lumen.physics.add_body("box", [24, 0.2, 24], position=(0, -1, 0), fixed=True)
@@ -101,10 +101,12 @@ print(json.dumps(report))
     expect(report.ball_id).toBe("body-2");
     expect(report.after[1]).toBeCloseTo(-0.4, 1);
     expect(Math.abs(report.after_vel[1])).toBeLessThan(0.2);
-    expect(report.events.some((e: any) => e.type === "collision")).toBe(true);
-    expect(report.events.some((e: any) => e.type === "contact-force")).toBe(
-      true,
-    );
+    expect(
+      report.events.some((e: { type?: string }) => e.type === "collision"),
+    ).toBe(true);
+    expect(
+      report.events.some((e: { type?: string }) => e.type === "contact-force"),
+    ).toBe(true);
     expect(report.set_vel).toEqual([2, 0, 0]);
     // Rotation actually integrated during fall.
     const eulerMoved = report.box_euler1.some(
@@ -133,7 +135,7 @@ print(json.dumps(report))
 
   it("input/animate/tick still work", async () => {
     const { runJson } = await freshLumen();
-    const report = runJson<Record<string, any>>(`
+    const report = runJson<Record<string, unknown>>(`
 import json
 seen = []
 lumen.input.on("click", lambda p: seen.append(p))
