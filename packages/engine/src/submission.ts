@@ -270,7 +270,9 @@ function modeOf(scene: SubmissionScene): number {
           ? 4
           : scene.shading === "pbr"
             ? 5
-            : 0;
+            : scene.shading === "gi"
+              ? 6
+              : 0;
 }
 
 const WGSL = /* wgsl */ `
