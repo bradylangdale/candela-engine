@@ -180,7 +180,7 @@ export const MIME_TYPES = {
   '.json': 'application/json', '.wasm': 'application/wasm',
   '.gltf': 'application/json', '.bin': 'application/octet-stream',
   '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
+  '.svg': 'image/svg+xml', '.py': 'text/plain',
 };
 
 /**
@@ -189,11 +189,26 @@ export const MIME_TYPES = {
  * a trailing-slash index.html — GitHub Pages semantics). Returns
  * { server, base, close() }.
  */
-export async function serveDir(dir) {
+export async function serveDir(dir, { aliases = {} } = {}) {
   const root = resolve(dir);
   const server = createServer((req, res) => {
-    const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname)
-      .replace(/^\/+/, '');
+    const pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    // Alias: serve a file outside the usual root lookup, e.g. a gate
+    // page that fetches a bare sibling filename which lives in
+    // examples/ (#254 m4 batch — physics-sandbox.py /
+    // light-playground.py fetched from /apps/web/).
+    if (Object.hasOwn(aliases, pathname)) {
+      const file = resolve(aliases[pathname]);
+      if (!existsSync(file) || statSync(file).isDirectory()) {
+        res.writeHead(404); res.end('not found'); return;
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[extname(file)] || 'application/octet-stream',
+      });
+      res.end(readFileSync(file));
+      return;
+    }
+    const urlPath = pathname.replace(/^\/+/, '');
     let file = normalize(join(root, urlPath));
     if (urlPath === '' || urlPath.endsWith('/')) file = join(file, 'index.html');
     if (!file.startsWith(root) || !existsSync(file) || statSync(file).isDirectory()) {
@@ -213,8 +228,8 @@ export async function serveDir(dir) {
 }
 
 /** Serve the repo tree (the common case for demo checks). */
-export function serveRepo() {
-  return serveDir(REPO_ROOT);
+export function serveRepo(options) {
+  return serveDir(REPO_ROOT, options);
 }
 
 /**
