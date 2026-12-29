@@ -43,9 +43,13 @@ function modeOf(scene: SubmissionScene): number {
  * metallicRoughness, 4 normal, 8 emissive, 16 occlusion, 32
  * tangent attribute present), 91 `normalScale`, 103
  * `occlusionStrength`, 104 `alphaMode` (#261: 0 OPAQUE, 1 MASK,
- * 2 BLEND), 105 `alphaCutoff`, 106-107 pad (keeps the block a
- * multiple of 4 vec4 rows). */
-export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4;
+ * 2 BLEND), 105 `alphaCutoff`, 106 `receiveShadow` (#250; was
+ * pad), 107 pad, 108-111 `shadowParams` (enabled, bias,
+ * normalBias, texel), 112-115 `shadowParams2` (near, far, -, -).
+ * Shadow rows append after the #260/#261 tail so texture/alpha
+ * offsets never move. */
+export const SUBMISSION_UNIFORM_FLOATS =
+  16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8;
 
 /** Alpha/cull state resolved from a material (#261). */
 export interface AlphaState {
@@ -122,6 +126,40 @@ export function modelDeterminantSign(model: Float32Array | undefined): 1 | -1 {
   return det < 0 ? -1 : 1;
 }
 
+/** Normalized point-shadow options with defaults applied (#250). */
+export interface ResolvedPointShadow {
+  mapSize: number;
+  bias: number;
+  normalBias: number;
+  near: number;
+  far: number;
+}
+
+/**
+ * Resolve `scene.light.shadow` to concrete options, or null when
+ * shadows are off. Only `lit`/`gi` direct terms are shadowed;
+ * `combined`/`pbr` keep their CSM key (the six depth layers are
+ * shared, so the two systems are mutually exclusive per scene).
+ */
+export function resolvePointShadow(
+  scene: SubmissionScene,
+): ResolvedPointShadow | null {
+  const mode = modeOf(scene);
+  if (mode !== 0 && mode !== 6) return null;
+  if (scene.csm) return null;
+  const shadow = scene.light?.shadow;
+  if (!shadow) return null;
+  const opts = shadow === true ? {} : shadow;
+  const near = Math.max(0.001, opts.near ?? 0.05);
+  return {
+    mapSize: Math.max(16, Math.floor(opts.mapSize ?? 512)),
+    bias: opts.bias ?? 0.0015,
+    normalBias: opts.normalBias ?? 0.02,
+    near,
+    far: Math.max(near + 0.01, opts.far ?? 30),
+  };
+}
+
 /** Pack one mesh's uniforms into the shared lane layout. */
 export function packSubmissionUniforms(
   scene: SubmissionScene,
@@ -190,6 +228,19 @@ export function packSubmissionUniforms(
   const alpha = resolveAlphaMode(mat);
   u[104] = alpha.code;
   u[105] = alpha.cutoff;
+  // #250 point-light shadows: receive flag in the old pad slot,
+  // params in the appended rows; all zero when not opted in, so
+  // the shader's enabled check keeps unshadowed scenes exact.
+  u[106] = mesh.receiveShadow === false ? 0 : 1;
+  const shadow = resolvePointShadow(scene);
+  if (shadow) {
+    u[108] = 1; // enabled
+    u[109] = shadow.bias;
+    u[110] = shadow.normalBias;
+    u[111] = 1 / shadow.mapSize; // PCF texel step
+    u[112] = shadow.near;
+    u[113] = shadow.far;
+  }
   return u;
 }
 
