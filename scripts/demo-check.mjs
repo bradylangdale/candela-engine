@@ -40,7 +40,7 @@ import {
 } from './harness.mjs';
 
 const served = opt('url', null) ? null : await serveRepo();
-const url = opt('url', `${served.base}/apps/web/demo.html`);
+const url = opt('url', null) ?? `${served.base}/apps/web/demo.html`;
 const out = opt('out', 'demo-check.json');
 const minFrames = Number(opt('min-frames', '30'));
 const timeoutMs = Number(opt('timeout-ms', '60000'));
