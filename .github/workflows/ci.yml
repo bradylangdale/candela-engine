@@ -20,6 +20,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: node --test scripts/harness.test.mjs
+      # S1 (#244): gate logic itself unit-tested; discovery replaces
+      # the manual MIGRATED list.
+      - run: node --test scripts/demo-engine-gate.test.mjs
       # #204: generated engine artifact must stay in sync with
       # packages/engine sources, and migrated demos must keep using it.
       - run: node scripts/build-engine-web.mjs --check

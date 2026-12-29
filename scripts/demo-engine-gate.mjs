@@ -3,64 +3,73 @@
 // engine artifact (apps/web/engine.js, generated from packages/engine)
 // and contains no raw lane submission of its own — no navigator.gpu,
 // no getContext('webgl2'|'webgpu'), no shared.js JS-twin import.
-// M0 spikes are labelled raw capability probes and are exempt by
-// design; unmigrated demos are listed explicitly so the remaining
-// migration debt is visible, and this gate fails if a migrated demo
-// regresses. Move a demo from UNMIGRATED to MIGRATED in the PR that
-// migrates it.
+//
+// S1 (#244): discovery replaces the hand-maintained MIGRATED list —
+// every apps/web/*.html is discovered and gated, with an explicit
+// EXEMPT list (a demo not listed fails by absence, not by omission).
+// A new demo that forgets ./engine.js now reds CI instead of passing
+// silently. The checks live in exported functions so
+// scripts/demo-engine-gate.test.mjs unit-tests the gate logic itself.
 //   node scripts/demo-engine-gate.mjs
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-export const MIGRATED = [
-  'apps/web/m2-probes-demo.html',
-  'apps/web/m2-bake-demo.html',
-  'apps/web/physics-demo.html',
-  'apps/web/python-bridge.html',
-  'apps/web/m2-ibl-demo.html',
-  'apps/web/m4-demo.html',
-  'apps/web/m5-demo.html',
-  'apps/web/m2-ssao-demo.html',
-  'apps/web/m2-demo.html',
-  'apps/web/demo.html',
-  'apps/web/tumbling-box-demo.html',
-  'apps/web/cornell-box-demo.html',
-];
+// Explicit exemptions, with the reason each demo is not gated.
+// warmup.html is a WebGPU warm-up page for m2-ibl-check (raw
+// requestAdapter/requestDevice probe), not a demo.
+export const EXEMPT = ['apps/web/warmup.html'];
 
-// Remaining #204 migration debt: none — all demos migrated.
-export const UNMIGRATED = [];
+// Discover every apps/web/*.html (sorted, repo-relative, POSIX
+// separators) — no manual demo list to rot.
+export function discoverDemos(webDir = join(root, 'apps', 'web')) {
+  return readdirSync(webDir)
+    .filter((name) => name.endsWith('.html'))
+    .sort()
+    .map((name) => `apps/web/${name}`);
+}
 
-const RAW_LANE = [
-  [/navigator\.gpu/, 'navigator.gpu'],
+export const RAW_LANE = [
+  [/navigator\s*\.\s*gpu/, 'navigator.gpu'],
+  [/navigator\s*\[\s*['"]gpu['"]\s*\]/, "navigator['gpu']"],
   [/getContext\(\s*['"](?:webgl2|webgpu)['"]/, "getContext('webgl2'|'webgpu')"],
-  [/from\s+['"]\.\/shared\.js['"]/, "shared.js JS-twin import"],
+  [/from\s+['"]\.\/shared\.js['"]/, 'shared.js JS-twin import'],
 ];
 
-let failures = 0;
-for (const rel of MIGRATED) {
-  const text = readFileSync(join(root, rel), 'utf8');
+// The #217 rule: a demo embedding the Python prelude must wire the
+// real Rapier backend (physics.js) — no fake Python physics twin.
+// A comment mentioning ./engine.js does not count as an import: the
+// import must be an actual `from './engine.js'` clause.
+export function checkDemo(rel, text) {
+  const failures = [];
   if (!/from\s+['"]\.\/engine\.js['"]/.test(text)) {
-    console.error(`demo-engine-gate: ${rel} does not import ./engine.js`);
-    failures++;
+    failures.push(`${rel} does not import ./engine.js`);
   }
-  // #217: a demo embedding the Python prelude must wire the real
-  // Rapier backend (physics.js) — no fake Python physics twin.
   if (text.includes('_LumenPhysics') &&
       !text.includes('createPhysicsBackend')) {
-    console.error(`demo-engine-gate: ${rel} embeds Python prelude without Rapier backend (#217)`);
-    failures++;
+    failures.push(`${rel} embeds Python prelude without Rapier backend (#217)`);
   }
   for (const [pattern, label] of RAW_LANE) {
-    if (pattern.test(text)) {
-      console.error(`demo-engine-gate: ${rel} contains raw lane code: ${label}`);
-      failures++;
-    }
+    if (pattern.test(text)) failures.push(`${rel} contains raw lane code: ${label}`);
   }
+  return failures;
 }
-if (failures) process.exit(1);
-console.log(
-  `demo-engine-gate: ${MIGRATED.length} migrated demo(s) clean, ` +
-  `${UNMIGRATED.length} awaiting migration (#204)`);
+
+export function runGate() {
+  const failures = [];
+  let gated = 0;
+  for (const rel of discoverDemos()) {
+    if (EXEMPT.includes(rel)) continue;
+    gated++;
+    failures.push(...checkDemo(rel, readFileSync(join(root, rel), 'utf8')));
+  }
+  for (const failure of failures) console.error(`demo-engine-gate: ${failure}`);
+  if (failures.length) process.exit(1);
+  console.log(
+    `demo-engine-gate: ${gated} discovered demo(s) clean, ` +
+    `${EXEMPT.length} exempt (explicit)`);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) runGate();
