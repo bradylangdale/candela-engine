@@ -145,6 +145,23 @@ test('serveDir serves exact files, 404s missing, blocks traversal', async () => 
   }
 });
 
+test('serveDir aliases map a pathname to a file outside the root', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lumen-harness-alias-'));
+  writeFileSync(join(dir, 'sibling.py'), 'print(1)');
+  const { base, close } = await serveDir(dir, {
+    aliases: { '/apps/web/sibling.py': join(dir, 'sibling.py') },
+  });
+  try {
+    const aliased = await fetch(`${base}/apps/web/sibling.py`);
+    assert.equal(aliased.status, 200);
+    assert.match(aliased.headers.get('content-type'), /text\/plain/);
+    assert.equal(await aliased.text(), 'print(1)');
+    assert.equal((await fetch(`${base}/apps/web/nope.py`)).status, 404);
+  } finally {
+    await close();
+  }
+});
+
 test('decodePng decodes an RGBA screenshot-style PNG', async () => {
   const { deflateSync } = await import('node:zlib');
   const { decodePng } = await import('./harness.mjs');
