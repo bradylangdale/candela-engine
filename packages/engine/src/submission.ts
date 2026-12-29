@@ -21,17 +21,29 @@
  */
 
 import {
+  generateMipChain,
+  resolveTexture,
+  type SubmissionTexture,
+} from "./textures";
+
+export type { SubmissionTexture } from "./textures";
+
+import {
   IDENTITY,
+  modelDeterminantSign,
   packCSMUniforms,
   packPBRUniforms,
   packSubmissionUniforms,
+  resolveAlphaMode,
 } from "./submission-uniforms";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
 
 export {
+  modelDeterminantSign,
   packCSMUniforms,
   packPBRUniforms,
   packSubmissionUniforms,
+  resolveAlphaMode,
   SUBMISSION_UNIFORM_FLOATS,
 } from "./submission-uniforms";
 export { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
@@ -45,6 +57,13 @@ export interface SubmissionGeometry {
   data: Float32Array;
   /** Triangle indices (or line-segment indices for `lines` meshes). */
   indices: Uint16Array | Uint32Array;
+  /** Per-vertex UVs, 2 floats per vertex (#260). Separate buffer;
+   *  present together with `tangents` for textured meshes. */
+  uvs?: Float32Array;
+  /** Per-vertex tangents, 4 floats per vertex [x, y, z, w] (#260).
+   *  When absent but `uvs` present, a zero buffer is bound and the
+   *  normal map uses a normal-derived tangent frame fallback. */
+  tangents?: Float32Array;
 }
 
 /** One drawable mesh in a scene. */
@@ -73,6 +92,29 @@ export interface SubmissionMaterial {
   roughness: number;
   /** Use per-vertex colour as albedo instead of mesh colour. */
   useFaceColor?: boolean;
+  /** Textured material slots (#260). Colour-space: baseColor and
+   *  emissive are sRGB-decoded on upload; metallicRoughness, normal
+   *  and occlusion stay linear. A missing map renders as a 1x1
+   *  white fallback (never silently black). */
+  textures?: {
+    baseColor?: SubmissionTexture;
+    metallicRoughness?: SubmissionTexture;
+    normal?: SubmissionTexture;
+    emissive?: SubmissionTexture;
+    occlusion?: SubmissionTexture;
+  };
+  /** Normal-map strength scale (default 1). */
+  normalScale?: number;
+  /** Occlusion-map strength (default 1). */
+  occlusionStrength?: number;
+  /** glTF alphaMode (#261): OPAQUE (default, alpha ignored), MASK
+   * (discard below alphaCutoff, depth-writing), BLEND (alpha
+   * blend, no depth write, drawn after opaque meshes). */
+  alphaMode?: "OPAQUE" | "MASK" | "BLEND";
+  /** MASK cutoff threshold 0..1 (default 0.5). */
+  alphaCutoff?: number;
+  /** doubleSided: no face culling, both faces drawn. */
+  doubleSided?: boolean;
 }
 
 /** Point light for the `lit` shading mode. */
@@ -284,6 +326,9 @@ export interface EngineRenderer {
   poolStats(): PoolStats;
 }
 
+/** Sentinel key for the shared 1x1 fallback texture in WebGPU caches. */
+const FALLBACK_TEX_KEY = { fallback: true };
+
 const WGSL = /* wgsl */ `
 struct Uniforms {
   viewProj: mat4x4f, model: mat4x4f,
@@ -293,10 +338,11 @@ struct Uniforms {
   color: vec3f, pad0: f32,
   emissive: vec3f, pad1: f32,
   sh: array<vec4f, 9>,
-  metalness: f32, useFace: f32, pad2: vec2f,
+  metalness: f32, useFace: f32, texFlags: f32, normalScale: f32,
   giOrigin: vec3f, giIntensity: f32,
   giSpacing: vec3f, giPad: f32,
-  giDims: vec3f, giPad2: f32,
+  giDims: vec3f, occlusionStrength: f32,
+  alphaMode: f32, alphaCutoff: f32, pad2: vec2f,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var envTex: texture_cube<f32>;
@@ -321,6 +367,7 @@ struct PBRUniforms {
 struct VertexOut {
   @location(0) worldPos: vec3f, @location(1) normal: vec3f,
   @location(2) color: vec3f, @builtin(position) position: vec4f,
+  @location(3) uv: vec2f, @location(4) tangent: vec4f,
 }
 @vertex fn vs(@location(0) position: vec3f, @location(1) normal: vec3f,
               @location(2) color: vec3f) -> VertexOut {
@@ -330,7 +377,53 @@ struct VertexOut {
   o.normal = normalize((u.model * vec4f(normal, 0.0)).xyz);
   o.color = color;
   o.position = u.viewProj * world;
+  o.uv = vec2f(0.0);
+  o.tangent = vec4f(0.0);
   return o;
+}
+// Textured entry (#260): same output, plus UV + tangent attributes.
+@vertex fn vsTex(@location(0) position: vec3f, @location(1) normal: vec3f,
+              @location(2) color: vec3f, @location(3) uvIn: vec2f,
+              @location(4) tangentIn: vec4f) -> VertexOut {
+  var o: VertexOut;
+  let world = u.model * vec4f(position, 1.0);
+  o.worldPos = world.xyz;
+  o.normal = normalize((u.model * vec4f(normal, 0.0)).xyz);
+  o.color = color;
+  o.position = u.viewProj * world;
+  o.uv = uvIn;
+  o.tangent = tangentIn;
+  return o;
+}
+// Per-material textures (#260): bindings 0-9 = baseColor, metallicRoughness,
+// normal, emissive, occlusion (texture, sampler each). Unit map is
+// documented in the PR; group(0) stays env/CSM/PBR/GI as before.
+@group(1) @binding(0) var baseColorTex: texture_2d<f32>;
+@group(1) @binding(1) var baseColorSamp: sampler;
+@group(1) @binding(2) var mrTex: texture_2d<f32>;
+@group(1) @binding(3) var mrSamp: sampler;
+@group(1) @binding(4) var normalTex: texture_2d<f32>;
+@group(1) @binding(5) var normalSamp: sampler;
+@group(1) @binding(6) var emissiveTex: texture_2d<f32>;
+@group(1) @binding(7) var emissiveSamp: sampler;
+@group(1) @binding(8) var occlusionTex: texture_2d<f32>;
+@group(1) @binding(9) var occlusionSamp: sampler;
+fn hasTex(flag: f32) -> bool { return (i32(u.texFlags) & i32(flag)) != 0; }
+fn perturbNormal(nIn: vec3f, tangentIn: vec4f, uvIn: vec2f) -> vec3f {
+  let n = normalize(nIn);
+  let map = textureSample(normalTex, normalSamp, uvIn).rgb * 2.0 - 1.0;
+  let xy = map.xy * u.normalScale;
+  var t: vec3f;
+  if (hasTex(32.0)) {
+    t = normalize(tangentIn.xyz - n * dot(tangentIn.xyz, n));
+  } else {
+    // No tangent attribute: pick any vector perpendicular to n.
+    let a = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0),
+      abs(n.x) > 0.9);
+    t = normalize(a - n * dot(a, n));
+  }
+  let b = normalize(cross(n, t) * select(1.0, -1.0, hasTex(32.0) && tangentIn.w < 0.0));
+  return normalize(t * xy.x + b * xy.y + n * map.z);
 }
 fn shIrradiance(nIn: vec3f) -> vec3f {
   let n = normalize(nIn);
@@ -373,6 +466,14 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   return max(irr, vec3f(0.0));
 }
 @fragment fn fs(in: VertexOut) -> @location(0) vec4f {
+  // #261 alpha: MASK discards below cutoff (textured baseColor only);
+  // BLEND passes texture alpha through to the framebuffer alpha.
+  var outAlpha = 1.0;
+  if (hasTex(1.0)) {
+    let a = textureSample(baseColorTex, baseColorSamp, in.uv).a;
+    if (u.alphaMode > 0.5 && u.alphaMode < 1.5 && a < u.alphaCutoff) { discard; }
+    if (u.alphaMode > 1.5) { outAlpha = a; }
+  }
   let base = in.color * u.color;
   var rgb = base;
   if (u.mode < 0.5) {
@@ -388,8 +489,21 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     rgb = base * (u.ambient + u.lightColor * diff * atten)
         + u.lightColor * spec * atten;
   } else if (u.mode > 4.5 && u.mode < 5.5) {
-    let n = normalize(in.normal);
-    let albedo = select(base, in.color, u.useFace > 0.5);
+    // Textured material (#260): flags select which slots sample.
+    // Factor-only meshes (flags 0) take the exact pre-#260 path.
+    var n = normalize(in.normal);
+    var metal = u.metalness;
+    var rough = u.pad0;
+    var albedo = select(base, in.color, u.useFace > 0.5);
+    var occ = 1.0;
+    if (hasTex(1.0)) { albedo = textureSample(baseColorTex, baseColorSamp, in.uv).rgb * u.color; }
+    if (hasTex(2.0)) {
+      let mr = textureSample(mrTex, mrSamp, in.uv);
+      metal = u.metalness * mr.b;
+      rough = u.pad0 * mr.g;
+    }
+    if (hasTex(4.0)) { n = perturbNormal(in.normal, in.tangent, in.uv); }
+    if (hasTex(16.0)) { occ = mix(1.0, textureSample(occlusionTex, occlusionSamp, in.uv).r, u.occlusionStrength); }
     var radiance = vec3f(0.0);
     for (var i: i32 = 0; i < 8; i = i + 1) {
       let toLight = pbr.lightPos[i].xyz - in.worldPos;
@@ -399,8 +513,8 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
         let atten = pow(1.0 - dist / pbr.lightRadius, 2.0);
         let ndl = max(dot(n, l), 0.0);
         let h = normalize(l + vec3f(0.0, 0.0, -1.0));
-        let spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, u.pad0)) * u.metalness;
-        radiance += albedo * pbr.lightColor[i].xyz * ndl * atten
+        let spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, rough)) * metal;
+        radiance += albedo * occ * pbr.lightColor[i].xyz * ndl * atten
           + pbr.lightColor[i].xyz * spec * atten;
       }
     }
@@ -424,17 +538,17 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     let keyDir = normalize(csm.keyPos - in.worldPos);
     let keyNdl = max(dot(n, keyDir), 0.0);
     let kh = normalize(keyDir + vec3f(0.0, 0.0, -1.0));
-    let keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, u.pad0)) * u.metalness;
-    radiance += albedo * csm.keyColor * keyNdl * shadow
+    let keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
+    radiance += albedo * occ * csm.keyColor * keyNdl * shadow
       + csm.keyColor * keySpec * shadow;
     let fillDir = normalize(pbr.fillPos - in.worldPos);
     let fillNdl = max(dot(n, fillDir), 0.0);
     let fh = normalize(fillDir + vec3f(0.0, 0.0, -1.0));
-    let fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, u.pad0)) * u.metalness;
-    radiance += albedo * pbr.fillColor * fillNdl + pbr.fillColor * fillSpec;
-    let f0 = mix(vec3f(0.04), albedo, u.metalness);
-    radiance += albedo * pbr.envRadiance * (1.0 - u.metalness)
-      + f0 * pbr.envRadiance * (1.0 - u.pad0) * (0.4 + 0.6 * max(n.y, 0.0));
+    let fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, rough)) * metal;
+    radiance += albedo * occ * pbr.fillColor * fillNdl + pbr.fillColor * fillSpec;
+    let f0 = mix(vec3f(0.04), albedo, metal);
+    radiance += albedo * occ * pbr.envRadiance * (1.0 - metal)
+      + f0 * pbr.envRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
     let x = max(radiance, vec3f(0.0));
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
@@ -499,7 +613,8 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   // bands on the rgba8 canvas (Brady, 2026-12-28).
   let ign = fract(52.9829189 * fract(dot(in.position.xy,
     vec2f(0.06711056, 0.00583715))));
-  return vec4f(rgb + u.emissive + (ign - 0.5) / 255.0, 1.0);
+  let emissive = select(u.emissive, u.emissive * textureSample(emissiveTex, emissiveSamp, in.uv).rgb, hasTex(8.0));
+  return vec4f(rgb + emissive + (ign - 0.5) / 255.0, outAlpha);
 }`;
 
 const AO_WGSL = /* wgsl */ `
@@ -541,29 +656,40 @@ const GLSL_VERT = `#version 300 es
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec3 color;
+layout(location=3) in vec2 uvIn;
+layout(location=4) in vec4 tangentIn;
 uniform mat4 uViewProj; uniform mat4 uModel;
 out vec3 vWorld; out vec3 vNormal; out vec3 vColor;
+out vec2 vUv; out vec4 vTangent;
 void main() {
   vec4 world = uModel * vec4(position, 1.0);
   vWorld = world.xyz;
   vNormal = normalize(mat3(uModel) * normal);
   vColor = color;
+  vUv = uvIn;
+  vTangent = tangentIn;
   gl_Position = uViewProj * world;
 }`;
 
 const GLSL_FRAG = `#version 300 es
 precision highp float;
 in vec3 vWorld; in vec3 vNormal; in vec3 vColor;
+in vec2 vUv; in vec4 vTangent;
 uniform vec3 uCameraPos; uniform float uMode;
 uniform vec3 uLightPos; uniform float uAmbient;
 uniform vec3 uLightColor; uniform float uIntensity;
 uniform vec3 uColor; uniform vec3 uEmissive;
 uniform vec3 uSh[9];
+uniform sampler2D uBaseColorTex; uniform sampler2D uMrTex;
+uniform sampler2D uNormalTex; uniform sampler2D uEmissiveTex;
+uniform sampler2D uOcclusionTex;
 uniform samplerCube uEnvTex; uniform float uRoughness; uniform float uMaxLevel;
 uniform sampler2D uShadowMaps[6]; uniform mat4 uShadowVPs[6];
 uniform mat4 uShadowView; uniform float uSplits[7]; uniform float uCascadeBias[6];
 uniform vec3 uKeyPos; uniform vec3 uKeyColor; uniform float uTexel;
 uniform float uMetalness; uniform float uUseFace;
+uniform float uTexFlags; uniform float uNormalScale; uniform float uOcclusionStrength;
+uniform float uAlphaMode; uniform float uAlphaCutoff;
 uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
 uniform float uLightRadius; uniform vec3 uEnvRadiance;
 uniform vec3 uFillPos; uniform vec3 uFillColor;
@@ -618,7 +744,30 @@ float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
   lit += step(d - bias, texture(depthMap, uv + vec2(texel, texel)).r);
   return lit * 0.25;
 }
+bool hasTex(float flag) { return (int(uTexFlags) & int(flag)) != 0; }
+vec3 perturbNormal(vec3 nIn, vec4 tangentIn, vec2 uvIn) {
+  vec3 n = normalize(nIn);
+  vec3 map = textureLod(uNormalTex, uvIn, 0.0).rgb * 2.0 - 1.0;
+  vec2 xy = map.xy * uNormalScale;
+  vec3 t;
+  if (hasTex(32.0)) {
+    t = normalize(tangentIn.xyz - n * dot(tangentIn.xyz, n));
+  } else {
+    vec3 a = abs(n.x) > 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    t = normalize(a - n * dot(a, n));
+  }
+  vec3 b = normalize(cross(n, t) * ((hasTex(32.0) && tangentIn.w < 0.0) ? -1.0 : 1.0));
+  return normalize(t * xy.x + b * xy.y + n * map.z);
+}
 void main() {
+  // #261 alpha: MASK discards below cutoff (textured baseColor only);
+  // BLEND passes texture alpha through to the framebuffer alpha.
+  float outAlpha = 1.0;
+  if (hasTex(1.0)) {
+    float a = textureLod(uBaseColorTex, vUv, 0.0).a;
+    if (uAlphaMode > 0.5 && uAlphaMode < 1.5 && a < uAlphaCutoff) discard;
+    if (uAlphaMode > 1.5) outAlpha = a;
+  }
   vec3 base = vColor * uColor;
   vec3 rgb = base;
   if (uMode < 0.5) {
@@ -633,62 +782,6 @@ void main() {
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
     rgb = base * (uAmbient + uLightColor * diff * atten)
         + uLightColor * spec * atten;
-  } else if (uMode > 4.5 && uMode < 5.5) {
-    vec3 n = normalize(vNormal);
-    vec3 albedo = uUseFace > 0.5 ? vColor : base;
-    vec3 radiance = vec3(0.0);
-    for (int i = 0; i < 8; i++) {
-      vec3 toLight = uLightPos8[i] - vWorld;
-      float dist = length(toLight);
-      if (dist < uLightRadius && dist > 0.0001) {
-        vec3 l = toLight / dist;
-        float atten = pow(1.0 - dist / uLightRadius, 2.0);
-        float ndl = max(dot(n, l), 0.0);
-        vec3 h = normalize(l + vec3(0.0, 0.0, -1.0));
-        float spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, uRoughness)) * uMetalness;
-        radiance += albedo * uLightColor8[i] * ndl * atten
-          + uLightColor8[i] * spec * atten;
-      }
-    }
-    vec4 lPos = uShadowView * vec4(vWorld, 1.0);
-    int ci = 5;
-    for (int i = 0; i < 6; i++) { if (-lPos.z < uSplits[i + 1]) { ci = i; break; } }
-    float shadow = 1.0;
-    vec4 sClip = vec4(0.0);
-    if (ci == 0) sClip = uShadowVPs[0] * vec4(vWorld, 1.0);
-    if (ci == 1) sClip = uShadowVPs[1] * vec4(vWorld, 1.0);
-    if (ci == 2) sClip = uShadowVPs[2] * vec4(vWorld, 1.0);
-    if (ci == 3) sClip = uShadowVPs[3] * vec4(vWorld, 1.0);
-    if (ci == 4) sClip = uShadowVPs[4] * vec4(vWorld, 1.0);
-    if (ci == 5) sClip = uShadowVPs[5] * vec4(vWorld, 1.0);
-    if (all(lessThan(abs(sClip.xy), vec2(1.0)))) {
-      vec2 suv = sClip.xy * 0.5 + 0.5;
-      float d = sClip.z * 0.5 + 0.5;
-      float texel = uTexel > 0.0 ? uTexel : 1.0 / 1024.0;
-      if (ci == 0) shadow = pcf4(uShadowMaps[0], suv, d, texel, uCascadeBias[0]);
-      if (ci == 1) shadow = pcf4(uShadowMaps[1], suv, d, texel, uCascadeBias[1]);
-      if (ci == 2) shadow = pcf4(uShadowMaps[2], suv, d, texel, uCascadeBias[2]);
-      if (ci == 3) shadow = pcf4(uShadowMaps[3], suv, d, texel, uCascadeBias[3]);
-      if (ci == 4) shadow = pcf4(uShadowMaps[4], suv, d, texel, uCascadeBias[4]);
-      if (ci == 5) shadow = pcf4(uShadowMaps[5], suv, d, texel, uCascadeBias[5]);
-    }
-    vec3 keyDir = normalize(uKeyPos - vWorld);
-    float keyNdl = max(dot(n, keyDir), 0.0);
-    vec3 kh = normalize(keyDir + vec3(0.0, 0.0, -1.0));
-    float keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, uRoughness)) * uMetalness;
-    radiance += albedo * uKeyColor * keyNdl * shadow + uKeyColor * keySpec * shadow;
-    vec3 fillDir = normalize(uFillPos - vWorld);
-    float fillNdl = max(dot(n, fillDir), 0.0);
-    vec3 fh = normalize(fillDir + vec3(0.0, 0.0, -1.0));
-    float fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, uRoughness)) * uMetalness;
-    radiance += albedo * uFillColor * fillNdl + uFillColor * fillSpec;
-    vec3 f0 = mix(vec3(0.04), albedo, uMetalness);
-    radiance += albedo * uEnvRadiance * (1.0 - uMetalness)
-      + f0 * uEnvRadiance * (1.0 - uRoughness) * (0.4 + 0.6 * max(n.y, 0.0));
-    vec3 x = max(radiance, vec3(0.0));
-    vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
-      step(vec3(0.0031308), aces));
   } else if (uMode > 3.5 && uMode < 4.5) {
     vec3 n = normalize(vNormal);
     vec3 viewDir = normalize(vWorld - uCameraPos);
@@ -722,6 +815,74 @@ void main() {
     float key = max(dot(n, keyDir), 0.0) * shadow;
     rgb = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
         + uKeyColor * key);
+  } else if (uMode > 4.5 && uMode < 5.5) {
+    // Textured material (#260): flags select which slots sample.
+    vec3 n = normalize(vNormal);
+    float metal = uMetalness;
+    float rough = uRoughness;
+    vec3 albedo = uUseFace > 0.5 ? vColor : base;
+    float occ = 1.0;
+    if (hasTex(1.0)) albedo = textureLod(uBaseColorTex, vUv, 0.0).rgb * uColor;
+    if (hasTex(2.0)) {
+      vec4 mr = textureLod(uMrTex, vUv, 0.0);
+      metal = uMetalness * mr.b;
+      rough = uRoughness * mr.g;
+    }
+    if (hasTex(4.0)) n = perturbNormal(vNormal, vTangent, vUv);
+    if (hasTex(16.0)) occ = mix(1.0, textureLod(uOcclusionTex, vUv, 0.0).r, uOcclusionStrength);
+    vec3 radiance = vec3(0.0);
+    for (int i = 0; i < 8; i++) {
+      vec3 toLight = uLightPos8[i] - vWorld;
+      float dist = length(toLight);
+      if (dist < uLightRadius && dist > 0.0001) {
+        vec3 l = toLight / dist;
+        float atten = pow(1.0 - dist / uLightRadius, 2.0);
+        float ndl = max(dot(n, l), 0.0);
+        vec3 h = normalize(l + vec3(0.0, 0.0, -1.0));
+        float spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, rough)) * metal;
+        radiance += albedo * occ * uLightColor8[i] * ndl * atten
+          + uLightColor8[i] * spec * atten;
+      }
+    }
+    vec4 lPos = uShadowView * vec4(vWorld, 1.0);
+    int ci = 5;
+    for (int i = 0; i < 6; i++) { if (-lPos.z < uSplits[i + 1]) { ci = i; break; } }
+    float shadow = 1.0;
+    vec4 sClip = vec4(0.0);
+    if (ci == 0) sClip = uShadowVPs[0] * vec4(vWorld, 1.0);
+    if (ci == 1) sClip = uShadowVPs[1] * vec4(vWorld, 1.0);
+    if (ci == 2) sClip = uShadowVPs[2] * vec4(vWorld, 1.0);
+    if (ci == 3) sClip = uShadowVPs[3] * vec4(vWorld, 1.0);
+    if (ci == 4) sClip = uShadowVPs[4] * vec4(vWorld, 1.0);
+    if (ci == 5) sClip = uShadowVPs[5] * vec4(vWorld, 1.0);
+    if (all(lessThan(abs(sClip.xy), vec2(1.0)))) {
+      vec2 suv = sClip.xy * 0.5 + 0.5;
+      float d = sClip.z * 0.5 + 0.5;
+      float texel = uTexel > 0.0 ? uTexel : 1.0 / 1024.0;
+      if (ci == 0) shadow = pcf4(uShadowMaps[0], suv, d, texel, uCascadeBias[0]);
+      if (ci == 1) shadow = pcf4(uShadowMaps[1], suv, d, texel, uCascadeBias[1]);
+      if (ci == 2) shadow = pcf4(uShadowMaps[2], suv, d, texel, uCascadeBias[2]);
+      if (ci == 3) shadow = pcf4(uShadowMaps[3], suv, d, texel, uCascadeBias[3]);
+      if (ci == 4) shadow = pcf4(uShadowMaps[4], suv, d, texel, uCascadeBias[4]);
+      if (ci == 5) shadow = pcf4(uShadowMaps[5], suv, d, texel, uCascadeBias[5]);
+    }
+    vec3 keyDir = normalize(uKeyPos - vWorld);
+    float keyNdl = max(dot(n, keyDir), 0.0);
+    vec3 kh = normalize(keyDir + vec3(0.0, 0.0, -1.0));
+    float keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
+    radiance += albedo * occ * uKeyColor * keyNdl * shadow + uKeyColor * keySpec * shadow;
+    vec3 fillDir = normalize(uFillPos - vWorld);
+    float fillNdl = max(dot(n, fillDir), 0.0);
+    vec3 fh = normalize(fillDir + vec3(0.0, 0.0, -1.0));
+    float fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, rough)) * metal;
+    radiance += albedo * occ * uFillColor * fillNdl + uFillColor * fillSpec;
+    vec3 f0 = mix(vec3(0.04), albedo, metal);
+    radiance += albedo * occ * uEnvRadiance * (1.0 - metal)
+      + f0 * uEnvRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
+    vec3 x = max(radiance, vec3(0.0));
+    vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
+      step(vec3(0.0031308), aces));
   } else if (uMode > 2.5 && uMode < 3.5) {
     vec3 n = normalize(vNormal);
     vec3 viewDir = normalize(vWorld - uCameraPos);
@@ -748,7 +909,8 @@ void main() {
   // IGN dither, matching the WebGPU lane (see WGSL fs).
   float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
     vec2(0.06711056, 0.00583715))));
-  fragColor = vec4(rgb + uEmissive + (ign - 0.5) / 255.0, 1.0);
+  vec3 emissive = hasTex(8.0) ? uEmissive * textureLod(uEmissiveTex, vUv, 0.0).rgb : uEmissive;
+  fragColor = vec4(rgb + emissive + (ign - 0.5) / 255.0, outAlpha);
 }`;
 
 class WebGL2Renderer implements EngineRenderer {
@@ -759,11 +921,17 @@ class WebGL2Renderer implements EngineRenderer {
   private canvas: any;
   private program: any;
   private uniforms = new Map<string, any>();
-  private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
+  private buffers = new WeakMap<
+    object,
+    { vbo: any; ibo: any; uvb?: any; tanb?: any }
+  >();
   private envTextures = new WeakMap<object, any>();
   private giTextures = new WeakMap<object, any>();
   private giVersions = new WeakMap<object, number>();
   private dummyGi: any;
+  private materialTextures = new WeakMap<object, { tex: any; sampler: any }>();
+  private fallbackTex: any;
+  private dummyCube: any;
   private depthProgram: any;
   private depthUniforms = new Map<string, any>();
   private shadowMaps: { tex: any; fbo: any }[] = [];
@@ -923,6 +1091,16 @@ class WebGL2Renderer implements EngineRenderer {
       "uGiIntensity",
       "uGiSpacing",
       "uGiDims",
+      "uBaseColorTex",
+      "uMrTex",
+      "uNormalTex",
+      "uEmissiveTex",
+      "uOcclusionTex",
+      "uTexFlags",
+      "uNormalScale",
+      "uOcclusionStrength",
+      "uAlphaMode",
+      "uAlphaCutoff",
     ])
       this.uniforms.set(name, gl.getUniformLocation(prog, name));
     for (let i = 0; i < 6; i++) {
@@ -945,7 +1123,8 @@ class WebGL2Renderer implements EngineRenderer {
         gl.getUniformLocation(prog, `uLightColor8[${i}]`),
       );
     }
-    // Depth-only program for CSM shadow passes.
+    // Depth-only program for CSM shadow passes (#261: uv location 3,
+    // baseColor texture on unit 16, MASK discard at alphaCutoff).
     const dProg = gl.createProgram();
     gl.attachShader(
       dProg,
@@ -953,8 +1132,10 @@ class WebGL2Renderer implements EngineRenderer {
         gl.VERTEX_SHADER,
         `#version 300 es
 layout(location=0) in vec3 position;
+layout(location=3) in vec2 uvIn;
 uniform mat4 uShadowVP; uniform mat4 uModel;
-void main() { gl_Position = uShadowVP * uModel * vec4(position, 1.0); }`,
+out vec2 vUv;
+void main() { vUv = uvIn; gl_Position = uShadowVP * uModel * vec4(position, 1.0); }`,
       ),
     );
     gl.attachShader(
@@ -963,14 +1144,27 @@ void main() { gl_Position = uShadowVP * uModel * vec4(position, 1.0); }`,
         gl.FRAGMENT_SHADER,
         `#version 300 es
 precision highp float; out vec4 fragColor;
-void main() { fragColor = vec4(1.0); }`,
+in vec2 vUv;
+uniform sampler2D uBaseColorTex;
+uniform float uAlphaMode; uniform float uAlphaCutoff; uniform float uHasTex;
+void main() {
+  if (uHasTex > 0.5 && uAlphaMode > 0.5 && uAlphaMode < 1.5 &&
+      textureLod(uBaseColorTex, vUv, 0.0).a < uAlphaCutoff) discard;
+  fragColor = vec4(1.0); }`,
       ),
     );
     gl.linkProgram(dProg);
     if (!gl.getProgramParameter(dProg, gl.LINK_STATUS))
       throw new Error(`depth link: ${gl.getProgramInfoLog(dProg)}`);
     this.depthProgram = dProg;
-    for (const name of ["uShadowVP", "uModel"])
+    for (const name of [
+      "uShadowVP",
+      "uModel",
+      "uBaseColorTex",
+      "uAlphaMode",
+      "uAlphaCutoff",
+      "uHasTex",
+    ])
       this.depthUniforms.set(name, gl.getUniformLocation(dProg, name));
   }
 
@@ -1015,6 +1209,125 @@ void main() { fragColor = vec4(1.0); }`,
     }
   }
 
+  /** Material texture upload (#260): mip chain from generateMipChain,
+   *  sRGB internal format for baseColor/emissive, sampler params from
+   *  the texture's SubmissionSampler (anisotropy where the lane has
+   *  the extension, clamped to 4). Units: 16 baseColor, 17 MR,
+   *  18 normal, 19 emissive, 20 occlusion. */
+  private materialTexture(
+    tex: SubmissionTexture | undefined,
+    slot: string,
+  ): { tex: any; sampler: any } {
+    const gl = this.gl;
+    if (!tex) {
+      if (!this.fallbackTex) {
+        this.fallbackTex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, this.fallbackTex);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA8,
+          1,
+          1,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          new Uint8Array([255, 255, 255, 255]),
+        );
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      }
+      return { tex: this.fallbackTex, sampler: null };
+    }
+    const resolved = resolveTexture(tex, slot);
+    if (resolved.warning) console.warn(`[submission] ${resolved.warning}`);
+    const src = resolved.texture;
+    let entry = this.materialTextures.get(src);
+    if (entry) return entry;
+    const chain = generateMipChain(src);
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    const srgbExt = gl.getExtension("SRGB8_ALPHA8_EXT");
+    const internal = src.srgb && srgbExt ? gl.SRGB8_ALPHA8_EXT : gl.RGBA8;
+    chain.forEach((level, lvl) => {
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        lvl,
+        internal,
+        level.width,
+        level.height,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        level.data,
+      );
+    });
+    const samp = src.sampler ?? {
+      wrap: "repeat",
+      magFilter: "linear",
+      minFilter: "linear-mipmap-linear",
+    };
+    const wrap =
+      samp.wrap === "mirror"
+        ? gl.MIRRORED_REPEAT
+        : samp.wrap === "clamp"
+          ? gl.CLAMP_TO_EDGE
+          : gl.REPEAT;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    gl.texParameteri(
+      gl.TEXTURE_2D,
+      gl.TEXTURE_MAG_FILTER,
+      samp.magFilter === "nearest" ? gl.NEAREST : gl.LINEAR,
+    );
+    const minFilter =
+      samp.minFilter === "nearest"
+        ? gl.NEAREST
+        : samp.minFilter === "nearest-mipmap-nearest"
+          ? gl.NEAREST_MIPMAP_NEAREST
+          : samp.minFilter === "linear"
+            ? gl.LINEAR
+            : gl.LINEAR_MIPMAP_LINEAR;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
+    const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+    if (aniso && samp.anisotropy)
+      gl.texParameterf(
+        gl.TEXTURE_2D,
+        aniso.TEXTURE_MAX_ANISOTROPY_EXT,
+        Math.min(4, samp.anisotropy),
+      );
+    entry = { tex: t, sampler: null };
+    this.materialTextures.set(src, entry);
+    return entry;
+  }
+
+  /** 1x1 white 2D fallback for shadow units not yet rendered. */
+  private dummy2d(): any {
+    const gl = this.gl;
+    if (!this.fallbackTex) {
+      this.fallbackTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.fallbackTex);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA8,
+        1,
+        1,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        new Uint8Array([255, 255, 255, 255]),
+      );
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    }
+    return this.fallbackTex;
+  }
+
   private bufferFor(geo: SubmissionGeometry, dynamic = false) {
     let entry = this.buffers.get(geo);
     const gl = this.gl;
@@ -1032,7 +1345,21 @@ void main() { fragColor = vec4(1.0); }`,
     const ibo = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.STATIC_DRAW);
-    entry = { vbo, ibo };
+    entry = { vbo, ibo } as { vbo: any; ibo: any; uvb?: any; tanb?: any };
+    if (geo.uvs) {
+      const uvb = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, uvb);
+      gl.bufferData(gl.ARRAY_BUFFER, geo.uvs, gl.STATIC_DRAW);
+      entry.uvb = uvb;
+      const tanb = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, tanb);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        geo.tangents ?? new Float32Array((geo.data.length / 9) * 4),
+        gl.STATIC_DRAW,
+      );
+      entry.tanb = tanb;
+    }
     this.buffers.set(geo, entry);
     return entry;
   }
@@ -1057,15 +1384,47 @@ void main() { fragColor = vec4(1.0); }`,
         );
         for (const mesh of scene.meshes) {
           if (mesh.lines) continue;
+          // #261: BLEND writes no depth; MASK uses the same cull
+          // state as the main pass.
+          const alpha = resolveAlphaMode(mesh.material);
+          if (alpha.blend) continue;
+          if (alpha.cull === "none") gl.disable(gl.CULL_FACE);
+          else {
+            gl.enable(gl.CULL_FACE);
+            gl.cullFace(gl.BACK);
+            gl.frontFace(modelDeterminantSign(mesh.model) < 0 ? gl.CW : gl.CCW);
+          }
           gl.uniformMatrix4fv(
             this.depthUniforms.get("uModel"),
             false,
             mesh.model ?? IDENTITY,
           );
-          const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
+          const { vbo, ibo, uvb } = this.bufferFor(mesh.geometry, mesh.dynamic);
+          const hasTex = !!(uvb && mesh.material?.textures?.baseColor);
+          gl.uniform1f(this.depthUniforms.get("uHasTex"), hasTex ? 1 : 0);
+          gl.uniform1f(
+            this.depthUniforms.get("uAlphaMode"),
+            alpha.mode === "MASK" ? 1 : 0,
+          );
+          gl.uniform1f(this.depthUniforms.get("uAlphaCutoff"), alpha.cutoff);
+          gl.activeTexture(gl.TEXTURE0 + 16);
+          gl.bindTexture(
+            gl.TEXTURE_2D,
+            this.materialTexture(
+              mesh.material?.textures?.baseColor,
+              "baseColor",
+            ).tex,
+          );
+          gl.uniform1i(this.depthUniforms.get("uBaseColorTex"), 16);
+          gl.activeTexture(gl.TEXTURE0);
           gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
           gl.enableVertexAttribArray(0);
           gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+          if (uvb) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, uvb);
+            gl.enableVertexAttribArray(3);
+            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 0, 0);
+          } else gl.disableVertexAttribArray(3);
           gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
           gl.drawElements(
             gl.TRIANGLES,
@@ -1093,8 +1452,30 @@ void main() { fragColor = vec4(1.0); }`,
     const framePbr = scene.pbr ? packPBRUniforms(scene.pbr) : null;
     const frameCsm = scene.csm ? packCSMUniforms(scene.csm) : null;
     let triangles = 0;
-    for (const mesh of scene.meshes) {
+    // #261: opaque/MASK first, BLEND second (no depth write, alpha
+    // blend) — stable scene order within each pass.
+    const orderedMeshes = [
+      ...scene.meshes.filter((m) => !resolveAlphaMode(m.material).blend),
+      ...scene.meshes.filter((m) => resolveAlphaMode(m.material).blend),
+    ];
+    for (const mesh of orderedMeshes) {
       const u = packSubmissionUniforms(scene, mesh);
+      // #261 per-mesh raster state: cull (doubleSided off), winding
+      // flip on negative determinant, depth-write / blend for BLEND.
+      const alpha = resolveAlphaMode(mesh.material);
+      if (alpha.cull === "none") gl.disable(gl.CULL_FACE);
+      else {
+        gl.enable(gl.CULL_FACE);
+        gl.cullFace(gl.BACK);
+        gl.frontFace(modelDeterminantSign(mesh.model) < 0 ? gl.CW : gl.CCW);
+      }
+      gl.depthMask(alpha.depthWrite);
+      if (alpha.blend) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      } else gl.disable(gl.BLEND);
+      gl.uniform1f(loc("uAlphaMode"), u[104]);
+      gl.uniform1f(loc("uAlphaCutoff"), u[105]);
       gl.uniformMatrix4fv(loc("uViewProj"), false, u.subarray(0, 16));
       gl.uniformMatrix4fv(loc("uModel"), false, u.subarray(16, 32));
       gl.uniform3fv(loc("uCameraPos"), u.subarray(32, 35));
@@ -1162,11 +1543,97 @@ void main() { fragColor = vec4(1.0); }`,
         gl.uniform3fv(loc("uKeyColor"), c.subarray(132, 135));
         gl.activeTexture(gl.TEXTURE0);
       }
-      const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
+      // #260 material textures: uniforms + units 16-20.
+      gl.uniform1f(loc("uTexFlags"), u[90]);
+      gl.uniform1f(loc("uNormalScale"), u[91]);
+      gl.uniform1f(loc("uOcclusionStrength"), u[103]);
+      const slots: [number, string, SubmissionTexture | undefined][] = [
+        [16, "baseColor", mesh.material?.textures?.baseColor],
+        [17, "metallicRoughness", mesh.material?.textures?.metallicRoughness],
+        [18, "normal", mesh.material?.textures?.normal],
+        [19, "emissive", mesh.material?.textures?.emissive],
+        [20, "occlusion", mesh.material?.textures?.occlusion],
+      ];
+      const texUniforms = [
+        "uBaseColorTex",
+        "uMrTex",
+        "uNormalTex",
+        "uEmissiveTex",
+        "uOcclusionTex",
+      ];
+      slots.forEach(([unit, slot, tex], i) => {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, this.materialTexture(tex, slot).tex);
+        gl.uniform1i(loc(texUniforms[i]!), unit);
+      });
+      // Every sampler unit must hold a texture of matching type before
+      // draw: SwiftShader flags a cube sampler and a 2D sampler sharing
+      // an unbound unit ("Two textures of different types use the same
+      // sampler location") even when their uniform values differ.
+      if (!this.dummyCube) {
+        this.dummyCube = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.dummyCube);
+        for (let f = 0; f < 6; f++)
+          gl.texImage2D(
+            gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
+            0,
+            gl.RGBA8,
+            1,
+            1,
+            0,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            new Uint8Array([255, 255, 255, 255]),
+          );
+        gl.texParameteri(
+          gl.TEXTURE_CUBE_MAP,
+          gl.TEXTURE_MAG_FILTER,
+          gl.NEAREST,
+        );
+        gl.texParameteri(
+          gl.TEXTURE_CUBE_MAP,
+          gl.TEXTURE_MIN_FILTER,
+          gl.NEAREST,
+        );
+      }
+      gl.activeTexture(gl.TEXTURE0);
+      // Unit 0 is the env cube when a chain exists — rebind it (the
+      // bind above only covers the no-chain case) so the dummyCube
+      // fallback doesn't clobber the prefiltered mip chain.
+      gl.bindTexture(
+        gl.TEXTURE_CUBE_MAP,
+        this.envTexture(scene.envChain) ?? this.dummyCube,
+      );
+      for (let i = 0; i < 6; i++) {
+        gl.activeTexture(gl.TEXTURE1 + i);
+        gl.bindTexture(
+          gl.TEXTURE_2D,
+          this.shadowMaps[i]?.tex ?? this.dummy2d(),
+        );
+      }
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, this.giTexture(scene.gi));
+      gl.activeTexture(gl.TEXTURE0);
+      gl.activeTexture(gl.TEXTURE0);
+      const { vbo, ibo, uvb, tanb } = this.bufferFor(
+        mesh.geometry,
+        mesh.dynamic,
+      );
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       for (let a = 0; a < 3; a++) {
         gl.enableVertexAttribArray(a);
         gl.vertexAttribPointer(a, 3, gl.FLOAT, false, 36, a * 12);
+      }
+      if (uvb && tanb) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, uvb);
+        gl.enableVertexAttribArray(3);
+        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 0, 0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, tanb);
+        gl.enableVertexAttribArray(4);
+        gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 0, 0);
+      } else {
+        gl.disableVertexAttribArray(3);
+        gl.disableVertexAttribArray(4);
       }
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
       const type =
@@ -1181,6 +1648,9 @@ void main() { fragColor = vec4(1.0); }`,
       );
       if (!mesh.lines) triangles += mesh.geometry.indices.length / 3;
     }
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.disable(gl.CULL_FACE);
     const err = gl.getError();
     this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
     this.presentCount++;
@@ -1252,14 +1722,35 @@ class WebGPURenderer implements EngineRenderer {
   // until their first sample() completes via deferPresentUntilSample.
   private hasSampled = false;
   private deferPresentUntilSample = false;
+  // Canvas size the offscreen textures were last created at; render()
+  // recreates them (and reconfigures the context) when demo.html
+  // resizes the canvas, so depthTex never mismatches the swapchain.
+  private texW = 0;
+  private texH = 0;
+  // True while a popErrorScope promise from the last render() is
+  // still pending — guards against overlapping scopes (Dawn reports
+  // "Instance dropped in popErrorScope" on a second push).
+  private errorScopePending = false;
   private pipelines = new Map<string, any>();
+  private mkPipeline!: (
+    topology: string,
+    tex: boolean,
+    cull: "back" | "none",
+    depthWrite: boolean,
+    flip: boolean,
+  ) => any;
   private layout: any;
+  private texLayout: any;
+  private materialTextures = new WeakMap<object, { tex: any; sampler: any }>();
   private depthTex: any;
   private frameTex: any;
   private sceneTex: any;
   private aoPipeline: any;
   private depthPipeline: any;
+  private depthTexPipeline: any;
   private depthLayout: any;
+  private depthTexLayout: any;
+  private depthTexGroup1Layout: any;
   private shadowTex: any;
   private shadowRes = 0;
   private dummyShadow: any;
@@ -1384,37 +1875,111 @@ class WebGPURenderer implements EngineRenderer {
     const pipelineLayout = r.device.createPipelineLayout({
       bindGroupLayouts: [r.layout],
     });
+    // #260 textured pipeline: same group(0), plus @group(1) material
+    // textures (bindings 0-9: baseColor/MR/normal/emissive/occlusion
+    // texture+sampler each) and UV+tangent vertex buffers.
+    r.texLayout = r.device.createBindGroupLayout({
+      entries: Array.from({ length: 10 }, (_, i) => ({
+        binding: i,
+        visibility: 0x2, // FRAGMENT
+        ...(i % 2 === 0
+          ? { texture: { sampleType: "float", viewDimension: "2d" } }
+          : { sampler: { type: "filtering" } }),
+      })),
+    });
+    const texPipelineLayout = r.device.createPipelineLayout({
+      bindGroupLayouts: [r.layout, r.texLayout],
+    });
+    // #261: variants by cull / depthWrite (BLEND) / winding flip.
+    const mkPipeline = (
+      topology: string,
+      tex: boolean,
+      cull: "back" | "none",
+      depthWrite: boolean,
+      flip: boolean,
+    ) =>
+      r.device.createRenderPipeline({
+        layout: texPipelineLayout,
+        vertex: {
+          module,
+          entryPoint: tex ? "vsTex" : "vs",
+          buffers: tex
+            ? [
+                {
+                  arrayStride: 36,
+                  attributes: [
+                    { format: "float32x3", offset: 0, shaderLocation: 0 },
+                    { format: "float32x3", offset: 12, shaderLocation: 1 },
+                    { format: "float32x3", offset: 24, shaderLocation: 2 },
+                  ],
+                },
+                {
+                  arrayStride: 8,
+                  attributes: [
+                    { format: "float32x2", offset: 0, shaderLocation: 3 },
+                  ],
+                },
+                {
+                  arrayStride: 16,
+                  attributes: [
+                    { format: "float32x4", offset: 0, shaderLocation: 4 },
+                  ],
+                },
+              ]
+            : [
+                {
+                  arrayStride: 36,
+                  attributes: [
+                    { format: "float32x3", offset: 0, shaderLocation: 0 },
+                    { format: "float32x3", offset: 12, shaderLocation: 1 },
+                    { format: "float32x3", offset: 24, shaderLocation: 2 },
+                  ],
+                },
+              ],
+        },
+        fragment: {
+          module,
+          entryPoint: "fs",
+          targets: [
+            depthWrite
+              ? { format: r.format }
+              : {
+                  format: r.format,
+                  blend: {
+                    color: {
+                      srcFactor: "src-alpha",
+                      dstFactor: "one-minus-src-alpha",
+                      operation: "add",
+                    },
+                    alpha: {
+                      srcFactor: "one",
+                      dstFactor: "one",
+                      operation: "add",
+                    },
+                  },
+                },
+          ],
+        },
+        primitive: {
+          topology,
+          cullMode: cull,
+          frontFace: flip ? "cw" : "ccw",
+        },
+        depthStencil: {
+          format: "depth24plus",
+          depthWriteEnabled: depthWrite,
+          depthCompare: "less",
+        },
+      });
+    r.mkPipeline = mkPipeline;
     for (const topology of ["triangle-list", "line-list"]) {
       r.pipelines.set(
-        topology,
-        r.device.createRenderPipeline({
-          layout: pipelineLayout,
-          vertex: {
-            module,
-            entryPoint: "vs",
-            buffers: [
-              {
-                arrayStride: 36,
-                attributes: [
-                  { format: "float32x3", offset: 0, shaderLocation: 0 },
-                  { format: "float32x3", offset: 12, shaderLocation: 1 },
-                  { format: "float32x3", offset: 24, shaderLocation: 2 },
-                ],
-              },
-            ],
-          },
-          fragment: {
-            module,
-            entryPoint: "fs",
-            targets: [{ format: r.format }],
-          },
-          primitive: { topology },
-          depthStencil: {
-            format: "depth24plus",
-            depthWriteEnabled: true,
-            depthCompare: "less",
-          },
-        }),
+        `${topology}-std`,
+        mkPipeline(topology, false, "back", true, false),
+      );
+      r.pipelines.set(
+        `${topology}-tex-std`,
+        mkPipeline(topology, true, "back", true, false),
       );
     }
     r.depthTex = r.device.createTexture({
@@ -1455,13 +2020,36 @@ class WebGPURenderer implements EngineRenderer {
     });
     const depthModule = r.device.createShaderModule({
       code: `
-struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
+struct Uniforms { shadowVP: mat4x4f, model: mat4x4f, alphaMode: f32, alphaCutoff: f32, hasTex: f32, pad: f32 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @vertex fn vs(@location(0) position: vec3f) -> @builtin(position) vec4f {
   return u.shadowVP * u.model * vec4f(position, 1.0); }`,
     });
+    const depthTexModule = r.device.createShaderModule({
+      code: `
+struct Uniforms { shadowVP: mat4x4f, model: mat4x4f, alphaMode: f32, alphaCutoff: f32, hasTex: f32, pad: f32 }
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var baseColorTex: texture_2d<f32>;
+@group(1) @binding(1) var baseColorSamp: sampler;
+struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
+@vertex fn vs(@location(0) position: vec3f, @location(3) uvIn: vec2f) -> DepthOut {
+  return DepthOut(u.shadowVP * u.model * vec4f(position, 1.0), uvIn); }
+@fragment fn fs(in: DepthOut) -> @location(0) vec4f {
+  if (u.hasTex > 0.5 && u.alphaMode > 0.5 && u.alphaMode < 1.5 &&
+      textureSample(baseColorTex, baseColorSamp, in.uv).a < u.alphaCutoff) { discard; }
+  return vec4f(1.0); }`,
+    });
     r.depthLayout = r.device.createBindGroupLayout({
       entries: [{ binding: 0, visibility: 0x1, buffer: { type: "uniform" } }],
+    });
+    r.depthTexLayout = r.device.createBindGroupLayout({
+      entries: [{ binding: 0, visibility: 0x3, buffer: { type: "uniform" } }],
+    });
+    r.depthTexGroup1Layout = r.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2, texture: { sampleType: "float" } },
+        { binding: 1, visibility: 0x2, sampler: { type: "filtering" } },
+      ],
     });
     r.depthPipeline = r.device.createRenderPipeline({
       layout: r.device.createPipelineLayout({
@@ -1477,7 +2065,33 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
           },
         ],
       },
-      primitive: { topology: "triangle-list" },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: true,
+        depthCompare: "less",
+      },
+    });
+    r.depthTexPipeline = r.device.createRenderPipeline({
+      layout: r.device.createPipelineLayout({
+        bindGroupLayouts: [r.depthTexLayout, r.depthTexGroup1Layout],
+      }),
+      vertex: {
+        module: depthTexModule,
+        entryPoint: "vs",
+        buffers: [
+          {
+            arrayStride: 36,
+            attributes: [{ format: "float32x3", offset: 0, shaderLocation: 0 }],
+          },
+          {
+            arrayStride: 8,
+            attributes: [{ format: "float32x2", offset: 0, shaderLocation: 3 }],
+          },
+        ],
+      },
+      fragment: { module: depthTexModule, entryPoint: "fs", targets: [] },
+      primitive: { topology: "triangle-list", cullMode: "none" },
       depthStencil: {
         format: "depth24plus",
         depthWriteEnabled: true,
@@ -1493,7 +2107,8 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
   }
 
   private bufferFor(geo: SubmissionGeometry, dynamic = false) {
-    let entry = this.buffers.get(geo);
+    let entry: { vbo: any; ibo: any; uvb?: any; tanb?: any } | undefined =
+      this.buffers.get(geo);
     if (entry && dynamic) {
       if (
         entry.vbo.size >= geo.data.byteLength &&
@@ -1528,8 +2143,126 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
     });
     this.device.queue.writeBuffer(ibo, 0, indexData);
     entry = { vbo, ibo };
+    if (geo.uvs) {
+      const uvb = this.device.createBuffer({
+        size: geo.uvs.byteLength,
+        usage: usage.VERTEX | usage.COPY_DST,
+      });
+      this.device.queue.writeBuffer(uvb, 0, geo.uvs);
+      entry.uvb = uvb;
+      const tangents =
+        geo.tangents ?? new Float32Array((geo.data.length / 9) * 4);
+      const tanb = this.device.createBuffer({
+        size: tangents.byteLength,
+        usage: usage.VERTEX | usage.COPY_DST,
+      });
+      this.device.queue.writeBuffer(tanb, 0, tangents);
+      entry.tanb = tanb;
+    }
     this.buffers.set(geo, entry);
     return entry;
+  }
+
+  /** Material texture upload (#260): full mip chain, sRGB format for
+   *  baseColor/emissive, sampler from the texture's SubmissionSampler
+   *  (anisotropy clamped to 16). */
+  private materialTexture(
+    tex: SubmissionTexture | undefined,
+    slot: string,
+  ): { tex: any; sampler: any } {
+    if (!tex) {
+      let entry = this.materialTextures.get(FALLBACK_TEX_KEY);
+      if (!entry) {
+        const t = this.device.createTexture({
+          size: [1, 1],
+          format: "rgba8unorm",
+          usage: 0x04 | 0x02,
+        });
+        this.device.queue.writeTexture(
+          { texture: t },
+          new Uint8Array([255, 255, 255, 255]),
+          { bytesPerRow: 4, rowsPerImage: 1 },
+          [1, 1, 1],
+        );
+        entry = {
+          tex: t,
+          sampler: this.device.createSampler({}),
+        };
+        this.materialTextures.set(FALLBACK_TEX_KEY, entry);
+      }
+      return entry;
+    }
+    const resolved = resolveTexture(tex, slot);
+    if (resolved.warning) console.warn(`[submission] ${resolved.warning}`);
+    const src = resolved.texture;
+    let entry = this.materialTextures.get(src);
+    if (entry) return entry;
+    const chain = generateMipChain(src);
+    const t = this.device.createTexture({
+      size: [src.width, src.height],
+      mipLevelCount: chain.length,
+      format: src.srgb ? "rgba8unorm-srgb" : "rgba8unorm",
+      usage: 0x04 | 0x02,
+    });
+    chain.forEach((level, lvl) => {
+      this.device.queue.writeTexture(
+        { texture: t, mipLevel: lvl },
+        level.data,
+        { bytesPerRow: level.width * 4, rowsPerImage: level.height },
+        [level.width, level.height, 1],
+      );
+    });
+    const samp = src.sampler ?? {
+      wrap: "repeat",
+      magFilter: "linear",
+      minFilter: "linear-mipmap-linear",
+    };
+    const sampler = this.device.createSampler({
+      addressModeU:
+        samp.wrap === "mirror"
+          ? "repeat-mirrored"
+          : samp.wrap === "clamp"
+            ? "clamp-to-edge"
+            : "repeat",
+      addressModeV:
+        samp.wrap === "mirror"
+          ? "repeat-mirrored"
+          : samp.wrap === "clamp"
+            ? "clamp-to-edge"
+            : "repeat",
+      magFilter: samp.magFilter === "nearest" ? "nearest" : "linear",
+      minFilter: samp.minFilter === "nearest" ? "nearest" : "linear",
+      mipmapFilter:
+        samp.minFilter === "nearest-mipmap-nearest"
+          ? "nearest"
+          : samp.minFilter === "nearest" || samp.minFilter === "linear"
+            ? "nearest"
+            : "linear",
+      anisotropy: Math.min(16, samp.anisotropy ?? 1),
+    });
+    entry = { tex: t, sampler };
+    this.materialTextures.set(src, entry);
+    return entry;
+  }
+
+  private materialBindGroup(mesh: SubmissionMesh) {
+    const slots: [string, SubmissionTexture | undefined][] = [
+      ["baseColor", mesh.material?.textures?.baseColor],
+      ["metallicRoughness", mesh.material?.textures?.metallicRoughness],
+      ["normal", mesh.material?.textures?.normal],
+      ["emissive", mesh.material?.textures?.emissive],
+      ["occlusion", mesh.material?.textures?.occlusion],
+    ];
+    return this.device.createBindGroup({
+      layout: this.texLayout,
+      entries: slots.flatMap(([slot, tex], i) => {
+        const { tex: t, sampler } = this.materialTexture(tex, slot);
+        return [
+          { binding: i * 2, resource: t.createView() },
+          { binding: i * 2 + 1, resource: sampler },
+        ];
+      }),
+    });
   }
 
   private envTexture(chain: Uint8Array[][] | undefined) {
@@ -1670,24 +2403,67 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
         pass.setPipeline(this.depthPipeline);
         for (const mesh of scene.meshes) {
           if (mesh.lines) continue;
-          const data = new Float32Array(32);
+          // #261: BLEND writes no depth; MASK with UVs uses the tex
+          // depth pipeline (discard below cutoff).
+          const alpha = resolveAlphaMode(mesh.material);
+          if (alpha.blend) continue;
+          const { vbo, ibo, uvb } = this.bufferFor(mesh.geometry, mesh.dynamic);
+          const useTex = !!(uvb && mesh.material?.textures?.baseColor);
+          const data = new Float32Array(36);
           data.set(scene.csm.cascadeVPs[ci]!.subarray(0, 16), 0);
           data.set((mesh.model ?? IDENTITY).subarray(0, 16), 16);
-          // Pool by (cascadeVP, model) content: repeated frames
-          // reuse the same depth uniform buffer + bind group.
-          const dKey = `d${ci}:${hashFloats(data)}`;
-          let depthBindGroup = this.depthPool.get(dKey);
-          if (!depthBindGroup) {
-            const buf = allocBuf(data.byteLength);
-            this.device.queue.writeBuffer(buf, 0, data);
-            depthBindGroup = allocBindGroup(this.depthLayout, [
-              { binding: 0, resource: { buffer: buf } },
-            ]);
-            this.depthPool.set(dKey, depthBindGroup);
+          data[32] = alpha.mode === "MASK" ? 1 : 0;
+          data[33] = alpha.cutoff;
+          data[34] = useTex ? 1 : 0;
+          const buf = this.device.createBuffer({
+            size: data.byteLength,
+            usage: 0x40 | 0x08, // UNIFORM | COPY_DST
+          });
+          this.device.queue.writeBuffer(buf, 0, data);
+          if (useTex) {
+            pass.setPipeline(this.depthTexPipeline);
+            pass.setBindGroup(
+              0,
+              this.device.createBindGroup({
+                layout: this.depthTexLayout,
+                entries: [{ binding: 0, resource: { buffer: buf } }],
+              }),
+            );
+            pass.setBindGroup(
+              1,
+              this.device.createBindGroup({
+                layout: this.depthTexGroup1Layout,
+                entries: [
+                  {
+                    binding: 0,
+                    resource: this.materialTexture(
+                      mesh.material!.textures!.baseColor,
+                      "baseColor",
+                    ).tex.createView(),
+                  },
+                  {
+                    binding: 1,
+                    resource: this.materialTexture(
+                      mesh.material!.textures!.baseColor,
+                      "baseColor",
+                    ).sampler,
+                  },
+                ],
+              }),
+            );
+            pass.setVertexBuffer(0, vbo);
+            pass.setVertexBuffer(1, uvb);
+          } else {
+            pass.setPipeline(this.depthPipeline);
+            pass.setBindGroup(
+              0,
+              this.device.createBindGroup({
+                layout: this.depthLayout,
+                entries: [{ binding: 0, resource: { buffer: buf } }],
+              }),
+            );
+            pass.setVertexBuffer(0, vbo);
           }
-          pass.setBindGroup(0, depthBindGroup);
-          const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
-          pass.setVertexBuffer(0, vbo);
           pass.setIndexBuffer(ibo, "uint32");
           pass.drawIndexed(mesh.geometry.indices.length, 1, 0);
           shadowTriangles += mesh.geometry.indices.length / 3;
@@ -1747,7 +2523,13 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
       }
       return buf;
     })();
-    for (const mesh of scene.meshes) {
+    // #261: opaque/MASK first, BLEND second (no depth write, alpha
+    // blend) — stable scene order within each pass.
+    const orderedMeshes = [
+      ...scene.meshes.filter((m) => !resolveAlphaMode(m.material).blend),
+      ...scene.meshes.filter((m) => resolveAlphaMode(m.material).blend),
+    ];
+    for (const mesh of orderedMeshes) {
       const uniforms = packSubmissionUniforms(scene, mesh);
       const mainHash = hashFloats(uniforms);
       const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}`;
@@ -1777,12 +2559,34 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
         ]);
         this.bindGroupPool.set(bindKey, bindGroup);
       }
-      const { vbo, ibo } = this.bufferFor(mesh.geometry, mesh.dynamic);
-      pass.setPipeline(
-        this.pipelines.get(mesh.lines ? "line-list" : "triangle-list"),
+      const { vbo, ibo, uvb, tanb } = this.bufferFor(
+        mesh.geometry,
+        mesh.dynamic,
       );
+      const tex = !!mesh.geometry.uvs;
+      // #261: lazy pipeline variant by cull / depthWrite / winding flip.
+      const alpha = resolveAlphaMode(mesh.material);
+      const flip = modelDeterminantSign(mesh.model) < 0;
+      const pkey = `${mesh.lines ? "line-list" : "triangle-list"}${tex ? "-tex" : ""}-${alpha.cull}-${alpha.depthWrite}-${flip ? "flip" : "std"}`;
+      let pipeline = this.pipelines.get(pkey);
+      if (!pipeline) {
+        pipeline = this.mkPipeline(
+          mesh.lines ? "line-list" : "triangle-list",
+          tex,
+          alpha.cull,
+          alpha.depthWrite,
+          flip,
+        );
+        this.pipelines.set(pkey, pipeline);
+      }
+      pass.setPipeline(pipeline);
       pass.setBindGroup(0, bindGroup);
+      pass.setBindGroup(1, this.materialBindGroup(mesh));
       pass.setVertexBuffer(0, vbo);
+      if (uvb && tanb) {
+        pass.setVertexBuffer(1, uvb);
+        pass.setVertexBuffer(2, tanb);
+      }
       pass.setIndexBuffer(ibo, "uint32");
       pass.drawIndexed(mesh.geometry.indices.length, 1, 0);
       if (!mesh.lines) triangles += mesh.geometry.indices.length / 3;
@@ -1842,7 +2646,33 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
 
   render(scene: SubmissionScene) {
     this.lastScene = scene;
-
+    const w = this.canvas.width,
+      h = this.canvas.height;
+    if ((w && w !== this.texW) || (h && h !== this.texH)) {
+      this.texW = w;
+      this.texH = h;
+      this.depthTex = this.device.createTexture({
+        size: [w, h],
+        format: "depth24plus",
+        usage: 0x10 | 0x04,
+      });
+      this.frameTex = this.device.createTexture({
+        size: [w, h],
+        format: this.format,
+        usage: 0x10 | 0x01,
+      });
+      this.sceneTex = this.device.createTexture({
+        size: [w, h],
+        format: this.format,
+        usage: 0x10 | 0x04,
+      });
+      this.context.configure({
+        device: this.device,
+        format: this.format,
+        size: [w, h],
+        alphaMode: "opaque",
+      });
+    }
     if (this.sampling)
       return {
         drawCalls: 0,
@@ -1878,7 +2708,27 @@ struct Uniforms { shadowVP: mat4x4f, model: mat4x4f }
       scene,
       presentTarget ?? this.frameTex,
     );
-    this.device.queue.submit([encoder.finish()]);
+    // Capture validation errors without overlapping scopes: push/pop
+    // are fire-and-forget, and a second push while a previous pop is
+    // still pending makes Dawn report "Instance dropped in
+    // popErrorScope" as a spurious page error. Only scope when the
+    // previous pop has resolved.
+    if (!this.errorScopePending) {
+      this.device.pushErrorScope("validation");
+      this.device.queue.submit([encoder.finish()]);
+      this.errorScopePending = true;
+      this.device
+        .popErrorScope()
+        .then((e: any) => {
+          if (e) this.lastError = e.message ?? String(e);
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.errorScopePending = false;
+        });
+    } else {
+      this.device.queue.submit([encoder.finish()]);
+    }
     if (presentTarget) this.presentCount++;
     return {
       drawCalls:
