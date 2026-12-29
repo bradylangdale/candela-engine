@@ -121,4 +121,3 @@ export function packPBRUniforms(pbr: SubmissionPBR | undefined): Float32Array {
   u.set(pbr.fillColor, 72);
   return u;
 }
-
