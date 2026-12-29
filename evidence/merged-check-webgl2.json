@@ -1,0 +1,143 @@
+{
+  "profile": "webgl2",
+  "ok": true,
+  "lanes": [
+    {
+      "profile": "webgl2",
+      "lane": "webgl2",
+      "ok": true
+    }
+  ],
+  "errors": [],
+  "report": {
+    "ok": true,
+    "lane": "webgl2",
+    "error": null,
+    "cells": {
+      "gion-keyon-albedotex": {
+        "giOn": true,
+        "keyOn": true,
+        "textured": true,
+        "renderMs": 35.6,
+        "drawCalls": 8,
+        "triangles": 98,
+        "floorCentre": 226,
+        "floorShadow": 109,
+        "floorNearRed": 148,
+        "floorCheckerA": 225,
+        "floorCheckerB": 202,
+        "pureWhitePct": 0
+      },
+      "gion-keyon-albedoplain": {
+        "giOn": true,
+        "keyOn": true,
+        "textured": false,
+        "renderMs": 41.1,
+        "drawCalls": 8,
+        "triangles": 98,
+        "floorCentre": 239,
+        "floorShadow": 109,
+        "floorNearRed": 148,
+        "floorCheckerA": 239,
+        "floorCheckerB": 224,
+        "pureWhitePct": 0
+      },
+      "gion-keyoff-albedotex": {
+        "giOn": true,
+        "keyOn": false,
+        "textured": true,
+        "renderMs": 37.6,
+        "drawCalls": 8,
+        "triangles": 98,
+        "floorCentre": 205,
+        "floorShadow": 109,
+        "floorNearRed": 145,
+        "floorCheckerA": 203,
+        "floorCheckerB": 202,
+        "pureWhitePct": 0
+      },
+      "gion-keyoff-albedoplain": {
+        "giOn": true,
+        "keyOn": false,
+        "textured": false,
+        "renderMs": 37.7,
+        "drawCalls": 8,
+        "triangles": 98,
+        "floorCentre": 226,
+        "floorShadow": 109,
+        "floorNearRed": 145,
+        "floorCheckerA": 224,
+        "floorCheckerB": 224,
+        "pureWhitePct": 0
+      },
+      "gioff-keyon-albedotex": {
+        "giOn": false,
+        "keyOn": true,
+        "textured": true,
+        "renderMs": 36.9,
+        "drawCalls": 8,
+        "triangles": 98,
+        "floorCentre": 219,
+        "floorShadow": 0,
+        "floorNearRed": 96,
+        "floorCheckerA": 219,
+        "floorCheckerB": 184,
+        "pureWhitePct": 0
+      },
+      "gioff-keyon-albedoplain": {
+        "giOn": false,
+        "keyOn": true,
+        "textured": false,
+        "renderMs": 34.8,
+        "drawCalls": 8,
+        "triangles": 98,
+        "floorCentre": 235,
+        "floorShadow": 0,
+        "floorNearRed": 96,
+        "floorCheckerA": 235,
+        "floorCheckerB": 211,
+        "pureWhitePct": 0
+      },
+      "gioff-keyoff-albedotex": {
+        "giOn": false,
+        "keyOn": false,
+        "textured": true,
+        "renderMs": 36,
+        "drawCalls": 8,
+        "triangles": 98,
+        "floorCentre": 186,
+        "floorShadow": 0,
+        "floorNearRed": 90,
+        "floorCheckerA": 184,
+        "floorCheckerB": 184,
+        "pureWhitePct": 0
+      },
+      "gioff-keyoff-albedoplain": {
+        "giOn": false,
+        "keyOn": false,
+        "textured": false,
+        "renderMs": 36.3,
+        "drawCalls": 8,
+        "triangles": 98,
+        "floorCentre": 213,
+        "floorShadow": 0,
+        "floorNearRed": 90,
+        "floorCheckerA": 211,
+        "floorCheckerB": 211,
+        "pureWhitePct": 0
+      }
+    },
+    "pureWhitePct": 0,
+    "drawCalls": 8,
+    "triangles": 98,
+    "frameMs": 35.6,
+    "captureMs": 50,
+    "legs": {
+      "giDelta": 52,
+      "shadowDelta": 117,
+      "albedoDelta": 14,
+      "albedoA": 14,
+      "albedoB": 22
+    }
+  }
+}
