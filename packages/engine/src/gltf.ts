@@ -57,9 +57,9 @@ export interface GltfTextureRef {
 
 /** A glTF sampler: wrap and filter modes. */
 export interface GltfSampler {
-  /** wrapS (spec default 3363 = REPEAT). */
+  /** wrapS (spec default 10497 = REPEAT). */
   wrapS: number;
-  /** wrapT (spec default 3363 = REPEAT). */
+  /** wrapT (spec default 10497 = REPEAT). */
   wrapT: number;
   /** magFilter (spec default 9729 = LINEAR). */
   magFilter: number;
@@ -85,6 +85,8 @@ export interface GltfPBRMaterial {
   emissiveFactor: [number, number, number];
   /** Normal map strength scale (spec default 1). */
   normalScale: number;
+  /** Occlusion map strength (spec default 1). */
+  occlusionStrength: number;
   /** Texture references by slot; absent when the material has no map. */
   textures: {
     baseColor?: GltfTextureRef;
@@ -225,6 +227,8 @@ interface GltfPrimitive {
   indices?: number;
   material?: number;
   targets?: Record<string, number>;
+  /** Primitive mode (spec default 4 = TRIANGLES). */
+  mode?: number;
 }
 
 interface GltfMesh {
@@ -258,7 +262,7 @@ interface GltfMaterial {
   };
   normalTexture?: { index: number; texCoord?: number; scale?: number };
   emissiveTexture?: { index: number; texCoord?: number };
-  occlusionTexture?: { index: number; texCoord?: number };
+  occlusionTexture?: { index: number; texCoord?: number; strength?: number };
 }
 
 interface GltfTexture {
@@ -780,6 +784,7 @@ function materialFromDoc(
     doubleSided: false,
     emissiveFactor: [0, 0, 0],
     normalScale: 1,
+    occlusionStrength: 1,
     textures: {},
   };
   if (index === undefined) return def;
@@ -803,6 +808,7 @@ function materialFromDoc(
         ? [emissive[0]!, emissive[1]!, emissive[2]!]
         : def.emissiveFactor,
     normalScale: mat.normalTexture?.scale ?? 1,
+    occlusionStrength: mat.occlusionTexture?.strength ?? 1,
     textures: {
       ...(pbr?.baseColorTexture
         ? {
@@ -856,8 +862,8 @@ function materialFromDoc(
 
 function parseSamplers(doc: GltfDocument): GltfSampler[] {
   return (doc.samplers ?? []).map((s) => ({
-    wrapS: s.wrapS ?? 3363,
-    wrapT: s.wrapT ?? 3363,
+    wrapS: s.wrapS ?? 10497,
+    wrapT: s.wrapT ?? 10497,
     magFilter: s.magFilter ?? 9729,
     minFilter: s.minFilter ?? 9987,
   }));
@@ -885,6 +891,11 @@ function buildPrimitive(
 ): ImportedGltfPrimitive {
   const mesh = doc.meshes?.[meshIndex];
   if (!mesh) fail(`mesh ${meshIndex} not found`);
+  if (primitive.mode !== undefined && primitive.mode !== 4) {
+    fail(
+      `mesh ${meshIndex} primitive ${primitiveIndex}: mode ${primitive.mode} is not TRIANGLES (4) — only triangles are imported`,
+    );
+  }
   const positionAccessor = primitive.attributes.POSITION;
   if (positionAccessor === undefined)
     fail(
@@ -950,8 +961,7 @@ function buildPrimitive(
       key !== "POSITION" &&
       key !== "NORMAL" &&
       key !== "TANGENT" &&
-      !key.startsWith("TEXCOORD_") &&
-      key !== "COLOR_0"
+      !key.startsWith("TEXCOORD_")
     ) {
       warnings.push(
         `mesh ${meshIndex} primitive ${primitiveIndex}: unsupported attribute ${key} skipped`,

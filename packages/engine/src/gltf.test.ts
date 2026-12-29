@@ -761,4 +761,105 @@ describe("importGltfScene #259", () => {
     expect(imported.geometry.triangleCount).toBe(1);
     expect(imported.geometry.positions[0]).toBe(0); // first primitive, not the x=5 one
   });
+
+  it("defaults omitted sampler wrap to REPEAT (10497)", () => {
+    const { text, buffer } = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+      samplers: [{}],
+    });
+    const scene = importGltfScene(text, { 0: buffer });
+    expect(scene.samplers[0]).toEqual({
+      wrapS: 10497,
+      wrapT: 10497,
+      magFilter: 9729,
+      minFilter: 9987,
+    });
+  });
+
+  it("parses occlusionTexture.strength, defaulting to 1", () => {
+    const withStrength = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [
+        {
+          primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, material: 0 }],
+        },
+      ],
+      materials: [{ occlusionTexture: { index: 0, strength: 0.25 } }],
+      textures: [{ source: 0 }],
+      images: [{ uri: "occ.png" }],
+    });
+    expect(
+      importGltfScene(withStrength.text, { 0: withStrength.buffer }).meshes[0]!
+        .material.occlusionStrength,
+    ).toBe(0.25);
+
+    const noMaterial = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 } }] }],
+    });
+    expect(
+      importGltfScene(noMaterial.text, { 0: noMaterial.buffer }).meshes[0]!
+        .material.occlusionStrength,
+    ).toBe(1);
+  });
+
+  it("warns loudly on COLOR_0 instead of dropping it silently", () => {
+    const { text, buffer } = assemble(
+      [
+        posSec(TRI_POS),
+        normSec(TRI_NORM),
+        {
+          bytes: floatBytes([1, 0, 0, 0, 1, 0, 0, 0, 1]),
+          accessor: { componentType: 5126, count: 3, type: "VEC3" },
+        },
+      ],
+      {
+        scenes: [{ nodes: [0] }],
+        nodes: [{ mesh: 0 }],
+        meshes: [
+          {
+            primitives: [
+              {
+                attributes: { POSITION: 0, NORMAL: 1, COLOR_0: 2 },
+              },
+            ],
+          },
+        ],
+      },
+    );
+    const scene = importGltfScene(text, { 0: buffer });
+    expect(scene.warnings.some((w) => w.includes("COLOR_0"))).toBe(true);
+  });
+
+  it("rejects non-TRIANGLES primitive mode instead of importing as triangles", () => {
+    const lines = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [
+        {
+          primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, mode: 1 }],
+        },
+      ],
+    });
+    expect(() => importGltfScene(lines.text, { 0: lines.buffer })).toThrow(
+      /mode 1/,
+    );
+
+    const triangles = assemble([posSec(TRI_POS), normSec(TRI_NORM)], {
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [
+        {
+          primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, mode: 4 }],
+        },
+      ],
+    });
+    expect(
+      importGltfScene(triangles.text, { 0: triangles.buffer }).meshes,
+    ).toHaveLength(1);
+  });
 });
