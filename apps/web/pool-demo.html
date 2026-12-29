@@ -57,8 +57,11 @@ try {
 }
 let warm = null;
 let last = null;
+const frameMs = [];
 for (let frame = 1; frame <= 30; frame++) {
+  const t0 = performance.now();
   const r = renderer.render(scene);
+  frameMs.push(performance.now() - t0);
   if (frame === 2) warm = renderer.poolStats();
   if (frame === 30) last = r;
 }
@@ -81,6 +84,7 @@ window.__pool = {
   error: renderer.error(),
   warm,
   steady: renderer.poolStats(),
+  frameMs,
 };
 window.__lumenSample = () => renderer.sample();
 </script>
