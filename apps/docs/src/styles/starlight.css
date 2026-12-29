@@ -20,6 +20,11 @@
   --candela-rose: #f2a7c3;
   --candela-violet: #6e2a63;
   --candela-gradient: linear-gradient(92deg, #8ecfff 0%, #7d8cff 30%, #b83a6e 68%, #e63a4e 100%);
+  /* Buttons get a gentler cut of the same ramp: more intermediate
+     stops, softened ends, so small surfaces don't band/jar. */
+  --candela-gradient-btn: linear-gradient(92deg,
+    #7fa8e8 0%, #7d8cff 22%, #8f7fd0 42%, #a86aa8 60%,
+    #b85a84 78%, #c94f66 100%);
   --candela-gradient-v: linear-gradient(180deg, #000000 0%, #232a6b 34%, #6e2a63 58%, #b83a6e 78%, #e63a4e 100%);
   --candela-magenta: #b83a6e;
   --candela-pastel-pink: #f2a7a0;
@@ -185,7 +190,7 @@ header.header {
 }
 
 .hero .actions a.primary {
-  background: var(--candela-gradient);
+  background: var(--candela-gradient-btn);
   border-color: transparent;
   color: #ffffff;
 }
@@ -540,7 +545,7 @@ header.header {
 .candela-edit-badge {
   padding: 0.15rem 0.55rem;
   border: 1px solid transparent;
-  background: var(--candela-gradient);
+  background: var(--candela-gradient-btn);
   color: #ffffff;
   letter-spacing: 0.04em;
 }
@@ -564,7 +569,7 @@ header.header {
 }
 .candela-editor { cursor: text; }
 .candela-controls button.candela-run {
-  background: var(--candela-gradient);
+  background: var(--candela-gradient-btn);
   border-color: transparent;
   color: #ffffff;
   padding-inline: 1.4rem;
@@ -579,7 +584,7 @@ header.header {
   width: fit-content;
 }
 .candela-controls button[aria-pressed='true'] {
-  background: var(--candela-gradient);
+  background: var(--candela-gradient-btn);
   border-color: transparent;
   color: #ffffff;
 }

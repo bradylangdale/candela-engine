@@ -22,7 +22,7 @@
       <span class="path">Cornell Box — live GI</span>
     </div>
     <canvas class="candela-canvas" width="960" height="720"
-      aria-label="Live Cornell box: magenta and periwinkle walls bleeding colour under an orbiting light"></canvas>
+      aria-label="Live Cornell box: red and blue walls bleeding colour under an orbiting light"></canvas>
     <div class="candela-controls">
       <button type="button" data-gi-toggle aria-pressed="true">GI on</button>
       <button type="button" data-shadow-toggle aria-pressed="true">Shadows on</button>
@@ -51,9 +51,9 @@
     const shadowToggle = root.querySelector('[data-shadow-toggle]');
     const still = reducedMotion();
 
-    // Mockup pastel Cornell room: muted-magenta wall (#b83a6e),
-    // periwinkle wall (#7d8cff), indigo floor (#232a6b), cream
-    // blocks (#f3ead8). Room x[-2,2] y[0,3] z[-2,2].
+    // Poster Cornell room: red left wall, blue right wall,
+    // indigo floor, cream blocks, near-white point light so the
+    // wall colours read true. Room x[-2,2] y[0,3] z[-2,2].
     const T = 0.1;
     const PALE = [0.95, 0.92, 0.85];
     /** @type {any[]} */
@@ -61,18 +61,18 @@
       { min: [-2 - T, -T, -2], max: [2 + T, 0, 2], albedo: [0.4, 0.44, 0.74] },
       { min: [-2 - T, 3, -2], max: [2 + T, 3 + T, 2], albedo: PALE },
       { min: [-2 - T, 0, -2 - T], max: [2 + T, 3, -2], albedo: PALE },
-      { min: [-2 - T, 0, -2], max: [-2, 3, 2], albedo: [0.8, 0.45, 0.58] },
-      { min: [2, 0, -2], max: [2 + T, 3, 2], albedo: [0.6, 0.66, 1.0] },
+      { min: [-2 - T, 0, -2], max: [-2, 3, 2], albedo: [0.85, 0.28, 0.34] },
+      { min: [2, 0, -2], max: [2 + T, 3, 2], albedo: [0.30, 0.48, 1.0] },
       { min: [-1.25, 0, -1.1], max: [-0.45, 1.7, -0.3], albedo: PALE },
       { min: [0.45, 0, -0.55], max: [1.25, 0.8, 0.25], albedo: PALE },
       { min: [-0.55, 2.94, -0.55], max: [0.55, 3, 0.55], albedo: PALE,
-        emissive: [0.95, 0.42, 0.48] },
+        emissive: [0.98, 0.97, 0.95] },
     ];
     const settings = {
       giOn: true,
       shadowsOn: true,
       animate: !still,
-      lightColor: [1, 0.42, 0.48],
+      lightColor: [1, 0.98, 0.96],
       lightIntensity: 1.7,
       lightPosition: [0, 2.55, 0.6],
     };

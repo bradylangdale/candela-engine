@@ -173,6 +173,11 @@ try {
         .getPropertyValue('--candela-red').trim(),
       gradientVar: getComputedStyle(document.documentElement)
         .getPropertyValue('--candela-gradient').trim(),
+      btnGradientVar: getComputedStyle(document.documentElement)
+        .getPropertyValue('--candela-gradient-btn').trim(),
+      runBg: (() => { const el = document.querySelector(
+        '[data-candela-python] [data-run]');
+        return el ? getComputedStyle(el).backgroundImage : null; })(),
       panelBgs: [...document.querySelectorAll(
         '.candela-controls, .candela-readout, .candela-titlebar')]
         .map((el) => getComputedStyle(el).backgroundColor),
@@ -207,6 +212,10 @@ try {
     audit.flameVar === '' && audit.redVar === '#e63a4e' &&
       /#8ecfff/.test(audit.gradientVar) && /#e63a4e/.test(audit.gradientVar),
     `flame '${audit.flameVar}', red ${audit.redVar}, gradient ${audit.gradientVar}`);
+  check('button gradient is the smooth multi-stop ramp',
+    (audit.btnGradientVar.match(/#[0-9a-f]{6}/gi) ?? []).length >= 6 &&
+      /linear-gradient/.test(audit.runBg ?? ''),
+    `btn ${audit.btnGradientVar} / run ${audit.runBg}`);
   check('pitch black panels',
     audit.panelBgs.length > 0 &&
       audit.panelBgs.every((bg) => bg === 'rgb(0, 0, 0)'),
