@@ -205,6 +205,9 @@ jobs:
       - run: |
           node scripts/cornell-box-check.mjs --out cornell-box-check.json
           cat cornell-box-check.json
+      - run: |
+          node scripts/sponza-check.mjs --out sponza-check.json
+          cat sponza-check.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -214,6 +217,7 @@ jobs:
             python-bridge-check.json
             shadow-coverage-check.json
             cornell-box-check.json
+            sponza-check.json
           if-no-files-found: warn
           retention-days: 14
 

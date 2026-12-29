@@ -1,0 +1,330 @@
+<!doctype html>
+<!-- #265: Sponza payoff page. Intel New Sponza CC-BY derivative (#263)
+     rendered by the engine submission layer (merged shading, both
+     lanes), dynamic GI from the shared proxy set (#264), physics
+     crates + a joint contraption on the shared proxies, staged
+     loading with a visible error state. No lane code, no twin
+     renderer: importGltfScene + SPONZA_PROXIES + createGIProbeGrid
+     from engine.js (#204 bundle). Regenerate engine.js:
+     node scripts/build-engine-web.mjs -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen #265 — Sponza: dynamic GI + physics</title></head>
+<body>
+<h1>Lumen #265 — Sponza (dynamic GI + physics playground)</h1>
+<p id="lane">Loading…</p>
+<div id="status" role="status">Stage: asset fetch</div>
+<progress id="bar" max="100" value="0"></progress>
+<canvas id="scene" width="960" height="640"></canvas>
+<div id="controls">
+  <label>GI <input id="giToggle" type="checkbox" checked></label>
+  <label>Shadows/key <input id="shadowToggle" type="checkbox" checked></label>
+  <label>Proxy debug <input id="debugToggle" type="checkbox"></label>
+  <label>Light X <input id="lightX" type="range" min="-8" max="8" step="0.5" value="0"></label>
+  <label>Light Y <input id="lightY" type="range" min="1" max="5" step="0.25" value="3.2"></label>
+  <label>Light Z <input id="lightZ" type="range" min="-6" max="6" step="0.5" value="0"></label>
+  <label>Intensity <input id="lightI" type="range" min="0" max="3" step="0.1" value="1.2"></label>
+  <button id="spawn">Spawn crate</button>
+  <button id="reset">Reset crates</button>
+  <button id="joint">Toggle joint contraption</button>
+  <button id="viewDefault">View: hall</button>
+  <button id="viewDoor">View: doorway</button>
+  <button id="viewTop">View: top</button>
+</div>
+<pre id="perf">perf: —</pre>
+<pre id="out">running…</pre>
+<p>Attribution: Intel Sponza (2022), Intel Corporation, CC BY 4.0 — commissioned by Frank Meinl, sponsored by Anton Kaplanyan. Derivative produced by scripts/sponza-pipeline.py (#263); Khronos Sponza is never loaded.</p>
+<style>
+body{margin:0;font:14px/1.5 system-ui;padding:1rem;max-width:1100px}
+canvas{display:block;max-width:100%;border:1px solid #30363d}
+pre{background:#161b22;color:#e6edf3;padding:1rem;overflow:auto}
+#controls{display:flex;flex-wrap:wrap;gap:1rem;padding:1rem 0}
+label{display:flex;gap:.4rem;align-items:center}
+@media (max-width:700px){#controls{flex-direction:column;align-items:flex-start}}
+</style>
+<script type="module">
+import { createEngineRenderer, multiply, perspective, lookAt, ortho, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS } from './engine.js';
+import { PhysicsWorld } from './physics.js';
+
+const out = document.querySelector('#out');
+const statusEl = document.querySelector('#status');
+const bar = document.querySelector('#bar');
+const laneEl = document.querySelector('#lane');
+const perfEl = document.querySelector('#perf');
+const canvas = document.querySelector('#scene');
+const params = new URLSearchParams(location.search);
+const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
+const ASSET = params.get('asset') ?? 'sponza/sponza-derivative.gltf';
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+const stage = (name, pct) => { statusEl.textContent = `Stage: ${name}`; bar.value = pct; };
+
+function showError(msg) {
+  statusEl.textContent = `Error: ${msg}`;
+  bar.value = 0;
+  const btn = document.createElement('button');
+  btn.textContent = 'Retry';
+  btn.onclick = () => location.reload();
+  statusEl.appendChild(document.createTextNode(' '));
+  statusEl.appendChild(btn);
+  window.__sponzaReport = { ok: false, lane: api, error: msg };
+}
+
+async function decodeTexture(doc, texRef, assetBase) {
+  const tex = doc.textures?.[texRef.index];
+  if (!tex) return null;
+  const img = doc.images?.[tex.source];
+  if (!img?.uri) return null;
+  const res = await fetch(new URL(img.uri, assetBase).href);
+  if (!res.ok) throw new Error(`texture ${img.uri}: HTTP ${res.status}`);
+  const blob = await res.blob();
+  const bitmap = await createImageBitmap(blob);
+  const c = document.createElement('canvas');
+  c.width = bitmap.width; c.height = bitmap.height;
+  c.getContext('2d').drawImage(bitmap, 0, 0);
+  const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  const samplerDef = tex.sampler !== undefined ? doc.samplers?.[tex.sampler] : undefined;
+  return { data: px, width: c.width, height: c.height, srgb: true,
+           sampler: samplerDef ? mapGltfSampler(samplerDef) : DEFAULT_SAMPLER };
+}
+
+function interleave(prim) {
+  const { positions, normals, uvs, indices, vertexCount } = prim.geometry;
+  const data = new Float32Array(vertexCount * 9);
+  for (let v = 0; v < vertexCount; v++) {
+    data[v * 9]     = positions[v * 3];
+    data[v * 9 + 1] = positions[v * 3 + 1];
+    data[v * 9 + 2] = positions[v * 3 + 2];
+    data[v * 9 + 3] = normals[v * 3];
+    data[v * 9 + 4] = normals[v * 3 + 1];
+    data[v * 9 + 5] = normals[v * 3 + 2];
+    data[v * 9 + 6] = 1; data[v * 9 + 7] = 1; data[v * 9 + 8] = 1;
+  }
+  return { data, indices, ...(uvs ? { uvs, tangents: prim.tangents } : {}) };
+}
+
+async function main() {
+  // --- staged asset load ---
+  stage('asset fetch', 5);
+  let doc;
+  try {
+    const res = await fetch(ASSET);
+    if (!res.ok) throw new Error(`asset fetch: HTTP ${res.status}`);
+    doc = await res.json();
+  } catch (e) { showError(String(e?.message ?? e)); return; }
+  stage('buffer fetch', 15);
+  const bufDef = doc.buffers?.[0];
+  if (!bufDef?.uri) { showError('asset has no external buffer'); return; }
+  const assetBase = new URL(ASSET, location.href).href;
+  const bufRes = await fetch(new URL(bufDef.uri, assetBase).href);
+  if (!bufRes.ok) { showError(`buffer fetch: HTTP ${bufRes.status}`); return; }
+  const bin = await bufRes.arrayBuffer();
+  stage('glTF parse', 30);
+  const scene = importGltfScene(JSON.stringify(doc), { 0: bin });
+  if (!scene.meshes.length) { showError('no primitives in asset'); return; }
+  stage('texture upload', 45);
+  const texCache = new Map();
+  const meshBuild = async () => {
+    const meshes = [];
+    for (const prim of scene.meshes) {
+      let textures;
+      const bc = prim.material.textures?.baseColor;
+      if (bc) {
+        if (!texCache.has(bc.index)) {
+          texCache.set(bc.index, decodeTexture(doc, bc, assetBase).catch(() => null));
+        }
+        const tex = await texCache.get(bc.index);
+        if (tex) textures = { baseColor: tex };
+      }
+      meshes.push({
+        geometry: interleave(prim),
+        model: prim.worldMatrix,
+        ...(textures ? { material: { metalness: prim.material.metallicFactor, roughness: prim.material.roughnessFactor, textures } } : {}),
+      });
+    }
+    return meshes;
+  };
+  const meshes = await meshBuild();
+  stage('GI capture', 70);
+  const tCap = performance.now();
+  const gi = createGIProbeGrid({
+    boxes: toGIBoxes(SPONZA_PROXIES),
+    light: { position: [0, 3.2, 0], color: [1, 1, 1], intensity: 1.2 },
+    origin: [-10, 0, -8], spacing: [1.5, 1.5, 1.5], dims: [14, 4, 11],
+    bounces: 2, samples: 128, probesPerFrame: 384,
+  });
+  const captureMs = Math.round(performance.now() - tCap);
+  stage('renderer init', 85);
+  const renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: true });
+  laneEl.textContent = `Lane: ${api} (headless check) — merged shading, GI ${document.querySelector('#giToggle').checked ? 'on' : 'off'}`;
+  statusEl.textContent = 'Ready';
+
+  // --- CSM key light (merged-demo pattern, Sponza-scale half extent) ---
+  const KEY_POS = [-14, 12, -14];
+  const CSM_COUNT = 6, CSM_RES = 512, CSM_HALF = 12;
+  const splits = [0.1];
+  for (let i = 1; i < CSM_COUNT; i++) {
+    const t = i / CSM_COUNT;
+    splits.push((0.1 * (30 / 0.1) ** t + (0.1 + (30 - 0.1) * t)) / 2);
+  }
+  splits.push(30);
+  const shadowView = lookAt(KEY_POS, [0, 2, 0], [0, 1, 0]);
+  const cascadeVPs = [];
+  for (let ci = 0; ci < CSM_COUNT; ci++)
+    cascadeVPs.push(multiply(ortho(-CSM_HALF, CSM_HALF, -CSM_HALF, CSM_HALF, splits[0], splits[ci + 1]), shadowView));
+  const cascadeBias = cascadeVPs.map((_, ci) => 1.3 * (2 * CSM_HALF / CSM_RES) * 0.943 / (splits[ci + 1] - 0.1));
+
+  // --- physics: shared proxies (one set) + crates + joint ---
+  const world = new PhysicsWorld();
+  for (const b of SPONZA_PROXIES) {
+    const center = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+    world.addBody('box', [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]],
+      { fixed: true, position: center, friction: 0.5 });
+  }
+  const crateGeo = cubeGeometry(0.3);
+  const crates = [];
+  let jointPair = null;
+  function spawnCrate(x = -1, y = 3.5, z = 0) {
+    const id = world.addBody('box', [0.6, 0.6, 0.6], { position: [x, y, z], friction: 0.6 });
+    crates.push(id);
+    return id;
+  }
+  function resetCrates() {
+    for (const id of [...crates]) world.removeBody?.(id);
+    crates.length = 0;
+    spawnCrate(-1.5, 3.2, 0); spawnCrate(-0.4, 3.2, 0.4); spawnCrate(0.6, 3.2, -0.4);
+  }
+  function toggleJoint() {
+    if (jointPair) {
+      world.removeBody?.(jointPair.ball);
+      jointPair = null;
+      return;
+    }
+    const anchor = world.addBody('box', [0.2, 0.2, 0.2], { fixed: true, position: [3.5, 4.5, 2.5], sensor: true });
+    const ball = world.addBody('sphere', [0.35], { position: [3.5, 4.2, 2.5], angvel: [2, 0, 0] });
+    world.createJoint('impulse', anchor, ball, 'revolute', { anchor1: [0, 0, 0], anchor2: [0, 0.3, 0], axis: [1, 0, 0] });
+    jointPair = { anchor, ball };
+  }
+  resetCrates();
+  window.__physics = world;
+  window.__jointPair = () => jointPair;
+
+  // --- camera (orbit presets) ---
+  let az = 0.6, polar = 1.1, dist = 26;
+  const target = [0, 2.5, 0];
+  const eyeFrom = () => {
+    const t = polar, s = Math.sin(t), c = Math.cos(t);
+    return [target[0] + dist * s * Math.cos(az), target[1] + dist * c, target[2] + dist * s * Math.sin(az)];
+  };
+  canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY }; });
+  let drag = null;
+  canvas.addEventListener('pointermove', (e) => { if (drag) { az -= (e.clientX - drag.x) * 0.005; polar = Math.min(1.45, Math.max(0.15, polar - (e.clientY - drag.y) * 0.005)); drag = { x: e.clientX, y: e.clientY }; } });
+  document.querySelector('#viewDefault').onclick = () => { az = 0.6; polar = 1.1; dist = 26; };
+  document.querySelector('#viewDoor').onclick = () => { az = -1.2; polar = 1.15; dist = 14; };
+  document.querySelector('#viewTop').onclick = () => { az = 0.6; polar = 0.2; dist = 30; };
+  document.querySelector('#spawn').onclick = () => spawnCrate();
+  document.querySelector('#reset').onclick = resetCrates;
+  document.querySelector('#joint').onclick = toggleJoint;
+
+  const lightState = { x: 0, y: 3.2, z: 0, intensity: 1.2 };
+  const bindRange = (id, key) => document.querySelector(id).addEventListener('input', (e) => { lightState[key] = Number(e.target.value); });
+  bindRange('#lightX', 'x'); bindRange('#lightY', 'y'); bindRange('#lightZ', 'z'); bindRange('#lightI', 'intensity');
+
+  const debugGeoRaw = proxyDebugGeometry(SPONZA_PROXIES);
+  const debugData = new Float32Array(debugGeoRaw.vertexCount * 9);
+  for (let v = 0; v < debugGeoRaw.vertexCount; v++) {
+    debugData[v * 9] = debugGeoRaw.positions[v * 3];
+    debugData[v * 9 + 1] = debugGeoRaw.positions[v * 3 + 1];
+    debugData[v * 9 + 2] = debugGeoRaw.positions[v * 3 + 2];
+    debugData[v * 9 + 3] = debugGeoRaw.normals[v * 3];
+    debugData[v * 9 + 4] = debugGeoRaw.normals[v * 3 + 1];
+    debugData[v * 9 + 5] = debugGeoRaw.normals[v * 3 + 2];
+    debugData[v * 9 + 6] = 1; debugData[v * 9 + 7] = 1; debugData[v * 9 + 8] = 1;
+  }
+  const debugMesh = { geometry: { data: debugData, indices: debugGeoRaw.indices }, color: [1, 0.6, 0.1] };
+
+  function buildScene() {
+    const eye = eyeFrom();
+    const vp = multiply(perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 200), lookAt(eye, target, [0, 1, 0]));
+    const giOn = document.querySelector('#giToggle').checked;
+    const shadowOn = document.querySelector('#shadowToggle').checked;
+    gi.setLights([{ position: [lightState.x, lightState.y, lightState.z], color: [1, 1, 1], intensity: lightState.intensity }]);
+    const giStats = gi.update(1 / 60);
+    const giSub = { origin: gi.grid.origin, spacing: gi.grid.spacing, dims: gi.grid.dims,
+                    coefficients: gi.grid.coefficients, version: gi.grid.version, intensity: giOn ? 1.5 : 0 };
+    const dynamic = [];
+    for (const id of crates) {
+      const st = world.getBodyState(id);
+      dynamic.push({ geometry: crateGeo, model: modelMatrixQuat(st.position, st.rotation, [1, 1, 1]), color: [0.8, 0.35, 0.2] });
+    }
+    if (jointPair) {
+      const st = world.getBodyState(jointPair.ball);
+      dynamic.push({ geometry: crateGeo, model: modelMatrixQuat(st.position, st.rotation, [0.6, 0.6, 0.6]), color: [0.2, 0.6, 0.9] });
+    }
+    return {
+      meshes: document.querySelector('#debugToggle').checked ? [...meshes, debugMesh, ...dynamic] : [...meshes, ...dynamic],
+      viewProj: vp, cameraPosition: eye, clearColor: [0.02, 0.02, 0.02, 1],
+      shading: 'merged',
+      light: { position: [lightState.x, lightState.y, lightState.z], color: [1, 1, 1], intensity: lightState.intensity },
+      ambient: 0.015,
+      csm: { keyPosition: KEY_POS, keyColor: shadowOn ? [0.9, 0.8, 0.7] : [0, 0, 0],
+             shadowView, splits, cascadeVPs, cascadeBias, resolution: CSM_RES },
+      gi: giSub,
+      _giStats: giStats,
+    };
+  }
+
+  const FIXED = 1 / 60;
+  let lastFrameMs = null, frameCount = 0;
+  function frame() {
+    const t0 = performance.now();
+    world.step(FIXED);
+    const stats = renderer.render(buildScene());
+    lastFrameMs = Math.round(performance.now() - t0);
+    frameCount++;
+    if (frameCount % 30 === 0) {
+      perfEl.textContent = `perf: ${stats?.drawCalls ?? '?'} draw calls, ${stats?.triangles ?? '?'} tris, frame ${lastFrameMs} ms (headless)`;
+    }
+    requestAnimationFrame(frame);
+  }
+  frame();
+
+  // --- headless proof legs (run once, publish __sponzaReport) ---
+  try {
+    // GI delta: render GI on vs off, mean luminance over the frame.
+    const giOnScene = buildScene();
+    const firstStats = renderer.render(giOnScene);
+    const on = await renderer.sample();
+    const giEl = document.querySelector('#giToggle'); const wasGi = giEl.checked; giEl.checked = false;
+    renderer.render(buildScene());
+    const off = await renderer.sample();
+    giEl.checked = wasGi;
+    const lum = (s) => { let sum = 0; for (let i = 0; i < s.px.length; i += 4) sum += (s.px[i] + s.px[i + 1] + s.px[i + 2]) / 3; return sum / (s.px.length / 4); };
+    const giDelta = Math.round((lum(on) - lum(off)) * 100) / 100;
+    // Crate settle: spawn, let it fall 30 steps, then run to rest.
+    resetCrates();
+    for (let i = 0; i < 30; i++) world.step(FIXED);
+    const before = world.getBodyState(crates[0]).linvel;
+    for (let i = 0; i < 180; i++) world.step(FIXED);
+    const after = world.getBodyState(crates[0]).linvel;
+    const speed = (v) => Math.hypot(v[0], v[1], v[2]);
+    const settle = { initialSpeed: +speed(before).toFixed(2), finalSpeed: +speed(after).toFixed(3) };
+    // Joint motion: enable, pre-step, track ball rotation spread.
+    if (!jointPair) toggleJoint();
+    const rots = [];
+    for (let i = 0; i < 120; i++) { world.step(FIXED); rots.push(world.getBodyState(jointPair.ball).rotation); }
+    const spread = rots[0].map((_, k) => Math.max(...rots.map(r => r[k])) - Math.min(...rots.map(r => r[k])));
+    const jointRange = Math.round(Math.max(...spread) * 1000) / 1000;
+    window.__sponzaReport = {
+      ok: scene.meshes.length === 405 && giDelta > 0.5 && settle.finalSpeed < 0.5 && settle.initialSpeed > 0.5 && jointRange > 0.01,
+      lane: api, primitives: scene.meshes.length,
+      triangles: scene.meshes.reduce((a, p) => a + p.geometry.triangleCount, 0),
+      captureMs, giDelta, settle, jointRange,
+      drawCalls: firstStats?.drawCalls ?? null, triangles: firstStats?.triangles ?? null, frameMs: lastFrameMs,
+      error: null,
+    };
+    log(`sponza report: ${JSON.stringify(window.__sponzaReport)}`);
+  } catch (e) {
+    window.__sponzaReport = { ok: false, lane: api, error: String(e?.message ?? e), primitives: scene.meshes.length, captureMs };
+  }
+}
+main().catch((e) => { showError(String(e?.message ?? e)); log('fatal:', String(e?.stack ?? e)); });
+</script>
+</body></html>

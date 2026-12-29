@@ -4166,6 +4166,1397 @@ export function packGIProbeTexture(grid) {
     return data;
 }
 
+// ---- packages/engine/src/math.ts ----
+/**
+ * Backend-neutral math for the M1 scene graph.
+ *
+ * Matrices are `Float32Array(16)`, column-major (the layout both WebGPU
+ * `mat4` uniforms and WebGL2 `uniformMatrix4fv` expect), right-handed,
+ * NDC-style clip space. Points are `[x, y, z]` tuples; directions are
+ * the same tuple type but transformed with the linear part only.
+ */
+/** Return a new identity matrix. */
+export function mat4Identity() {
+    const m = new Float32Array(16);
+    m[0] = 1;
+    m[5] = 1;
+    m[10] = 1;
+    m[15] = 1;
+    return m;
+}
+/** Returns a * b: applying `b` first, then `a` (column-major). */
+export function mat4Multiply(a, b) {
+    const out = new Float32Array(16);
+    for (let col = 0; col < 4; col++) {
+        for (let row = 0; row < 4; row++) {
+            let sum = 0;
+            for (let k = 0; k < 4; k++) {
+                sum += a[k * 4 + row] * b[col * 4 + k];
+            }
+            out[col * 4 + row] = sum;
+        }
+    }
+    return out;
+}
+/** Return a translation matrix for the given offset. */
+export function mat4Translation(offset) {
+    const m = mat4Identity();
+    m[12] = offset[0];
+    m[13] = offset[1];
+    m[14] = offset[2];
+    return m;
+}
+/** Return a scaling matrix for the given factors. */
+export function mat4Scale(scale) {
+    const m = mat4Identity();
+    m[0] = scale[0];
+    m[5] = scale[1];
+    m[10] = scale[2];
+    return m;
+}
+function mat4RotationX(angle) {
+    const m = mat4Identity();
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    m[5] = c;
+    m[6] = s;
+    m[9] = -s;
+    m[10] = c;
+    return m;
+}
+function mat4RotationY(angle) {
+    const m = mat4Identity();
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    m[0] = c;
+    m[2] = -s;
+    m[8] = s;
+    m[10] = c;
+    return m;
+}
+function mat4RotationZ(angle) {
+    const m = mat4Identity();
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    m[0] = c;
+    m[1] = s;
+    m[4] = -s;
+    m[5] = c;
+    return m;
+}
+/** Rotation from Euler angles (radians, x/y/z). Result is Rz * Ry * Rx. */
+export function mat4Rotation(euler) {
+    return mat4Multiply(mat4RotationZ(euler[2]), mat4Multiply(mat4RotationY(euler[1]), mat4RotationX(euler[0])));
+}
+/** Local transform: T * R * S (scale applied first, then rotation, then translation). */
+export function mat4FromTRS(position, rotation, scale) {
+    const t = mat4Translation(position);
+    const r = mat4Rotation(rotation);
+    const s = mat4Scale(scale);
+    return mat4Multiply(t, mat4Multiply(r, s));
+}
+/**
+ * Perspective projection. Right-handed, near/far planes at positive z
+ * distances. `zeroToOne` selects WebGPU-style NDC z in [0, 1] instead of
+ * OpenGL-style [-1, 1].
+ */
+export function mat4Perspective(fovY, aspect, near, far, zeroToOne = false) {
+    if (aspect <= 0 || near <= 0 || far <= near) {
+        throw new RangeError("mat4Perspective: need aspect > 0, 0 < near < far");
+    }
+    const m = new Float32Array(16);
+    const f = 1 / Math.tan(fovY / 2);
+    m[0] = f / aspect;
+    m[5] = f;
+    if (zeroToOne) {
+        m[10] = far / (near - far);
+        m[11] = -1;
+        m[14] = (near * far) / (near - far);
+    }
+    else {
+        m[10] = (far + near) / (near - far);
+        m[11] = -1;
+        m[14] = (2 * far * near) / (near - far);
+    }
+    return m;
+}
+/** Transform a point (w = 1). Throws if the result is at infinity (w = 0). */
+export function transformPoint(m, p) {
+    const x = p[0];
+    const y = p[1];
+    const z = p[2];
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (w === 0)
+        throw new Error("transformPoint: point maps to infinity");
+    return [
+        (m[0] * x + m[4] * y + m[8] * z + m[12]) / w,
+        (m[1] * x + m[5] * y + m[9] * z + m[13]) / w,
+        (m[2] * x + m[6] * y + m[10] * z + m[14]) / w,
+    ];
+}
+/** Transform a direction (w = 0); result is NOT normalised — caller normalises if needed. */
+export function transformDirection(m, d) {
+    return [
+        m[0] * d[0] + m[4] * d[1] + m[8] * d[2],
+        m[1] * d[0] + m[5] * d[1] + m[9] * d[2],
+        m[2] * d[0] + m[6] * d[1] + m[10] * d[2],
+    ];
+}
+/** Euclidean length of a vector. */
+export function vec3Length(v) {
+    return Math.hypot(v[0], v[1], v[2]);
+}
+/** Return a unit-length copy of a vector. Throws on a zero vector. */
+export function vec3Normalize(v) {
+    const len = vec3Length(v);
+    if (len === 0)
+        throw new Error("vec3Normalize: zero vector");
+    return [v[0] / len, v[1] / len, v[2] / len];
+}
+
+// ---- packages/engine/src/bounds.ts ----
+/** Compute the tight AABB enclosing every given point. Throws on empty input. */
+export function aabbFromPoints(points) {
+    if (points.length === 0)
+        throw new Error("aabbFromPoints: need at least one point");
+    const [fx = 0, fy = 0, fz = 0] = points[0] ?? [];
+    const min = [fx, fy, fz];
+    const max = [fx, fy, fz];
+    for (const p of points) {
+        min[0] = Math.min(min[0], p[0]);
+        min[1] = Math.min(min[1], p[1]);
+        min[2] = Math.min(min[2], p[2]);
+        max[0] = Math.max(max[0], p[0]);
+        max[1] = Math.max(max[1], p[1]);
+        max[2] = Math.max(max[2], p[2]);
+    }
+    return { min, max };
+}
+/** Centre of an AABB as a plain [x, y, z] tuple. */
+export function aabbCenter(box) {
+    return [
+        (box.min[0] + box.max[0]) / 2,
+        (box.min[1] + box.max[1]) / 2,
+        (box.min[2] + box.max[2]) / 2,
+    ];
+}
+/** Extents of an AABB as a plain [x, y, z] tuple. */
+export function aabbSize(box) {
+    return [
+        box.max[0] - box.min[0],
+        box.max[1] - box.min[1],
+        box.max[2] - box.min[2],
+    ];
+}
+/**
+ * Transform an AABB by an affine matrix. The result is the smallest AABB
+ * enclosing the transformed box (computed from its 8 corners); it is exact
+ * for axis-aligned results and conservative otherwise.
+ */
+export function transformAABB(box, m) {
+    const corners = [];
+    for (const x of [box.min[0], box.max[0]]) {
+        for (const y of [box.min[1], box.max[1]]) {
+            for (const z of [box.min[2], box.max[2]]) {
+                const p = transformPoint(m, [x, y, z]);
+                corners.push([p[0], p[1], p[2]]);
+            }
+        }
+    }
+    return aabbFromPoints(corners);
+}
+/**
+ * Extract a frustum from a combined view-projection matrix (Gribb/Hartmann).
+ * Works for either NDC z convention: near/far planes are taken from the
+ * matrix rows, not assumed.
+ */
+export function frustumFromMatrix(m) {
+    const combine = (rowA, rowB, sign) => {
+        const normal = [
+            (m[rowA] ?? 0) + sign * (m[rowB] ?? 0),
+            (m[4 + rowA] ?? 0) + sign * (m[4 + rowB] ?? 0),
+            (m[8 + rowA] ?? 0) + sign * (m[8 + rowB] ?? 0),
+        ];
+        const offset = (m[12 + rowA] ?? 0) + sign * (m[12 + rowB] ?? 0);
+        const length = Math.hypot(normal[0], normal[1], normal[2]);
+        if (length === 0)
+            throw new Error("frustumFromMatrix: degenerate plane");
+        return {
+            normal: [normal[0] / length, normal[1] / length, normal[2] / length],
+            offset: offset / length,
+        };
+    };
+    // Plane = row3 +/- row0/1/2 (clip-space row 3 is m[3], m[7], m[11], m[15]).
+    const planes = [
+        combine(3, 0, 1), // left
+        combine(3, 0, -1), // right
+        combine(3, 1, 1), // bottom
+        combine(3, 1, -1), // top
+        combine(3, 2, 1), // near
+        combine(3, 2, -1), // far
+    ];
+    return { planes };
+}
+/**
+ * Positive-vertex test: true if any corner of the box may be inside the
+ * frustum. Conservative only in that a box straddling a plane's positive
+ * vertex is kept; no false negatives.
+ */
+export function frustumIntersectsAABB(frustum, box) {
+    for (const plane of frustum.planes) {
+        const [nx, ny, nz] = plane.normal;
+        const positive = [
+            nx >= 0 ? box.max[0] : box.min[0],
+            ny >= 0 ? box.max[1] : box.min[1],
+            nz >= 0 ? box.max[2] : box.min[2],
+        ];
+        if (nx * positive[0] + ny * positive[1] + nz * positive[2] + plane.offset <
+            0) {
+            return false;
+        }
+    }
+    return true;
+}
+/** True when a sphere is not fully outside any of the six frustum planes. */
+export function frustumIntersectsSphere(frustum, center, radius) {
+    for (const plane of frustum.planes) {
+        const [nx, ny, nz] = plane.normal;
+        if (nx * center[0] + ny * center[1] + nz * center[2] + plane.offset <
+            -radius) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---- packages/engine/src/primitives.ts ----
+/**
+ * Primitive geometry generators: box and plane.
+ *
+ * Both return interleaved-ready, separate position / normal / UV arrays
+ * plus a Uint32 index buffer. Vertices are duplicated per face so face
+ * normals are exact (no smoothing across edges) and UVs run 0..1 per
+ * face — the same layout the later PBR shader pair (#41) consumes.
+ */
+function finish(positions, normals, uvs, indices) {
+    return {
+        positions: Float32Array.from(positions),
+        normals: Float32Array.from(normals),
+        uvs: Float32Array.from(uvs),
+        indices: Uint32Array.from(indices),
+        vertexCount: positions.length / 3,
+        triangleCount: indices.length / 3,
+    };
+}
+/**
+ * Axis-aligned box centred at the origin with the given full extents.
+ * 24 vertices (4 per face), 12 triangles. Winding is counter-clockwise
+ * when viewed from outside; face normals point outward.
+ */
+export function createBoxGeometry(width, height, depth) {
+    if (width <= 0 || height <= 0 || depth <= 0) {
+        throw new RangeError("createBoxGeometry: extents must be > 0");
+    }
+    const hx = width / 2;
+    const hy = height / 2;
+    const hz = depth / 2;
+    const positions = [];
+    const normals = [];
+    const uvs = [];
+    const indices = [];
+    // Each face: 4 corners (CCW from outside), normal, and UVs 0..1.
+    // Face definitions: [normal, corners in CCW order]
+    const faces = [
+        {
+            // +Z
+            normal: [0, 0, 1],
+            corners: [
+                [-hx, -hy, hz],
+                [hx, -hy, hz],
+                [hx, hy, hz],
+                [-hx, hy, hz],
+            ],
+        },
+        {
+            // -Z
+            normal: [0, 0, -1],
+            corners: [
+                [hx, -hy, -hz],
+                [-hx, -hy, -hz],
+                [-hx, hy, -hz],
+                [hx, hy, -hz],
+            ],
+        },
+        {
+            // +X
+            normal: [1, 0, 0],
+            corners: [
+                [hx, -hy, hz],
+                [hx, -hy, -hz],
+                [hx, hy, -hz],
+                [hx, hy, hz],
+            ],
+        },
+        {
+            // -X
+            normal: [-1, 0, 0],
+            corners: [
+                [-hx, -hy, -hz],
+                [-hx, -hy, hz],
+                [-hx, hy, hz],
+                [-hx, hy, -hz],
+            ],
+        },
+        {
+            // +Y
+            normal: [0, 1, 0],
+            corners: [
+                [-hx, hy, hz],
+                [hx, hy, hz],
+                [hx, hy, -hz],
+                [-hx, hy, -hz],
+            ],
+        },
+        {
+            // -Y
+            normal: [0, -1, 0],
+            corners: [
+                [-hx, -hy, -hz],
+                [hx, -hy, -hz],
+                [hx, -hy, hz],
+                [-hx, -hy, hz],
+            ],
+        },
+    ];
+    const faceUvs = [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+    ];
+    faces.forEach((face, faceIndex) => {
+        const base = faceIndex * 4;
+        face.corners.forEach((corner, i) => {
+            positions.push(corner[0], corner[1], corner[2]);
+            normals.push(face.normal[0], face.normal[1], face.normal[2]);
+            const uv = faceUvs[i];
+            uvs.push(uv[0], uv[1]);
+        });
+        // Two triangles, CCW: (0,1,2) and (0,2,3).
+        indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    });
+    return finish(positions, normals, uvs, indices);
+}
+/**
+ * Plane in the XY plane, centred at the origin, facing +Z.
+ * `width` spans X, `height` spans Y. 4 vertices, 2 triangles, UV 0..1.
+ */
+export function createPlaneGeometry(width, height) {
+    if (width <= 0 || height <= 0) {
+        throw new RangeError("createPlaneGeometry: extents must be > 0");
+    }
+    const hw = width / 2;
+    const hh = height / 2;
+    const positions = [-hw, -hh, 0, hw, -hh, 0, hw, hh, 0, -hw, hh, 0];
+    const normals = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1];
+    const uvs = [0, 0, 1, 0, 1, 1, 0, 1];
+    const indices = [0, 1, 2, 0, 2, 3];
+    return finish(positions, normals, uvs, indices);
+}
+
+// ---- packages/engine/src/gltf.ts ----
+/**
+ * glTF 2.0 reader (issue #40 / M1-2, extended by #259 Sponza prep).
+ *
+ * `importGltf` is the original single-primitive entry point, kept for
+ * callers that want the first primitive of the selected scene.
+ * `importGltfScene` is the full loader: every node in the selected
+ * scene, every mesh, every primitive, with world matrices, bounds,
+ * tangents, and material texture references parsed.
+ *
+ * Scope:
+ * - `asset.version` must be "2.0".
+ * - Scene selection honoured (`doc.scene`, default 0). Depth-first,
+ *   pre-order traversal; node `matrix` (column-major) takes precedence
+ *   over TRS, and world matrices are parent * local.
+ * - Buffers: embedded `data:application/octet-stream;base64,...` URIs,
+ *   or caller-supplied `ArrayBuffer`s by buffer index for `.bin` assets.
+ * - POSITION / NORMAL: float32 VEC3 (5126) or normalized integer
+ *   VEC3, tightly packed or interleaved via `byteStride`. NORMAL is
+ *   optional — face normals are computed flat when absent.
+ *   TEXCOORD_0 (float32 or normalized integer) is optional; further
+ *   TEXCOORD_n sets are counted and loudly reported.
+ * - TANGENT (VEC4) is read when present; otherwise derivative-based
+ *   tangents are generated (per-vertex, Lengyel) and `tangentSource`
+ *   says so.
+ * - Indices: optional, uint8 (5121) / uint16 (5123) / uint32 (5125)
+ *   SCALAR; sequential when absent.
+ * - Material: `pbrMetallicRoughness` factors plus texture references
+ *   (baseColor / metallicRoughness / normal / emissive / occlusion),
+ *   `alphaCutoff`, `doubleSided`, and sampler wrap/filter references.
+ *   Defaults follow the spec.
+ * - Unsupported features (skinning, morph targets, sparse accessors,
+ *   extensions, extra attribute sets) produce loud named warnings —
+ *   never silent partial loads.
+ *
+ * Output is `GeometryData` (#39 primitives layout) plus a factor-space
+ * material, so the result uploads through the M1-1 `RenderDevice` on
+ * WebGPU and WebGL2 alike and feeds the M1-3 PBR pair once it lands
+ * (see `decodeBaseColor` for the sRGB -> linear step).
+ */
+
+
+/** Decode one sRGB channel to linear (IEC 61966-2-1, D65). */
+export function srgbChannelToLinear(c) {
+    if (c <= 0.04045)
+        return c / 12.92;
+    return ((c + 0.055) / 1.055) ** 2.4;
+}
+/**
+ * sRGB baseColorFactor -> linear RGB `Vec3` for the M1-3 PBR pair.
+ * Alpha is dropped: the CPU reference works in RGB, opacity stays in
+ * `alphaMode` / the factor's alpha channel.
+ */
+export function decodeBaseColor(factor) {
+    return [
+        srgbChannelToLinear(factor[0]),
+        srgbChannelToLinear(factor[1]),
+        srgbChannelToLinear(factor[2]),
+    ];
+}
+function fail(message) {
+    throw new Error(`gltf: ${message}`);
+}
+function asVec3(values, fallback) {
+    if (!values || values.length < 3)
+        return [...fallback];
+    return [
+        values[0] ?? fallback[0],
+        values[1] ?? fallback[1],
+        values[2] ?? fallback[2],
+    ];
+}
+function asQuat(values) {
+    if (!values || values.length < 4)
+        return [0, 0, 0, 1];
+    return [values[0] ?? 0, values[1] ?? 0, values[2] ?? 0, values[3] ?? 1];
+}
+/** Parse and validate the JSON header; returns the raw document. */
+export function parseGltfJson(text) {
+    let doc;
+    try {
+        doc = JSON.parse(text);
+    }
+    catch (err) {
+        fail(`invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (doc.asset?.version !== "2.0") {
+        fail(`unsupported glTF version ${doc.asset?.version ?? "(missing)"} (need "2.0")`);
+    }
+    return doc;
+}
+function decodeBase64Uri(uri) {
+    const match = /^data:[^,]*;base64,(.*)$/.exec(uri);
+    if (!match)
+        fail(`buffer uri is not a base64 data URI: ${uri}`);
+    const binary = globalThis.atob(match[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++)
+        bytes[i] = binary.charCodeAt(i);
+    return bytes.buffer;
+}
+function resolveBuffers(doc, externalBuffers) {
+    const out = [];
+    for (let i = 0; i < (doc.buffers?.length ?? 0); i++) {
+        const buf = doc.buffers[i];
+        if (buf.uri?.startsWith("data:")) {
+            out.push(decodeBase64Uri(buf.uri));
+        }
+        else if (externalBuffers[i] !== undefined) {
+            out.push(externalBuffers[i]);
+        }
+        else if (buf.uri !== undefined) {
+            fail(`buffer ${i} uri ${buf.uri} is not a data URI and no ArrayBuffer was supplied`);
+        }
+        else {
+            fail(`buffer ${i} has no uri and no supplied ArrayBuffer`);
+        }
+    }
+    return out;
+}
+function accessorView(doc, buffers, accessorIndex) {
+    const accessor = doc.accessors?.[accessorIndex];
+    if (!accessor)
+        fail(`accessor ${accessorIndex} not found`);
+    if (accessor.bufferView === undefined) {
+        fail(`accessor ${accessorIndex} has no bufferView (sparse not supported)`);
+    }
+    const bufferView = doc.bufferViews?.[accessor.bufferView];
+    if (!bufferView)
+        fail(`bufferView ${accessor.bufferView} not found`);
+    const buffer = buffers[bufferView.buffer];
+    if (!buffer)
+        fail(`buffer ${bufferView.buffer} not resolved`);
+    const start = (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+    return { view: buffer, start, stride: bufferView.byteStride ?? 0, accessor };
+}
+/** Component byte sizes by glTF componentType. */
+const COMPONENT_SIZES = {
+    5120: 1, // signed byte
+    5121: 1, // unsigned byte
+    5122: 2, // signed short
+    5123: 2, // unsigned short
+    5125: 4, // unsigned int
+    5126: 4, // float
+};
+const COMPONENT_MAX = {
+    5120: 127,
+    5121: 255,
+    5122: 32767,
+    5123: 65535,
+    5125: 4294967295,
+};
+/**
+ * Read any VEC2/VEC3/VEC4 accessor (float32, or normalized integer)
+ * honouring byteStride / byteOffset. Returns `count * components`
+ * floats; normalized integers are scaled to [0, 1].
+ */
+function readAccessorVec(doc, buffers, accessorIndex) {
+    const { view, start, stride, accessor } = accessorView(doc, buffers, accessorIndex);
+    if (accessor.sparse) {
+        fail(`accessor ${accessorIndex} is sparse (unsupported)`);
+    }
+    const components = accessor.type === "VEC2"
+        ? 2
+        : accessor.type === "VEC3"
+            ? 3
+            : accessor.type === "VEC4"
+                ? 4
+                : fail(`accessor ${accessorIndex}: unsupported type ${accessor.type}`);
+    const size = COMPONENT_SIZES[accessor.componentType];
+    if (!size) {
+        fail(`accessor ${accessorIndex}: unsupported componentType ${accessor.componentType}`);
+    }
+    const step = stride > 0 ? stride : size * components;
+    const viewBytes = new DataView(view);
+    const out = new Float32Array(accessor.count * components);
+    for (let i = 0; i < accessor.count; i++) {
+        const base = start + i * step;
+        if (base + size * components > view.byteLength) {
+            fail(`accessor ${accessorIndex}: out of bounds at vertex ${i}`);
+        }
+        for (let c = 0; c < components; c++) {
+            const offset = base + c * size;
+            let value;
+            switch (accessor.componentType) {
+                case 5126:
+                    value = viewBytes.getFloat32(offset, true);
+                    break;
+                case 5121:
+                    value = viewBytes.getUint8(offset);
+                    break;
+                case 5123:
+                    value = viewBytes.getUint16(offset, true);
+                    break;
+                case 5125:
+                    value = viewBytes.getUint32(offset, true);
+                    break;
+                case 5120:
+                    value = viewBytes.getInt8(offset);
+                    break;
+                case 5122:
+                    value = viewBytes.getInt16(offset, true);
+                    break;
+                default:
+                    fail(`accessor ${accessorIndex}: bad componentType`);
+            }
+            if (accessor.normalized && accessor.componentType !== 5126) {
+                value /= COMPONENT_MAX[accessor.componentType];
+            }
+            out[i * components + c] = value;
+        }
+    }
+    return { data: out, count: accessor.count, components };
+}
+/**
+ * Derivative-based per-vertex tangents (Lengyel), w = sign of the
+ * determinant. Falls back to a normal-perpendicular when no
+ * TEXCOORD_0 exists. `tangents` are [x, y, z, w] per vertex.
+ */
+function computeGeneratedTangents(positions, normals, uvs, indices) {
+    const vertexCount = positions.length / 3;
+    const tangents = new Float32Array(vertexCount * 4);
+    const tangentAcc = new Float32Array(vertexCount * 3);
+    const bitangentAcc = new Float32Array(vertexCount * 3);
+    if (uvs) {
+        for (let t = 0; t + 2 < indices.length; t += 3) {
+            const a = indices[t], b = indices[t + 1], c = indices[t + 2];
+            const ax = positions[a * 3], ay = positions[a * 3 + 1], az = positions[a * 3 + 2];
+            const bx = positions[b * 3], by = positions[b * 3 + 1], bz = positions[b * 3 + 2];
+            const cx = positions[c * 3], cy = positions[c * 3 + 1], cz = positions[c * 3 + 2];
+            const u1 = uvs[a * 2], v1 = uvs[a * 2 + 1];
+            const u2 = uvs[b * 2], v2 = uvs[b * 2 + 1];
+            const u3 = uvs[c * 2], v3 = uvs[c * 2 + 1];
+            const det = (u1 - u3) * (v2 - v3) - (u2 - u3) * (v1 - v3);
+            if (det === 0)
+                continue;
+            const f = 1 / det;
+            // Solve [du1 dv1; du2 dv2] * [s; t] = [a-c; b-c] for the UV basis:
+            // s = ((v2-v3)*(a-c) - (v1-v3)*(b-c)) / det
+            // t = ((u1-u3)*(b-c) - (u2-u3)*(a-c)) / det
+            const sVec = [
+                f * ((v2 - v3) * (ax - cx) - (v1 - v3) * (bx - cx)),
+                f * ((v2 - v3) * (ay - cy) - (v1 - v3) * (by - cy)),
+                f * ((v2 - v3) * (az - cz) - (v1 - v3) * (bz - cz)),
+            ];
+            const tVec = [
+                f * ((u1 - u3) * (bx - cx) - (u2 - u3) * (ax - cx)),
+                f * ((u1 - u3) * (by - cy) - (u2 - u3) * (ay - cy)),
+                f * ((u1 - u3) * (bz - cz) - (u2 - u3) * (az - cz)),
+            ];
+            for (const idx of [a, b, c]) {
+                tangentAcc[idx * 3] = (tangentAcc[idx * 3] ?? 0) + sVec[0];
+                tangentAcc[idx * 3 + 1] = (tangentAcc[idx * 3 + 1] ?? 0) + sVec[1];
+                tangentAcc[idx * 3 + 2] = (tangentAcc[idx * 3 + 2] ?? 0) + sVec[2];
+                bitangentAcc[idx * 3] = (bitangentAcc[idx * 3] ?? 0) + tVec[0];
+                bitangentAcc[idx * 3 + 1] = (bitangentAcc[idx * 3 + 1] ?? 0) + tVec[1];
+                bitangentAcc[idx * 3 + 2] = (bitangentAcc[idx * 3 + 2] ?? 0) + tVec[2];
+            }
+        }
+    }
+    for (let v = 0; v < vertexCount; v++) {
+        const nx = normals[v * 3], ny = normals[v * 3 + 1], nz = normals[v * 3 + 2];
+        let tx = tangentAcc[v * 3], ty = tangentAcc[v * 3 + 1], tz = tangentAcc[v * 3 + 2];
+        let w = 1;
+        if (uvs) {
+            const bx = bitangentAcc[v * 3], by = bitangentAcc[v * 3 + 1], bz = bitangentAcc[v * 3 + 2];
+            // w = sign(dot(cross(normal, tangent), bitangent))
+            const cx = ny * tz - nz * ty;
+            const cy = nz * tx - nx * tz;
+            const cz = nx * ty - ny * tx;
+            w = cx * bx + cy * by + cz * bz >= 0 ? 1 : -1;
+            // Gram-Schmidt: tangent = tangent - normal * dot(normal, tangent)
+            const d = nx * tx + ny * ty + nz * tz;
+            tx -= nx * d;
+            ty -= ny * d;
+            tz -= nz * d;
+        }
+        const len = Math.hypot(tx, ty, tz);
+        if (len > 0) {
+            tangents[v * 4] = tx / len;
+            tangents[v * 4 + 1] = ty / len;
+            tangents[v * 4 + 2] = tz / len;
+            tangents[v * 4 + 3] = w;
+        }
+        else {
+            // Normal-perpendicular fallback.
+            const up = Math.abs(ny) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+            const px = up[1] * nz - up[2] * ny;
+            const py = up[2] * nx - up[0] * nz;
+            const pz = up[0] * ny - up[1] * nx;
+            const pl = Math.hypot(px, py, pz) || 1;
+            tangents[v * 4] = px / pl;
+            tangents[v * 4 + 1] = py / pl;
+            tangents[v * 4 + 2] = pz / pl;
+            tangents[v * 4 + 3] = 1;
+        }
+    }
+    return tangents;
+}
+/** Build a column-major Mat4 from a glTF TRS node (quat rotation). */
+function mat4FromQuatTRS(position, rotation, scale) {
+    const [x, y, z, w] = rotation;
+    const xx = x * x, yy = y * y, zz = z * z;
+    const xy = x * y, xz = x * z, yz = y * z;
+    const xw = x * w, yw = y * w, zw = z * w;
+    // Rotation matrix (row-major values), then scale columns.
+    const r00 = 1 - 2 * (yy + zz), r01 = 2 * (xy - zw), r02 = 2 * (xz + yw);
+    const r10 = 2 * (xy + zw), r11 = 1 - 2 * (xx + zz), r12 = 2 * (yz - xw);
+    const r20 = 2 * (xz - yw), r21 = 2 * (yz + xw), r22 = 1 - 2 * (xx + yy);
+    const m = mat4Identity();
+    // Column-major: column j scaled by scale[j].
+    m[0] = r00 * scale[0];
+    m[1] = r10 * scale[0];
+    m[2] = r20 * scale[0];
+    m[4] = r01 * scale[1];
+    m[5] = r11 * scale[1];
+    m[6] = r21 * scale[1];
+    m[8] = r02 * scale[2];
+    m[9] = r12 * scale[2];
+    m[10] = r22 * scale[2];
+    m[12] = position[0];
+    m[13] = position[1];
+    m[14] = position[2];
+    return m;
+}
+/** Local matrix for a node; `matrix` wins over TRS (with a warning). */
+function localMatrix(node, nodeIndex, warnings) {
+    const transform = {
+        position: asVec3(node.translation, [0, 0, 0]),
+        rotation: asQuat(node.rotation),
+        scale: asVec3(node.scale, [1, 1, 1]),
+    };
+    if (node.matrix) {
+        if (node.matrix.length !== 16) {
+            fail(`node ${nodeIndex} matrix must have 16 elements`);
+        }
+        if (node.translation !== undefined ||
+            node.rotation !== undefined ||
+            node.scale !== undefined) {
+            warnings.push(`node ${nodeIndex} has both matrix and TRS — matrix wins, TRS ignored`);
+        }
+        return {
+            matrix: Float32Array.from(node.matrix),
+            transform: {
+                position: [0, 0, 0],
+                rotation: [0, 0, 0, 1],
+                scale: [1, 1, 1],
+            },
+        };
+    }
+    return {
+        matrix: mat4FromQuatTRS(transform.position, transform.rotation, transform.scale),
+        transform,
+    };
+}
+function readIndices(doc, buffers, accessorIndex) {
+    const { view, start, accessor } = accessorView(doc, buffers, accessorIndex);
+    if (accessor.type !== "SCALAR") {
+        fail(`indices accessor ${accessorIndex}: expected SCALAR, got ${accessor.type}`);
+    }
+    const out = new Uint32Array(accessor.count);
+    if (accessor.componentType === 5121) {
+        const src = new Uint8Array(view);
+        for (let i = 0; i < accessor.count; i++) {
+            const byteOffset = start + i;
+            if (byteOffset + 1 > view.byteLength) {
+                fail(`indices accessor ${accessorIndex}: out of bounds at index ${i}`);
+            }
+            out[i] = src[byteOffset];
+        }
+    }
+    else if (accessor.componentType === 5123) {
+        const src = new Uint16Array(view);
+        for (let i = 0; i < accessor.count; i++) {
+            const byteOffset = start + i * 2;
+            if (byteOffset + 2 > view.byteLength) {
+                fail(`indices accessor ${accessorIndex}: out of bounds at index ${i}`);
+            }
+            out[i] = src[byteOffset / 2];
+        }
+    }
+    else if (accessor.componentType === 5125) {
+        const src = new Uint32Array(view);
+        for (let i = 0; i < accessor.count; i++) {
+            const byteOffset = start + i * 4;
+            if (byteOffset + 4 > view.byteLength) {
+                fail(`indices accessor ${accessorIndex}: out of bounds at index ${i}`);
+            }
+            out[i] = src[byteOffset / 4];
+        }
+    }
+    else {
+        fail(`indices accessor ${accessorIndex}: unsupported componentType ${accessor.componentType} (need 5123 or 5125)`);
+    }
+    return out;
+}
+function computeFlatNormals(positions, indices) {
+    const normals = new Float32Array(positions.length);
+    for (let t = 0; t + 2 < indices.length; t += 3) {
+        const a = indices[t] * 3;
+        const b = indices[t + 1] * 3;
+        const c = indices[t + 2] * 3;
+        const ab = [
+            positions[b] - positions[a],
+            positions[b + 1] - positions[a + 1],
+            positions[b + 2] - positions[a + 2],
+        ];
+        const ac = [
+            positions[c] - positions[a],
+            positions[c + 1] - positions[a + 1],
+            positions[c + 2] - positions[a + 2],
+        ];
+        const n = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        const len = Math.hypot(n[0], n[1], n[2]);
+        const unit = len > 0 ? [n[0] / len, n[1] / len, n[2] / len] : [0, 0, 0];
+        for (const idx of [a, b, c]) {
+            normals[idx] = unit[0];
+            normals[idx + 1] = unit[1];
+            normals[idx + 2] = unit[2];
+        }
+    }
+    return normals;
+}
+function textureRef(doc, index, texCoord) {
+    const tex = doc.textures?.[index];
+    if (!tex)
+        fail(`texture ${index} not found`);
+    return {
+        index,
+        texCoord: texCoord ?? 0,
+        ...(tex.sampler !== undefined ? { sampler: tex.sampler } : {}),
+        ...(tex.source !== undefined ? { image: tex.source } : {}),
+    };
+}
+function materialFromDoc(doc, index) {
+    const def = {
+        baseColorFactor: [1, 1, 1, 1],
+        metallicFactor: 1,
+        roughnessFactor: 1,
+        alphaMode: "OPAQUE",
+        alphaCutoff: 0.5,
+        doubleSided: false,
+        emissiveFactor: [0, 0, 0],
+        normalScale: 1,
+        occlusionStrength: 1,
+        textures: {},
+    };
+    if (index === undefined)
+        return def;
+    const mat = doc.materials?.[index];
+    if (!mat)
+        fail(`material ${index} not found`);
+    const pbr = mat.pbrMetallicRoughness;
+    const factor = pbr?.baseColorFactor;
+    const emissive = mat.emissiveFactor;
+    return {
+        baseColorFactor: factor && factor.length >= 4
+            ? [factor[0], factor[1], factor[2], factor[3]]
+            : def.baseColorFactor,
+        metallicFactor: pbr?.metallicFactor ?? 1,
+        roughnessFactor: pbr?.roughnessFactor ?? 1,
+        alphaMode: mat.alphaMode ?? "OPAQUE",
+        alphaCutoff: mat.alphaCutoff ?? 0.5,
+        doubleSided: mat.doubleSided ?? false,
+        emissiveFactor: emissive && emissive.length >= 3
+            ? [emissive[0], emissive[1], emissive[2]]
+            : def.emissiveFactor,
+        normalScale: mat.normalTexture?.scale ?? 1,
+        occlusionStrength: mat.occlusionTexture?.strength ?? 1,
+        textures: {
+            ...(pbr?.baseColorTexture
+                ? {
+                    baseColor: textureRef(doc, pbr.baseColorTexture.index, pbr.baseColorTexture.texCoord),
+                }
+                : {}),
+            ...(pbr?.metallicRoughnessTexture
+                ? {
+                    metallicRoughness: textureRef(doc, pbr.metallicRoughnessTexture.index, pbr.metallicRoughnessTexture.texCoord),
+                }
+                : {}),
+            ...(mat.normalTexture
+                ? {
+                    normal: textureRef(doc, mat.normalTexture.index, mat.normalTexture.texCoord),
+                }
+                : {}),
+            ...(mat.emissiveTexture
+                ? {
+                    emissive: textureRef(doc, mat.emissiveTexture.index, mat.emissiveTexture.texCoord),
+                }
+                : {}),
+            ...(mat.occlusionTexture
+                ? {
+                    occlusion: textureRef(doc, mat.occlusionTexture.index, mat.occlusionTexture.texCoord),
+                }
+                : {}),
+        },
+        ...(mat.name !== undefined ? { name: mat.name } : {}),
+    };
+}
+function parseSamplers(doc) {
+    return (doc.samplers ?? []).map((s) => ({
+        wrapS: s.wrapS ?? 10497,
+        wrapT: s.wrapT ?? 10497,
+        magFilter: s.magFilter ?? 9729,
+        minFilter: s.minFilter ?? 9987,
+    }));
+}
+function boundsFromPositions(positions) {
+    const points = [];
+    for (let i = 0; i < positions.length; i += 3) {
+        points.push([positions[i], positions[i + 1], positions[i + 2]]);
+    }
+    return aabbFromPoints(points);
+}
+function buildPrimitive(doc, buffers, meshIndex, primitiveIndex, primitive, nodeIndex, node, transform, worldMatrix, warnings) {
+    const mesh = doc.meshes?.[meshIndex];
+    if (!mesh)
+        fail(`mesh ${meshIndex} not found`);
+    if (primitive.mode !== undefined && primitive.mode !== 4) {
+        fail(`mesh ${meshIndex} primitive ${primitiveIndex}: mode ${primitive.mode} is not TRIANGLES (4) — only triangles are imported`);
+    }
+    const positionAccessor = primitive.attributes.POSITION;
+    if (positionAccessor === undefined)
+        fail(`mesh ${meshIndex} primitive ${primitiveIndex} has no POSITION attribute`);
+    let positions;
+    positions = readAccessorVec(doc, buffers, positionAccessor).data;
+    const vertexCount = positions.length / 3;
+    let indices;
+    if (primitive.indices !== undefined) {
+        indices = readIndices(doc, buffers, primitive.indices);
+        if (indices.length % 3 !== 0) {
+            fail(`indexed primitive has ${indices.length} indices (not a multiple of 3)`);
+        }
+    }
+    else {
+        indices = new Uint32Array(vertexCount);
+        for (let i = 0; i < vertexCount; i++)
+            indices[i] = i;
+        if (vertexCount % 3 !== 0) {
+            fail(`non-indexed primitive has ${vertexCount} vertices (not a multiple of 3)`);
+        }
+    }
+    let normals;
+    const normalAccessor = primitive.attributes.NORMAL;
+    if (normalAccessor !== undefined) {
+        normals = readAccessorVec(doc, buffers, normalAccessor).data;
+        if (normals.length !== positions.length) {
+            fail("NORMAL count does not match POSITION count");
+        }
+    }
+    else {
+        normals = computeFlatNormals(positions, indices);
+        warnings.push(`mesh ${meshIndex} primitive ${primitiveIndex}: no NORMAL accessor — flat face normals computed`);
+    }
+    let uvs = null;
+    const uvAccessor = primitive.attributes.TEXCOORD_0;
+    if (uvAccessor !== undefined) {
+        uvs = readAccessorVec(doc, buffers, uvAccessor).data;
+        if (uvs.length !== vertexCount * 2) {
+            fail("TEXCOORD_0 count does not match POSITION count");
+        }
+    }
+    let extraTexcoordSets = 0;
+    for (const key of Object.keys(primitive.attributes)) {
+        const m = /^TEXCOORD_(\d+)$/.exec(key);
+        if (m && Number(m[1]) > 0) {
+            extraTexcoordSets++;
+            warnings.push(`mesh ${meshIndex} primitive ${primitiveIndex}: ${key} parsed (count only) — only TEXCOORD_0 is used`);
+        }
+    }
+    for (const key of Object.keys(primitive.attributes)) {
+        if (key !== "POSITION" &&
+            key !== "NORMAL" &&
+            key !== "TANGENT" &&
+            !key.startsWith("TEXCOORD_")) {
+            warnings.push(`mesh ${meshIndex} primitive ${primitiveIndex}: unsupported attribute ${key} skipped`);
+        }
+    }
+    if (primitive.targets) {
+        warnings.push(`mesh ${meshIndex} primitive ${primitiveIndex}: ${Object.keys(primitive.targets).length} morph target(s) skipped (morphs unsupported)`);
+    }
+    let tangents;
+    let tangentSource;
+    const tangentAccessor = primitive.attributes.TANGENT;
+    if (tangentAccessor !== undefined) {
+        const read = readAccessorVec(doc, buffers, tangentAccessor);
+        if (read.components !== 4) {
+            fail(`TANGENT accessor must be VEC4, got ${read.components}`);
+        }
+        tangents = read.data;
+        tangentSource = "accessor";
+    }
+    else {
+        tangents = computeGeneratedTangents(positions, normals, uvs, indices);
+        tangentSource = "generated";
+    }
+    const bounds = boundsFromPositions(positions);
+    return {
+        geometry: {
+            positions,
+            normals,
+            uvs: uvs ?? new Float32Array(vertexCount * 2),
+            indices,
+            vertexCount,
+            triangleCount: indices.length / 3,
+        },
+        material: materialFromDoc(doc, primitive.material),
+        tangents,
+        tangentSource,
+        name: mesh.name ?? node.name ?? `mesh_${meshIndex}`,
+        nodeIndex,
+        meshIndex,
+        primitiveIndex,
+        transform,
+        worldMatrix,
+        bounds,
+        worldBounds: transformAABB(bounds, worldMatrix),
+        extraTexcoordSets,
+    };
+}
+/**
+ * Import every mesh / primitive of the selected scene (#259).
+ * `externalBuffers` supplies non-URI buffers by index; embedded
+ * base64 buffers need none. Scene selection honoured via `doc.scene`.
+ */
+export function importGltfScene(jsonText, externalBuffers = {}) {
+    const doc = parseGltfJson(jsonText);
+    const buffers = resolveBuffers(doc, externalBuffers);
+    const warnings = [];
+    for (const ext of doc.extensionsUsed ?? []) {
+        warnings.push(`extension "${ext}" used but not implemented (reported, not applied)`);
+    }
+    const sceneIndex = doc.scene ?? 0;
+    const scene = doc.scenes?.[sceneIndex];
+    const rootIds = scene?.nodes ?? [];
+    if (rootIds.length === 0 && doc.nodes) {
+        doc.nodes.forEach((node, i) => {
+            if (node.mesh !== undefined)
+                rootIds.push(i);
+        });
+        if (rootIds.length > 0) {
+            warnings.push(`scene ${sceneIndex} has no nodes — falling back to all mesh-bearing nodes`);
+        }
+    }
+    const meshes = [];
+    const visited = new Set();
+    const visit = (nodeIndex, parentWorld) => {
+        if (visited.has(nodeIndex)) {
+            warnings.push(`node ${nodeIndex} visited twice — cycle or shared child, skipped`);
+            return;
+        }
+        visited.add(nodeIndex);
+        const node = doc.nodes?.[nodeIndex];
+        if (!node) {
+            warnings.push(`node ${nodeIndex} not found — skipped`);
+            return;
+        }
+        const { matrix, transform } = localMatrix(node, nodeIndex, warnings);
+        const worldMatrix = mat4Multiply(parentWorld, matrix);
+        if (node.skin !== undefined) {
+            warnings.push(`node ${nodeIndex} references skin ${node.skin} — skinning unsupported, joints ignored`);
+        }
+        if (node.mesh !== undefined) {
+            const mesh = doc.meshes?.[node.mesh];
+            if (!mesh)
+                fail(`mesh ${node.mesh} not found`);
+            if (mesh.primitives.length === 0) {
+                warnings.push(`mesh ${node.mesh} has no primitives — skipped`);
+            }
+            mesh.primitives.forEach((primitive, primitiveIndex) => {
+                meshes.push(buildPrimitive(doc, buffers, node.mesh, primitiveIndex, primitive, nodeIndex, node, transform, worldMatrix, warnings));
+            });
+        }
+        for (const child of node.children ?? []) {
+            visit(child, worldMatrix);
+        }
+    };
+    for (const root of rootIds)
+        visit(root, mat4Identity());
+    let sceneBounds;
+    if (meshes.length > 0) {
+        const points = [];
+        for (const m of meshes) {
+            for (const x of [m.worldBounds.min[0], m.worldBounds.max[0]]) {
+                for (const y of [m.worldBounds.min[1], m.worldBounds.max[1]]) {
+                    for (const z of [m.worldBounds.min[2], m.worldBounds.max[2]]) {
+                        points.push([x, y, z]);
+                    }
+                }
+            }
+        }
+        sceneBounds = aabbFromPoints(points);
+    }
+    return {
+        meshes,
+        sceneIndex,
+        counts: {
+            nodes: doc.nodes?.length ?? 0,
+            meshes: doc.meshes?.length ?? 0,
+            primitives: (doc.meshes ?? []).reduce((n, m) => n + m.primitives.length, 0),
+            materials: doc.materials?.length ?? 0,
+            textures: doc.textures?.length ?? 0,
+            samplers: doc.samplers?.length ?? 0,
+            images: doc.images?.length ?? 0,
+        },
+        warnings,
+        samplers: parseSamplers(doc),
+        ...(sceneBounds ? { bounds: sceneBounds } : {}),
+    };
+}
+/**
+ * Import the first mesh / first primitive of a glTF 2.0 document
+ * (original #40 entry point; full scene via `importGltfScene`).
+ * `externalBuffers` supplies non-URI buffers by index (e.g. a `.bin`
+ * file read with `fs` / `fetch`); embedded base64 buffers need none.
+ */
+export function importGltf(jsonText, externalBuffers = {}) {
+    const scene = importGltfScene(jsonText, externalBuffers);
+    const first = scene.meshes[0];
+    if (!first)
+        fail("no node with a mesh found in the scene");
+    return {
+        geometry: first.geometry,
+        material: first.material,
+        name: first.name,
+        transform: first.transform,
+    };
+}
+
+// ---- packages/engine/src/proxies.ts ----
+// biome-ignore-all lint/style/noNonNullAssertion: typed-array / bounds reads are in-bounds by construction
+/**
+ * Sponza shared proxy-box set (#264): ONE authored set of axis-aligned
+ * boxes serving two consumers, with no twin sets to drift:
+ *
+ *   - GI capture: `packages/engine/src/gi.ts` `createGIProbeGrid` /
+ *     `refreshCapture` take `GIBox[]` — `SPONZA_PROXIES` is already
+ *     `GIBox`-shaped, so it feeds capture directly (`toGIBoxes`).
+ *   - Physics: `packages/physics/src/proxies.ts` `addProxyColliders`
+ *     converts the same `{min, max}` corners into Rapier fixed box
+ *     colliders (centre + full extents) — same data, same transforms.
+ *
+ * Layout (y up, metres, hall x[-10,10] z[-8,8] height 6 — authored
+ * for the Intel CC-BY derivative, #263; the Khronos asset is never
+ * an input): floor + ceiling slabs, four walls (north wall split
+ * around a 3 m doorway with a lintel above it), a six-pier arcade
+ * row at z[-2.3,-1.7] with arch lintels bridging adjacent piers
+ * (the middle nave crossing stays open), south steps + podium, and
+ * two pedestals. Openings stay open in both consumers: no proxy
+ * walls off the doorway or the arcade gaps.
+ *
+ * Dynamic crates are NOT part of this set: they receive GI but do
+ * not contribute to capture until `refreshCapture` is called with
+ * an updated set (stated behaviour, gi.ts header). Debug-draw uses
+ * `proxyDebugGeometry` — render it only behind the debug toggle;
+ * proxies are invisible in the normal render.
+ */
+
+const stone = [0.6, 0.57, 0.52];
+const wall = [0.72, 0.66, 0.55];
+const dark = [0.48, 0.45, 0.42];
+function box(name, role, min, max, albedo) {
+    return { name, role, min, max, albedo };
+}
+/** The one shared Sponza proxy set (23 boxes). Frozen: authoring only. */
+export const SPONZA_PROXIES = Object.freeze([
+    // Envelope
+    box("floor", "floor", [-10, -0.2, -8], [10, 0, 8], stone),
+    box("ceiling", "ceiling", [-10, 6, -8], [10, 6.2, 8], wall),
+    box("west-wall", "wall", [-10, 0, -8], [-9.8, 6, 8], wall),
+    box("east-wall", "wall", [9.8, 0, -8], [10, 6, 8], wall),
+    box("south-wall", "wall", [-10, 0, -8], [10, 6, -7.8], wall),
+    // North wall split around the doorway (gap x[-1.5,1.5], headroom y<3)
+    box("north-wall-west", "wall", [-10, 0, 7.8], [-1.5, 6, 8], wall),
+    box("north-wall-east", "wall", [1.5, 0, 7.8], [10, 6, 8], wall),
+    box("doorway-lintel", "lintel", [-1.5, 3, 7.8], [1.5, 6, 8], wall),
+    // Arcade row: six piers, arch lintels between adjacent pairs only.
+    // The middle crossing between piers at x=-2 and x=2 stays open.
+    ...[-6, -4, -2, 2, 4, 6].map((c, i) => box(`pier-${i + 1}`, "pier", [c - 0.3, 0, -2.3], [c + 0.3, 4.2, -1.7], stone)),
+    ...[
+        [-6, -4],
+        [-4, -2],
+        [2, 4],
+        [4, 6],
+    ].map(([a, b], i) => box(`arch-${i + 1}`, "arch", [a + 0.3, 4.2, -2.3], [b - 0.3, 4.8, -1.7], stone)),
+    // South steps ascending to the podium (tops 0.3 / 0.6 / 1.0)
+    box("steps-low", "steps", [-3, 0, -5.5], [3, 0.3, -4.5], stone),
+    box("steps-mid", "steps", [-3, 0, -6.5], [3, 0.6, -5.5], stone),
+    box("podium", "steps", [-3, 0, -7.5], [3, 1.0, -6.5], dark),
+    // Freestanding pedestals
+    box("pedestal-west", "pedestal", [-4.5, 0, -0.6], [-3.5, 1.0, 0.4], dark),
+    box("pedestal-east", "pedestal", [3.5, 0, -0.6], [4.5, 1.0, 0.4], dark),
+]);
+/** Declared scene bounds for coverage reporting (interior of the hall). */
+export const SPONZA_SCENE_BOUNDS = {
+    min: [-10, 0, -8],
+    max: [10, 6, 8],
+};
+/** GI consumer entry point: the same array objects, as `GIBox[]`. */
+export function toGIBoxes(boxes) {
+    return boxes.slice();
+}
+/** Union bounds of a box set (min of mins, max of maxes). */
+export function proxyUnionBounds(boxes) {
+    if (boxes.length === 0)
+        throw new RangeError("proxyUnionBounds: no boxes");
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (const b of boxes) {
+        for (let i = 0; i < 3; i++) {
+            min[i] = Math.min(min[i], b.min[i]);
+            max[i] = Math.max(max[i], b.max[i]);
+        }
+    }
+    return { min, max };
+}
+/** True when `p` lies inside (or on) any proxy box. */
+export function proxyContains(boxes, p) {
+    return boxes.some((b) => p[0] >= b.min[0] &&
+        p[0] <= b.max[0] &&
+        p[1] >= b.min[1] &&
+        p[1] <= b.max[1] &&
+        p[2] >= b.min[2] &&
+        p[2] <= b.max[2]);
+}
+/**
+ * Coverage report: count, union vs scene bounds, and surface coverage
+ * of the scene-bounds envelope, plus per-role volumes and opening
+ * probes. Openings (doorway, arcade gaps) are legitimately uncovered
+ * on the surface grid — the report names them, it does not hide them.
+ * A volume-centre grid is degenerate for this set (thin shell, mostly
+ * air), so the primary measure is surface, not volume.
+ */
+export function proxyCoverageReport(boxes, divisions = 8) {
+    const { min, max } = SPONZA_SCENE_BOUNDS;
+    // Six envelope faces: [normal axis, at-min?, tangential axes].
+    // Points sit exactly on the face coordinate; proxyContains is
+    // boundary-inclusive, so a 0.2 m slab touching the face covers it.
+    const faces = [
+        { axis: 1, atMin: true, axes: [0, 2] },
+        { axis: 1, atMin: false, axes: [0, 2] },
+        { axis: 0, atMin: true, axes: [1, 2] },
+        { axis: 0, atMin: false, axes: [1, 2] },
+        { axis: 2, atMin: true, axes: [0, 1] },
+        { axis: 2, atMin: false, axes: [0, 1] },
+    ];
+    let uncovered = 0;
+    let total = 0;
+    let largest = null;
+    let largestCells = 0;
+    for (const face of faces) {
+        // 2D grid over this face; flood-fill uncovered cells (4-neighbour).
+        const inside = new Uint8Array(divisions * divisions);
+        for (let a = 0; a < divisions; a++) {
+            for (let b = 0; b < divisions; b++) {
+                const p = [0, 0, 0];
+                p[face.axis] = face.atMin ? min[face.axis] : max[face.axis];
+                p[face.axes[0]] =
+                    min[face.axes[0]] +
+                        ((a + 0.5) / divisions) * (max[face.axes[0]] - min[face.axes[0]]);
+                p[face.axes[1]] =
+                    min[face.axes[1]] +
+                        ((b + 0.5) / divisions) * (max[face.axes[1]] - min[face.axes[1]]);
+                total++;
+                if (!proxyContains(boxes, p)) {
+                    inside[a * divisions + b] = 1;
+                    uncovered++;
+                }
+            }
+        }
+        const seen = new Uint8Array(inside.length);
+        for (let start = 0; start < inside.length; start++) {
+            if (!inside[start] || seen[start])
+                continue;
+            const stack = [start];
+            seen[start] = 1;
+            const cells = [];
+            while (stack.length) {
+                const c = stack.pop();
+                cells.push(c);
+                const ca = Math.floor(c / divisions);
+                const cb = c % divisions;
+                for (const [na, nb] of [
+                    [ca - 1, cb],
+                    [ca + 1, cb],
+                    [ca, cb - 1],
+                    [ca, cb + 1],
+                ]) {
+                    if (na < 0 || nb < 0 || na >= divisions || nb >= divisions)
+                        continue;
+                    const nIdx = na * divisions + nb;
+                    if (inside[nIdx] && !seen[nIdx]) {
+                        seen[nIdx] = 1;
+                        stack.push(nIdx);
+                    }
+                }
+            }
+            if (cells.length > largestCells) {
+                largestCells = cells.length;
+                const lo = [Infinity, Infinity, Infinity];
+                const hi = [-Infinity, -Infinity, -Infinity];
+                lo[face.axis] = face.atMin ? min[face.axis] : max[face.axis];
+                hi[face.axis] = face.atMin ? min[face.axis] : max[face.axis];
+                for (const c of cells) {
+                    const ca = Math.floor(c / divisions);
+                    const cb = c % divisions;
+                    const a0 = face.axes[0];
+                    const b0 = face.axes[1];
+                    lo[a0] = Math.min(lo[a0], min[a0] + (ca / divisions) * (max[a0] - min[a0]));
+                    hi[a0] = Math.max(hi[a0], min[a0] + ((ca + 1) / divisions) * (max[a0] - min[a0]));
+                    lo[b0] = Math.min(lo[b0], min[b0] + (cb / divisions) * (max[b0] - min[b0]));
+                    hi[b0] = Math.max(hi[b0], min[b0] + ((cb + 1) / divisions) * (max[b0] - min[b0]));
+                }
+                largest = { min: lo, max: hi };
+            }
+        }
+    }
+    const perRole = [];
+    for (const role of new Set(boxes.map((b) => b.role))) {
+        const group = boxes.filter((b) => b.role === role);
+        perRole.push({
+            role,
+            count: group.length,
+            totalVolume: group.reduce((s, b) => s +
+                (b.max[0] - b.min[0]) * (b.max[1] - b.min[1]) * (b.max[2] - b.min[2]), 0),
+            bounds: proxyUnionBounds(group),
+        });
+    }
+    const probes = [
+        ["doorway", [0, 1.5, 7.9]],
+        ["arcade-gap-1", [-5, 2, -2]],
+        ["arcade-gap-2", [-3, 2, -2]],
+        ["nave-crossing", [0, 2, -2]],
+        ["arcade-gap-3", [3, 2, -2]],
+        ["arcade-gap-4", [5, 2, -2]],
+    ];
+    return {
+        count: boxes.length,
+        unionBounds: proxyUnionBounds(boxes),
+        sceneBounds: SPONZA_SCENE_BOUNDS,
+        uncoveredFraction: uncovered / total,
+        largestUncoveredRegion: largest,
+        perRole,
+        openings: probes.map(([name, point]) => ({
+            name,
+            point,
+            open: !proxyContains(boxes, point),
+        })),
+    };
+}
+/**
+ * Debug-draw geometry: one solid box per proxy, merged (24 vertices /
+ * 12 triangles each, offset by the proxy centre). Render behind a
+ * debug toggle only; normal rendering never draws proxies.
+ */
+export function proxyDebugGeometry(boxes) {
+    const positions = [];
+    const normals = [];
+    const uvs = [];
+    const indices = [];
+    for (const b of boxes) {
+        const w = b.max[0] - b.min[0];
+        const h = b.max[1] - b.min[1];
+        const d = b.max[2] - b.min[2];
+        const g = createBoxGeometry(w, h, d);
+        const cx = (b.min[0] + b.max[0]) / 2;
+        const cy = (b.min[1] + b.max[1]) / 2;
+        const cz = (b.min[2] + b.max[2]) / 2;
+        const base = positions.length / 3;
+        for (let i = 0; i < g.positions.length; i += 3) {
+            positions.push(g.positions[i] + cx, g.positions[i + 1] + cy, g.positions[i + 2] + cz);
+        }
+        for (const v of g.normals)
+            normals.push(v);
+        for (const v of g.uvs)
+            uvs.push(v);
+        for (const idx of g.indices)
+            indices.push(idx + base);
+    }
+    return {
+        positions: Float32Array.from(positions),
+        normals: Float32Array.from(normals),
+        uvs: Float32Array.from(uvs),
+        indices: Uint32Array.from(indices),
+        vertexCount: positions.length / 3,
+        triangleCount: indices.length / 3,
+    };
+}
+
 // ---- packages/engine/src/scene-helpers.ts ----
 /**
  * Scene helpers for demos (#204): math, primitive geometry, gradient
@@ -4805,13 +6196,13 @@ export function scale(x, y, z) {
  * indices, reads pbrMetallicRoughness factors. Returns engine
  * geometry (pos/normal/colour interleaved) + bounds + material.
  */
-function gltfFail(msg) {
+function legacyGltfFail(msg) {
     throw new Error(`gltf: ${msg}`);
 }
-function decodeBase64Uri(uri) {
+function legacyDecodeBase64Uri(uri) {
     const m = /^data:[^,]*;base64,(.*)$/.exec(uri);
     if (!m)
-        gltfFail(`buffer uri is not a base64 data URI: ${uri}`);
+        legacyGltfFail(`buffer uri is not a base64 data URI: ${uri}`);
     const bin = atob(m[1]);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++)
@@ -4820,26 +6211,26 @@ function decodeBase64Uri(uri) {
 }
 async function resolveBuffer(buf, gltfUrl) {
     if (buf.uri === undefined)
-        gltfFail("buffer has no uri (external buffers not supplied)");
+        legacyGltfFail("buffer has no uri (external buffers not supplied)");
     if (buf.uri.startsWith("data:"))
-        return decodeBase64Uri(buf.uri);
+        return legacyDecodeBase64Uri(buf.uri);
     const res = await fetch(new URL(buf.uri, gltfUrl));
     if (!res.ok)
-        gltfFail(`buffer fetch ${buf.uri}: HTTP ${res.status}`);
+        legacyGltfFail(`buffer fetch ${buf.uri}: HTTP ${res.status}`);
     return res.arrayBuffer();
 }
 function accessorStart(doc, buffers, idx) {
     const acc = doc.accessors?.[idx];
     if (!acc)
-        gltfFail(`accessor ${idx} not found`);
+        legacyGltfFail(`accessor ${idx} not found`);
     if (acc.bufferView === undefined)
-        gltfFail(`accessor ${idx} has no bufferView`);
+        legacyGltfFail(`accessor ${idx} has no bufferView`);
     const bv = doc.bufferViews?.[acc.bufferView];
     if (!bv)
-        gltfFail(`bufferView ${acc.bufferView} not found`);
+        legacyGltfFail(`bufferView ${acc.bufferView} not found`);
     const buffer = buffers[bv.buffer];
     if (!buffer)
-        gltfFail(`buffer ${bv.buffer} not resolved`);
+        legacyGltfFail(`buffer ${bv.buffer} not resolved`);
     return {
         view: new DataView(buffer),
         start: (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0),
@@ -4847,48 +6238,48 @@ function accessorStart(doc, buffers, idx) {
         acc,
     };
 }
-function readFloatVec3(doc, buffers, idx) {
+function legacyReadFloatVec3(doc, buffers, idx) {
     const { view, start, stride, acc } = accessorStart(doc, buffers, idx);
     if (acc.componentType !== 5126 || acc.type !== "VEC3")
-        gltfFail(`accessor ${idx}: expected float32 VEC3, got ${acc.componentType}/${acc.type}`);
+        legacyGltfFail(`accessor ${idx}: expected float32 VEC3, got ${acc.componentType}/${acc.type}`);
     const step = stride > 0 ? stride : 12;
     const out = new Float32Array(acc.count * 3);
     for (let i = 0; i < acc.count; i++) {
         const o = start + i * step;
         if (o + 12 > view.byteLength)
-            gltfFail(`accessor ${idx}: out of bounds at vertex ${i}`);
+            legacyGltfFail(`accessor ${idx}: out of bounds at vertex ${i}`);
         out[i * 3] = view.getFloat32(o, true);
         out[i * 3 + 1] = view.getFloat32(o + 4, true);
         out[i * 3 + 2] = view.getFloat32(o + 8, true);
     }
     return out;
 }
-function readIndices(doc, buffers, idx) {
+function legacyReadIndices(doc, buffers, idx) {
     const { view, start, acc } = accessorStart(doc, buffers, idx);
     if (acc.type !== "SCALAR")
-        gltfFail(`indices accessor ${idx}: expected SCALAR, got ${acc.type}`);
+        legacyGltfFail(`indices accessor ${idx}: expected SCALAR, got ${acc.type}`);
     const out = new Uint32Array(acc.count);
     if (acc.componentType === 5123) {
         for (let i = 0; i < acc.count; i++) {
             if (start + i * 2 + 2 > view.byteLength)
-                gltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
+                legacyGltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
             out[i] = view.getUint16(start + i * 2, true);
         }
     }
     else if (acc.componentType === 5125) {
         for (let i = 0; i < acc.count; i++) {
             if (start + i * 4 + 4 > view.byteLength)
-                gltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
+                legacyGltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
             out[i] = view.getUint32(start + i * 4, true);
         }
     }
     else
-        gltfFail(`indices accessor ${idx}: unsupported componentType ${acc.componentType}`);
+        legacyGltfFail(`indices accessor ${idx}: unsupported componentType ${acc.componentType}`);
     return out;
 }
 function parseGltfMesh(doc, buffers) {
     if (doc.asset?.version !== "2.0")
-        gltfFail(`unsupported glTF version ${doc.asset?.version ?? "(missing)"}`);
+        legacyGltfFail(`unsupported glTF version ${doc.asset?.version ?? "(missing)"}`);
     const scene = doc.scenes?.[doc.scene ?? 0];
     const roots = scene?.nodes ??
         (doc.nodes
@@ -4915,29 +6306,29 @@ function parseGltfMesh(doc, buffers) {
             queue.push(...n.children);
     }
     if (!node)
-        gltfFail("no node with a mesh found in the scene");
+        legacyGltfFail("no node with a mesh found in the scene");
     const mesh = doc.meshes?.[meshIndex];
     if (!mesh?.primitives?.length)
-        gltfFail(`mesh ${meshIndex} has no primitives`);
+        legacyGltfFail(`mesh ${meshIndex} has no primitives`);
     const prim = mesh.primitives[0];
     if (prim.attributes.POSITION === undefined)
-        gltfFail("primitive has no POSITION attribute");
-    const positions = readFloatVec3(doc, buffers, prim.attributes.POSITION);
+        legacyGltfFail("primitive has no POSITION attribute");
+    const positions = legacyReadFloatVec3(doc, buffers, prim.attributes.POSITION);
     const vertexCount = positions.length / 3;
     let normals;
     if (prim.attributes.NORMAL !== undefined) {
-        normals = readFloatVec3(doc, buffers, prim.attributes.NORMAL);
+        normals = legacyReadFloatVec3(doc, buffers, prim.attributes.NORMAL);
         if (normals.length !== positions.length)
-            gltfFail("NORMAL count does not match POSITION count");
+            legacyGltfFail("NORMAL count does not match POSITION count");
     }
     else {
         normals = new Float32Array(positions.length); // flat fallback not needed for Suzanne (has NORMAL); zero normals keep stride valid
     }
     let indices;
     if (prim.indices !== undefined) {
-        indices = readIndices(doc, buffers, prim.indices);
+        indices = legacyReadIndices(doc, buffers, prim.indices);
         if (indices.length % 3 !== 0)
-            gltfFail(`indexed primitive has ${indices.length} indices (not a multiple of 3)`);
+            legacyGltfFail(`indexed primitive has ${indices.length} indices (not a multiple of 3)`);
     }
     else {
         indices = new Uint32Array(vertexCount);
