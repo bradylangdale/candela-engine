@@ -11,7 +11,7 @@
 <body>
 <h1>Candela #265 — Sponza (dynamic GI + physics playground)</h1>
 <p id="lane">Loading…</p>
-<p id="assetNote">Asset: the 135 MB CC-BY derivative is gitignored (GitHub release <code>sponza-derivative-v1</code>, not bundled with the site). Stage it with <code>node scripts/sponza-check.mjs</code> — it downloads and unzips the release into <code>apps/web/sponza/</code> — then reload. Without staging, this page shows a visible error, never a blank canvas.</p>
+<p id="assetNote">Asset: the 135 MB CC-BY derivative is gitignored (GitHub release <code>sponza-derivative-v1</code>). On the docs site it is staged from that pinned release at build time (#302); locally, stage it with <code>node scripts/sponza-check.mjs</code> — it downloads and unzips the release into <code>apps/web/sponza/</code> — then reload. Without staging, this page shows a visible error, never a blank canvas.</p>
 <p id="degraded" role="status"></p>
 <div id="status" role="status">Stage: asset fetch</div>
 <progress id="bar" max="100" value="0"></progress>
@@ -44,7 +44,7 @@ label{display:flex;gap:.4rem;align-items:center}
 @media (max-width:700px){#controls{flex-direction:column;align-items:flex-start}}
 </style>
 <script type="module">
-import { createEngineRenderer, multiply, perspective, lookAt, ortho, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS } from './engine.js';
+import { createEngineRenderer, multiply, perspective, lookAt, ortho, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS } from './engine.js';
 import { PhysicsWorld } from './physics.js';
 
 const out = document.querySelector('#out');
@@ -70,6 +70,8 @@ function showError(msg) {
   statusEl.appendChild(document.createTextNode(' '));
   statusEl.appendChild(btn);
   window.__sponzaReport = { ok: false, lane: api, error: msg };
+  window.__candela = { ok: false, frame: 0, api, lane: api, error: msg };
+  log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
 }
 
 async function decodeTexture(doc, texRef, assetBase) {
@@ -124,6 +126,22 @@ async function main() {
   stage('glTF parse', 30);
   const scene = importGltfScene(JSON.stringify(doc), { 0: bin });
   if (!scene.meshes.length) { showError('no primitives in asset'); return; }
+  // #265 deferred leg — mesh alignment: world union of the derivative
+  // vs the authored hall bounds (20x16x6, SPONZA_SCENE_BOUNDS). The
+  // derivative is a 3-floor building; overhang is reported per axis
+  // (positive = mesh extends past the authored envelope), not hidden.
+  const round3 = (v) => Math.round(v * 1000) / 1000;
+  const meshBounds = scene.bounds
+    ? { min: scene.bounds.min.map(round3), max: scene.bounds.max.map(round3) } : null;
+  const alignment = meshBounds
+    ? { min: meshBounds.min.map((v, i) => round3(SPONZA_SCENE_BOUNDS.min[i] - v)),
+        max: meshBounds.max.map((v, i) => round3(v - SPONZA_SCENE_BOUNDS.max[i])) } : null;
+  // #265 deferred leg — proxy coverage vs mesh: envelope surface
+  // coverage of the same proxy set the GI/physics consume.
+  const coverage = (() => { const r = proxyCoverageReport(SPONZA_PROXIES);
+    return { count: r.count, uncoveredFraction: r.uncoveredFraction,
+      largestUncoveredRegion: r.largestUncoveredRegion,
+      unionBounds: { min: r.unionBounds.min.map(round3), max: r.unionBounds.max.map(round3) } }; })();
   stage('texture upload', 45);
   const texCache = new Map();
   let textureFailures = 0;
@@ -314,7 +332,12 @@ async function main() {
   const giEl = document.querySelector('#giToggle'); const wasGi = giEl.checked;
   const shadowEl = document.querySelector('#shadowToggle'); const wasShadow = shadowEl.checked;
   try {
-    // GI delta: render GI on vs off, mean luminance over the frame.
+    // GI relight at demo probe settings: one update() after setLights,
+    // timed via the grid's own updateMs (probes relit, shadow rays).
+    const tRelight = performance.now();
+    gi.setLights([{ position: [lightState.x, lightState.y, lightState.z], color: lightState.color, intensity: lightState.intensity }]);
+    const relightStats = gi.update(1 / 60);
+    const relightMs = relightStats?.updateMs ?? Math.round(performance.now() - tRelight);
     const giOnScene = buildScene();
     let firstStats, proofFrameMs = null;
     const tProof = performance.now();
@@ -372,15 +395,20 @@ async function main() {
       lane: renderer.backend, primitives: scene.meshes.length,
       captureMs, giDelta, shadowDelta, settle, jointRange,
       drawCalls: firstStats?.drawCalls ?? null, triangles: firstStats?.triangles ?? null, frameMs: proofFrameMs,
+      relightMs, probesRelit: relightStats?.probesUpdated ?? null, meshBounds, alignment, coverage,
       error: null,
     };
     log(`sponza report: ${JSON.stringify(window.__sponzaReport)}`);
+    log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
+    window.__candela = { ok: window.__sponzaReport.ok, frame: 1, api, lane: window.__sponzaReport.lane, primitives: window.__sponzaReport.primitives };
   } catch (e) {
     giEl.checked = wasGi; shadowEl.checked = wasShadow;
     // Reset the present gate: a failed proof must still leave a
     // presenting interactive canvas, not a blank one under "Ready".
     renderer.releasePresentGate();
     window.__sponzaReport = { ok: false, lane: api, error: String(e?.message ?? e), primitives: scene.meshes.length, captureMs };
+    log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
+    window.__candela = { ok: false, frame: 0, api, lane: api, error: String(e?.message ?? e) };
     statusEl.textContent = `Proof failed: ${String(e?.message ?? e)} — interactive demo still running`;
   }
   frame();
