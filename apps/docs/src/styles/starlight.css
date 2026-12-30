@@ -1,15 +1,585 @@
-/* Candela Engine Starlight theme — dark is Starlight's base :root (the
- * theme picker follows prefers-color-scheme), warm candela accent. */
-:root {
-  --sl-color-accent-low: #4a2f0b;
-  --sl-color-accent: #f5a524;
-  --sl-color-accent-high: #ffc65c;
-  --sl-color-text-accent: #ffc65c;
+/* Candela Starlight theme (#267).
+ *
+ * Brand: true black, TRAPPIST-1e poster palette as approved in
+ * the mockup — pastel/muted tones (indigo #232a6b, periwinkle
+ * #7d8cff, muted magenta #b83a6e, horizon red #e63a4e, rose
+ * #f2a7c3, cream #f3ead8) on pitch black, red-to-blue gradients,
+ * terminal chrome. No orange, no saturated pink.
+ * Type: JetBrains Mono everywhere at one consistent scale; the only
+ * exception is the giant CANDELA wordmark in condensed poster caps.
+ * No italics anywhere. Both Starlight themes resolve to the same
+ * black palette, so the theme picker never leaves the brand. */
+
+:root,
+:root[data-theme='light'] {
+  --candela-black: #000000;
+  --candela-indigo: #232a6b;
+  --candela-indigo-deep: #000000;
+  --candela-horizon: #e63a4e;
+  --candela-red: #e63a4e;
+  --candela-rose: #f2a7c3;
+  --candela-violet: #6e2a63;
+  --candela-gradient: linear-gradient(92deg, #8ecfff 0%, #7d8cff 30%, #b83a6e 68%, #e63a4e 100%);
+  /* Buttons get a gentler cut of the same ramp: more intermediate
+     stops, softened ends, so small surfaces don't band/jar. */
+  --candela-gradient-btn: linear-gradient(92deg,
+    #7fa8e8 0%, #7d8cff 22%, #8f7fd0 42%, #a86aa8 60%,
+    #b85a84 78%, #c94f66 100%);
+  --candela-gradient-v: linear-gradient(180deg, #000000 0%, #232a6b 34%, #6e2a63 58%, #b83a6e 78%, #e63a4e 100%);
+  --candela-magenta: #b83a6e;
+  --candela-pastel-pink: #f2a7a0;
+  --candela-periwinkle: #7d8cff;
+  --candela-sky: #8ecfff;
+  --candela-paper: #f3ead8;
+  --candela-muted: #c9c3e0;
+  --candela-line: #3d448a;
+
+  --sl-font: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* One consistent type scale (16px base, 1.25 steps). */
+  --sl-text-xs: 0.75rem;
+  --sl-text-sm: 0.875rem;
+  --sl-text-base: 1rem;
+  --sl-text-lg: 1.25rem;
+  --sl-text-xl: 1.5625rem;
+  --sl-text-2xl: 1.953rem;
+  --sl-text-3xl: 2.441rem;
+  --sl-text-4xl: 3.052rem;
+  --sl-text-5xl: 3.815rem;
+  --sl-text-6xl: 4.768rem;
+  --sl-line-height: 1.65;
+  --sl-line-height-headings: 1.2;
+
+  --sl-color-bg: var(--candela-black);
+  --sl-color-bg-nav: var(--candela-black);
+  --sl-color-bg-sidebar: var(--candela-black);
+  --sl-color-bg-inline-code: #000000;
+  --sl-color-bg-accent: var(--candela-magenta);
+  --sl-color-text: var(--candela-paper);
+  --sl-color-text-accent: var(--candela-rose);
+  --sl-color-text-invert: var(--candela-black);
+  --sl-color-accent-low: var(--candela-indigo);
+  --sl-color-accent: var(--candela-red);
+  --sl-color-accent-high: var(--candela-rose);
+  --sl-color-white: var(--candela-paper);
+  --sl-color-gray-1: #e6e1ff;
+  --sl-color-gray-2: var(--candela-muted);
+  --sl-color-gray-3: #8f96c4;
+  --sl-color-gray-4: #5a619e;
+  --sl-color-gray-5: var(--candela-line);
+  --sl-color-gray-6: #000000;
+  --sl-color-gray-7: #000000;
+  --sl-color-black: var(--candela-black);
+  --sl-color-hairline: var(--candela-line);
+  --sl-color-hairline-light: var(--candela-line);
+  --sl-color-hairline-shade: #000000;
+  --sl-shadow-sm: none;
+  --sl-shadow-md: none;
+  --sl-shadow-lg: none;
 }
 
-:root[data-theme='light'] {
-  --sl-color-accent-low: #fbe9c7;
-  --sl-color-accent: #9a6203;
-  --sl-color-accent-high: #7a4d01;
-  --sl-color-text-accent: #7a4d01;
+html,
+body {
+  background: var(--candela-black);
+  font-family: var(--sl-font);
+  font-style: normal;
+}
+
+body {
+  /* Room for the fixed tmux-style status bar. */
+  padding-bottom: 2rem;
+}
+
+*,
+*::before,
+*::after {
+  font-style: normal !important;
+}
+
+/* tmux status bar */
+body::after {
+  content: '[candela] 0:home* 1:demos 2:reference 3:github    "One candle. Every bounce."';
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  padding: 0.3rem 0.75rem;
+  background: #000000;
+  border-top: 2px solid transparent;
+  border-image: var(--candela-gradient) 1;
+  color: var(--candela-periwinkle);
+  font-family: var(--sl-font);
+  font-size: var(--sl-text-xs);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* Terminal chrome on the Starlight header */
+header.header {
+  background: var(--candela-black);
+  border-bottom: 1px solid var(--candela-line);
+}
+
+.site-title {
+  font-family: var(--sl-font);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.sl-markdown-content h2 {
+  letter-spacing: 0.01em;
+}
+
+.sl-markdown-content a {
+  color: var(--candela-periwinkle);
+}
+
+.sl-markdown-content a:hover {
+  color: var(--candela-rose);
+}
+
+.sl-markdown-content code {
+  font-family: var(--sl-font-mono);
+  color: var(--candela-rose);
+}
+
+.sl-markdown-content pre,
+.sl-markdown-content textarea {
+  font-family: var(--sl-font-mono);
+}
+
+.sl-markdown-content table {
+  font-size: var(--sl-text-sm);
+}
+
+/* Splash hero: the poster component carries the giant wordmark and
+ * tagline, so Starlight's own hero title/tagline would duplicate
+ * them and push the live scene below the fold. Keep only the action
+ * row, compact, above the poster. */
+.hero {
+  padding-block: 1rem 0;
+}
+
+.hero h1,
+.hero .tagline {
+  display: none;
+}
+
+.hero h1 {
+  font-family: var(--sl-font);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.hero .tagline {
+  color: var(--candela-rose);
+  font-size: var(--sl-text-lg);
+}
+
+.hero .actions a {
+  font-family: var(--sl-font);
+  border-radius: 0;
+  border: 1px solid var(--candela-periwinkle);
+}
+
+.hero .actions a.primary {
+  background: var(--candela-gradient-btn);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+/* ---------- Landing components ---------- */
+
+.candela-poster {
+  position: relative;
+  margin: 1.5rem 0 2.5rem;
+  padding: clamp(1rem, 4vw, 2.5rem);
+  background:
+    radial-gradient(1px 1px at 12% 18%, #ffffff 50%, transparent 51%),
+    radial-gradient(1px 1px at 32% 8%, #cfd6ff 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 58% 14%, #ffffff 50%, transparent 51%),
+    radial-gradient(1px 1px at 76% 6%, #f2a7a0 50%, transparent 51%),
+    radial-gradient(1px 1px at 88% 22%, #ffffff 50%, transparent 51%),
+    radial-gradient(1px 1px at 45% 26%, #aab6ff 50%, transparent 51%),
+    radial-gradient(1px 1px at 5% 42%, #ffffff 50%, transparent 51%),
+    radial-gradient(1px 1px at 94% 48%, #cfd6ff 50%, transparent 51%),
+    linear-gradient(180deg, #000000 0%, var(--candela-indigo) 30%,
+      var(--candela-violet) 52%, var(--candela-magenta) 72%,
+      var(--candela-horizon) 100%);
+  border: 1px solid var(--candela-line);
+  overflow: hidden;
+}
+
+/* Dithered gradient overlay: ordered-dot screen over the poster. */
+.candela-poster::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.55) 1px, transparent 1.4px);
+  background-size: 4px 4px;
+  pointer-events: none;
+}
+
+/* Periwinkle stripe + silhouette framing. */
+.candela-poster::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12%;
+  height: 6px;
+  background: var(--candela-periwinkle);
+  box-shadow:
+    0 18px 0 -2px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.candela-wordmark {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  font-family: 'Bebas Neue', 'Arial Narrow', sans-serif;
+  font-weight: 400;
+  font-size: clamp(4.5rem, 17vw, 11rem);
+  line-height: 0.92;
+  letter-spacing: 0.06em;
+  text-align: center;
+  background: linear-gradient(92deg, var(--candela-sky) 0%,
+    var(--candela-periwinkle) 28%, var(--candela-magenta) 62%,
+    var(--candela-horizon) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 4px 0 rgba(0, 0, 0, 0.85));
+}
+
+.candela-tagline {
+  position: relative;
+  z-index: 1;
+  margin: 0.25rem 0 1.25rem;
+  text-align: center;
+  font-size: var(--sl-text-lg);
+  font-weight: 700;
+  color: var(--candela-paper);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.9);
+}
+
+.candela-silhouette {
+  position: relative;
+  z-index: 1;
+  height: 14px;
+  margin: 0 -1rem;
+  background:
+    linear-gradient(90deg, #000 0 18%, transparent 18% 30%,
+      #000 30% 34%, transparent 34% 66%, #000 66% 70%,
+      transparent 70% 82%, #000 82% 100%);
+}
+
+.candela-terminal {
+  position: relative;
+  z-index: 1;
+  margin: 1rem 0 2rem;
+  background: var(--candela-black);
+  border: 1px solid var(--candela-line);
+  box-shadow: 0 0 0 1px #000, 0 18px 50px rgba(0, 0, 0, 0.8);
+}
+
+.candela-poster .candela-terminal {
+  margin-bottom: 0.5rem;
+}
+
+.candela-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.75rem;
+  background: #000000;
+  border-bottom: 1px solid var(--candela-line);
+  font-size: var(--sl-text-xs);
+  color: var(--candela-muted);
+}
+
+.candela-titlebar .dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.candela-titlebar .dot-r { background: var(--candela-horizon); }
+.candela-titlebar .dot-y { background: var(--candela-periwinkle); }
+.candela-titlebar .dot-g { background: var(--candela-magenta); }
+
+.candela-titlebar .path {
+  margin-left: 0.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.candela-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #000000;
+  touch-action: none;
+}
+
+.candela-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.65rem 0.75rem;
+  border-top: 1px solid var(--candela-line);
+  background: #000000;
+}
+
+.candela-controls button {
+  font-family: var(--sl-font);
+  font-size: var(--sl-text-sm);
+  font-weight: 700;
+  min-height: 40px;
+  padding: 0.45rem 1rem;
+  border: 1px solid var(--candela-periwinkle);
+  border-radius: 0;
+  background: var(--candela-black);
+  color: var(--candela-periwinkle);
+  cursor: pointer;
+}
+
+.candela-controls button[aria-pressed='true'] {
+  background: var(--candela-periwinkle);
+  border-color: var(--candela-periwinkle);
+  color: #000000;
+}
+
+.candela-controls button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.candela-status {
+  font-size: var(--sl-text-sm);
+  color: var(--candela-muted);
+}
+
+.candela-readout {
+  padding: 0.55rem 0.75rem;
+  border-top: 1px solid var(--candela-line);
+  background: #000000;
+  font-size: var(--sl-text-xs);
+  line-height: 1.6;
+  color: var(--candela-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Code boxes: one contained terminal treatment for the Python
+ * editor and the TypeScript listing. The box never widens the
+ * page — long lines scroll inside it on both axes, capped at the
+ * same height — and Starlight's inline-code boxing (background,
+ * padding, gold text) is reset so tokens carry the colour. */
+.candela-terminal {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.candela-terminal code {
+  background: transparent;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.candela-editor-wrap {
+  position: relative;
+  border-top: 1px solid var(--candela-line);
+  background: #000000;
+  min-width: 0;
+}
+
+.candela-editor,
+.candela-editor-highlight,
+.candela-code {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0.85rem;
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-text-sm);
+  line-height: 1.6;
+  tab-size: 2;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.candela-editor-highlight {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--candela-paper);
+}
+
+.candela-editor {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 17rem;
+  min-height: 10rem;
+  max-height: 70vh;
+  border: 0;
+  background: transparent;
+  /* Text itself is transparent: the highlight layer behind shows
+   * through, the caret and selection stay visible. */
+  color: transparent;
+  caret-color: var(--candela-rose);
+  resize: vertical;
+  overflow: auto;
+}
+
+.candela-editor::selection {
+  background: rgba(125, 140, 255, 0.35);
+}
+
+.candela-code {
+  max-width: 100%;
+  max-height: 24rem;
+  overflow: auto;
+  background: #000000;
+  color: var(--candela-paper);
+  border-top: 1px solid var(--candela-line);
+}
+
+.candela-code:focus-visible,
+.candela-editor:focus-visible {
+  outline: 2px solid var(--candela-periwinkle);
+  outline-offset: -2px;
+}
+
+/* Syntax tokens (highlight.js) — pastel poster palette, shared by
+ * the Python editor and the TypeScript listing. */
+.tok-kw { color: var(--candela-pastel-pink); font-weight: 700; }
+.tok-type { color: var(--candela-sky); }
+.tok-str { color: var(--candela-rose); }
+.tok-num { color: var(--candela-red); }
+.tok-fn { color: var(--candela-periwinkle); }
+.tok-prop { color: #d9a7c7; }
+.tok-com { color: #8f96c4; }
+.tok-punct { color: var(--candela-muted); }
+
+.candela-output {
+  margin: 0;
+  padding: 0.65rem 0.85rem;
+  border-top: 1px solid var(--candela-line);
+  border-left: 3px solid var(--candela-red);
+  background: #000000;
+  color: var(--candela-rose);
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-text-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.candela-output.error {
+  border-left-color: var(--candela-horizon);
+  color: #f2a7c3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.candela-terminal label.candela-readout {
+  display: block;
+}
+
+/* Labelled code blocks (Python editor + TypeScript listing share
+ * one terminal treatment) and camera hints on every demo. */
+.candela-code-label {
+  display: block;
+  padding: 0.55rem 0.75rem;
+  border-top: 1px solid var(--candela-line);
+  background: #000000;
+  color: var(--candela-rose);
+  font-size: var(--sl-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.candela-hint {
+  color: var(--candela-muted);
+  font-size: var(--sl-text-xs);
+}
+.candela-canvas:focus-visible {
+  outline: 2px solid var(--candela-periwinkle);
+  outline-offset: -2px;
+}
+
+/* Python editor affordance: unmistakably editable. */
+.candela-editable-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.candela-edit-badge {
+  padding: 0.15rem 0.55rem;
+  border: 1px solid transparent;
+  background: var(--candela-gradient-btn);
+  color: #ffffff;
+  letter-spacing: 0.04em;
+}
+.candela-editor-wrap {
+  border-top: 2px solid transparent;
+  border-image: var(--candela-gradient) 1;
+  box-shadow: inset 0 0 0 1px rgba(184, 58, 110, 0.45);
+}
+.candela-editor { cursor: text; }
+.candela-controls button.candela-run {
+  background: var(--candela-gradient-btn);
+  border-color: transparent;
+  color: #ffffff;
+  padding-inline: 1.4rem;
+}
+
+/* Red-to-blue gradient system on pitch black (#287 feedback). */
+.sl-markdown-content h2 {
+  background: var(--candela-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  width: fit-content;
+}
+.candela-controls button[aria-pressed='true'] {
+  background: var(--candela-gradient-btn);
+  border-color: transparent;
+  color: #ffffff;
+}
+.candela-terminal {
+  border-top: 2px solid transparent;
+  border-image: var(--candela-gradient) 1;
+}
+header.header {
+  border-bottom: 2px solid transparent;
+  border-image: var(--candela-gradient) 1;
 }

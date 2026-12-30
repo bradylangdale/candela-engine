@@ -185,10 +185,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: npm install --no-save --no-package-lock puppeteer-core pngjs
+      - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
       - run: |
           wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
@@ -211,6 +216,13 @@ jobs:
           cat sponza-check.json
           node scripts/sponza-check.mjs --profile webgpu-vulkan --out sponza-check-webgpu.json
           cat sponza-check-webgpu.json
+      # #267: landing gate — build the docs site, then prove the
+      # homepage live embeds (hero GI/shadows, Python-first, drag
+      # orbits) in Chrome. pngjs already installed above.
+      - run: |
+          python3 scripts/build-docs.py --out _site
+          node scripts/landing-check.mjs --site _site --out landing-check.json --screenshot landing.png
+          cat landing-check.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -222,6 +234,8 @@ jobs:
             cornell-box-check.json
             sponza-check.json
             sponza-check-webgpu.json
+            landing-check.json
+            landing.png
           if-no-files-found: warn
           retention-days: 14
 

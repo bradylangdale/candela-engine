@@ -1,0 +1,199 @@
+---
+/**
+ * Live TypeScript example (#267): the code block under the canvas
+ * is extracted from README.md by sync-content.mjs and the canvas
+ * runs that exact scene — engine submission layer + Rapier
+ * PhysicsWorld from the sibling engine.js/physics.js artifacts,
+ * point-light shadow map (#250) on the orbiting point source. The box
+ * drops tilted with spin, tumbles, settles, and casts a moving
+ * shadow; Drop again re-runs it. Drag-orbit / pinch-zoom camera.
+ * Pauses offscreen.
+ */
+import { highlightCode } from './highlight.js';
+
+interface Props {
+  code: string;
+}
+const { code } = Astro.props;
+const highlighted = highlightCode(code.replace(/\n$/, ''), 'ts');
+---
+
+<div class="candela-terminal" data-candela-typescript>
+  <div class="candela-titlebar">
+    <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
+    <span class="path">scene.ts</span>
+  </div>
+  <canvas class="candela-canvas" width="960" height="540"
+    aria-label="Live tumbling box: TypeScript scene on the engine renderer and Rapier physics"></canvas>
+  <div class="candela-controls">
+    <button type="button" data-drop>Drop it again</button>
+    <button type="button" data-add>Add a box</button>
+    <span class="candela-hint">drag to orbit · pinch / ctrl+wheel to zoom</span>
+    <span class="candela-status" data-status role="status">loading engine…</span>
+  </div>
+  <div class="candela-readout" data-readout></div>
+  <span class="candela-code-label">scene.ts — TypeScript, same scene as above</span>
+  <pre class="candela-code" data-ts-code tabindex="0"
+    aria-label="TypeScript scene code"><code set:html={highlighted}></code></pre>
+</div>
+
+<script>
+  // @ts-nocheck — runtime engine artifacts are untyped JS siblings.
+  import {
+    albedoCube, dragOrbit, FLOOR_ALBEDO, loadEngine, loadPhysics, makeSceneGI,
+    orbitCamera, publishLanding, randomGradientColor, shadowOpts,
+    visibleLoop,
+  } from './landing-runtime.js';
+
+  const root = document.querySelector('[data-candela-typescript]');
+  if (root) {
+    const canvas = root.querySelector('canvas');
+    const statusEl = root.querySelector('[data-status]');
+    const readoutEl = root.querySelector('[data-readout]');
+    const cam = dragOrbit(canvas, { yaw: 0.7, pitch: 0.42, dist: 1 }, 1.4);
+
+    try {
+      const [engine, physics] = await Promise.all([
+        loadEngine(), loadPhysics(),
+      ]);
+      const renderer = await engine.createEngineRenderer(
+        canvas, { api: 'webgl2' });
+      const world = new physics.PhysicsWorld({ gravity: [0, -9.81, 0] });
+      const boxGeometry = albedoCube(engine);
+      const ground = engine.groundGeometry();
+
+      let mainId = null;
+      let extraIds = [];
+      let dropCount = 0;
+      let addCycle = 0;
+      const boxColors = new Map();
+      const sceneGI = makeSceneGI(engine,
+        { position: [3, 2.4, 0], color: [1, 0.70, 0.72], intensity: 4.2 });
+      const proof = { startY: null, fell: false, rotated: false,
+        settled: false, startEuler: null };
+
+      function drop() {
+        world.clear();
+        extraIds = [];
+        world.addBody('box', [10, 0.2, 10],
+          { position: [0, -0.6, 0], fixed: true, friction: 0.6 });
+        boxColors.clear();
+        mainId = world.addBody('box', [1, 1, 1], {
+          position: [0, 2.5, 0],
+          eulerDeg: [25, 0, 15],
+          angvel: [1.2, 2.0, 0.6],
+          restitution: 0.25,
+          friction: 0.6,
+        });
+        dropCount++;
+        boxColors.set(mainId, randomGradientColor());
+        const s0 = world.getBodyState(mainId);
+        proof.startY = s0.position[1];
+        proof.startEuler = s0.eulerDeg;
+        proof.fell = false;
+        proof.rotated = false;
+        proof.settled = false;
+      }
+
+      function addBox() {
+        const spots = [[1.4, 3.2, 0.3], [-1.4, 3.6, -0.3],
+          [0.7, 4.2, -0.6], [-0.7, 4.6, 0.6]];
+        const spot = spots[addCycle++ % spots.length];
+        const id = world.addBody('box', [0.8, 0.8, 0.8], {
+          position: spot, eulerDeg: [20, 30, 10],
+          angvel: [0.8, 1.4, 0.5], restitution: 0.25, friction: 0.6,
+        });
+        boxColors.set(id, randomGradientColor());
+        extraIds.push(id);
+      }
+
+      root.querySelector('[data-drop]')
+        .addEventListener('click', drop);
+      root.querySelector('[data-add]')
+        .addEventListener('click', addBox);
+
+      drop();
+      statusEl.textContent =
+        'live — real engine, real Rapier, GI + shadows';
+      let frame = 0;
+      visibleLoop(canvas, (now, dt) => {
+        world.advance(dt);
+        const t = now / 1000;
+        const lightPos = [3.2 * Math.cos(t * 0.9),
+          2.4 + 0.5 * Math.sin(t * 1.7), 3.2 * Math.sin(t * 0.9)];
+        const { eye, vp } = orbitCamera(
+          engine, canvas, [0, 0.6, 0], 7 * cam.dist,
+          cam.yaw, cam.pitch, Math.PI / 3);
+        const meshes = [{ geometry: ground, color: FLOOR_ALBEDO,
+          castShadow: false }];
+        const captureBoxes = [];
+        [mainId, ...extraIds].forEach((id) => {
+          const pose = world.getInterpolatedTransform(id);
+          const size = id === mainId ? 1 : 0.8;
+          const color = boxColors.get(id) ?? [0.95, 0.92, 0.85];
+          meshes.push({ geometry: boxGeometry, color,
+            model: engine.modelMatrixQuat(
+              pose.position, pose.rotation, size) });
+          const h = size / 2;
+          captureBoxes.push({
+            min: pose.position.map((v) => v - h),
+            max: pose.position.map((v) => v + h), albedo: color });
+        });
+        sceneGI.update(now, dt,
+          { position: lightPos, color: [1, 0.70, 0.72], intensity: 4.2 },
+          captureBoxes);
+        meshes.push({ geometry: boxGeometry, castShadow: false,
+          model: engine.modelMatrixQuat(lightPos, [0, 0, 0, 1], 0.18),
+          emissive: [1.6, 1.12, 1.15] });
+        const stats = renderer.render({
+          meshes, viewProj: vp, cameraPosition: eye,
+          clearColor: [0, 0, 0, 1], shading: 'gi', ambient: 0.07,
+          gi: sceneGI.submission,
+          light: { position: lightPos, color: [1, 0.70, 0.72],
+            intensity: 4.2, shadow: shadowOpts(16) },
+        });
+        frame++;
+        const main = world.getBodyState(mainId);
+        const speed = Math.hypot(...main.linvel);
+        const angSpeed = Math.hypot(...main.angvel);
+        if (proof.startY - main.position[1] > 0.5) proof.fell = true;
+        if (main.eulerDeg.some(
+          (v, i) => Math.abs(v - proof.startEuler[i]) > 5)) {
+          proof.rotated = true;
+        }
+        const state = main.sleeping ||
+            (speed < 0.05 && angSpeed < 0.1 && proof.fell)
+          ? 'settled'
+          : angSpeed > 0.5 ? 'tumbling' : 'falling';
+        if (state === 'settled' && Math.abs(main.position[1]) < 0.08) {
+          proof.settled = true;
+        }
+        publishLanding('typescript', {
+          ok: renderer.error() === null,
+          lane: renderer.backend,
+          frame,
+          drawCalls: stats?.drawCalls ?? null,
+          dropCount,
+          shadowsOn: true, giOn: true,
+          boxColors: [...boxColors.values()],
+          camera: { yaw: +cam.yaw.toFixed(3),
+            pitch: +cam.pitch.toFixed(3), dist: +cam.dist.toFixed(3) },
+          boxCount: 1 + extraIds.length,
+          mainState: state,
+          mainPosition: main.position.map((v) => +v.toFixed(3)),
+          proof: { ...proof },
+          error: renderer.error(),
+        });
+        readoutEl.textContent =
+          `state: ${state} · orientation: [` +
+          `${main.eulerDeg.map((v) => v.toFixed(0)).join(', ')}]° · ` +
+          `angular velocity: ${angSpeed.toFixed(2)} rad/s · ` +
+          `boxes: ${1 + extraIds.length}`;
+      });
+    } catch (e) {
+      const msg = String(e?.message ?? e);
+      statusEl.textContent = 'engine failed to load: ' + msg;
+      publishLanding('typescript', { ok: false, error: msg });
+    }
+  }
+</script>

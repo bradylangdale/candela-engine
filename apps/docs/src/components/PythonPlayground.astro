@@ -1,0 +1,461 @@
+---
+/**
+ * Live editable Python example (#267), first code section on the
+ * homepage. The script text arrives as a prop extracted from
+ * README.md by sync-content.mjs, so the page can never drift from
+ * the README. It runs in the real Pyodide bridge: the worker embeds
+ * CANDELA_PYTHON_PRELUDE + PHYSICS_BACKEND_JS verbatim from
+ * packages/python-bridge/src/worker-source.ts (extracted into
+ * .generated-python-bridge.js by sync-content.mjs) and imports the
+ * sibling physics.js for the Rapier backend — no fake sim.
+ * Pyodide loads lazily when the section approaches the viewport;
+ * ticking/rendering pause offscreen. The Add box button drops a
+ * real rigid body through the same bridge (no scene reset), the
+ * light carries the point-light shadow map (#250), and the
+ * camera drag-orbits / pinch-zooms like every landing demo.
+ */
+import { highlightCode } from './highlight.js';
+
+interface Props {
+  code: string;
+}
+const { code } = Astro.props;
+const highlighted = highlightCode(code, 'python');
+---
+
+<div class="candela-terminal" data-candela-python>
+  <div class="candela-titlebar">
+    <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
+    <span class="path">scene.py</span>
+  </div>
+  <canvas class="candela-canvas" width="960" height="540"
+    aria-label="Live scene driven by the editable Python script below"></canvas>
+  <div class="candela-controls">
+    <button type="button" class="candela-run" data-run>▶ Run</button>
+    <button type="button" data-add-box>Add box</button>
+    <button type="button" data-reset>Reset script</button>
+    <span class="candela-hint">drag to orbit · pinch / ctrl+wheel to zoom</span>
+    <span class="candela-status" data-status role="status">scroll here to load Python…</span>
+  </div>
+  <label class="candela-code-label candela-editable-label" for="candela-python-script">
+    <span class="candela-edit-badge">✎ editable — try it</span>
+    scene.py · change the code, hit Run (Ctrl/Cmd+Enter)
+  </label>
+  <div class="candela-editor-wrap">
+    <pre class="candela-editor-highlight" aria-hidden="true"><code
+      data-highlight set:html={highlighted}></code></pre>
+    <textarea id="candela-python-script" class="candela-editor" rows="16"
+      wrap="off" spellcheck="false" autocapitalize="off"
+      autocomplete="off">{code}</textarea>
+  </div>
+  <pre class="candela-output" data-output>Python output will appear here.</pre>
+</div>
+
+<script>
+  // @ts-nocheck — runtime engine artifacts are untyped JS siblings.
+  import {
+    albedoCube, dragOrbit, FLOOR_ALBEDO, loadEngine, makeSceneGI, orbitCamera,
+    publishLanding, randomGradientColor, shadowOpts, visibleLoop,
+    whenNear,
+  } from './landing-runtime.js';
+  import {
+    PHYSICS_BACKEND_JS, PRELUDE, PYODIDE_CDN,
+  } from './.generated-python-bridge.js';
+  import { highlightCode } from './highlight.js';
+
+  const root = document.querySelector('[data-candela-python]');
+  if (root) {
+    const canvas = root.querySelector('canvas');
+    const statusEl = root.querySelector('[data-status]');
+    const outputEl = root.querySelector('[data-output]');
+    const scriptEl = root.querySelector('textarea');
+    const runBtn = /** @type {HTMLButtonElement} */ (
+      root.querySelector('[data-run]'));
+    const resetBtn = root.querySelector('[data-reset]');
+    const addBoxBtn = root.querySelector('[data-add-box]');
+    const defaultScript = scriptEl.value;
+
+    // Syntax-highlight overlay: the textarea text is transparent
+    // and this <pre> behind it carries the coloured tokens, with
+    // identical metrics. Re-highlight on input; keep scroll locked
+    // so the two layers never drift apart.
+    const highlightEl = root.querySelector('[data-highlight]');
+    const highlightPre = root.querySelector('.candela-editor-highlight');
+    const syncHighlight = () => {
+      // Trailing space keeps the last line's height when the
+      // script ends in a newline.
+      highlightEl.innerHTML =
+        highlightCode(scriptEl.value, 'python') + '\n ';
+      highlightPre.scrollTop = scriptEl.scrollTop;
+      highlightPre.scrollLeft = scriptEl.scrollLeft;
+    };
+    scriptEl.addEventListener('input', syncHighlight);
+    scriptEl.addEventListener('scroll', () => {
+      highlightPre.scrollTop = scriptEl.scrollTop;
+      highlightPre.scrollLeft = scriptEl.scrollLeft;
+    });
+    syncHighlight();
+    const cam = dragOrbit(canvas, { yaw: 0.7, pitch: 0.42, dist: 1 }, 1.4);
+
+    let objects = [];
+    let bodies = [];
+    let light = { intensity: 1, color: [1, 0.70, 0.72], position: [0, 2, 0] };
+    let runCount = 0;
+    let tickCount = 0;
+    let running = false;
+    let addedBoxes = 0;
+    const bodyColors = new Map();
+    let ticking = false;
+    let send = null;
+
+    const publish = (/** @type {any} */ extra = {}) => publishLanding('python', {
+      ok: runCount > 0 && !extra.error,
+      runCount,
+      tickCount,
+      bodyCount: bodies.length,
+      boxCount: objects.length + bodies.filter((b) => !b.fixed).length,
+      addedBoxes,
+      giOn: true,
+      boxColors: [...bodyColors.values()],
+      camera: cam ? { yaw: +cam.yaw.toFixed(3),
+        pitch: +cam.pitch.toFixed(3), dist: +cam.dist.toFixed(3) } : null,
+      light,
+      ...extra,
+    });
+
+    function applyState(res) {
+      if (Array.isArray(res.state)) objects = res.state;
+      if (Array.isArray(res.bodies)) bodies = res.bodies;
+      if (res.light) light = res.light;
+      publish();
+    }
+
+    const RESET_SRC = [
+      'candela.scene.clear()',
+      'candela.physics.clear()',
+      'candela.light.set_intensity(1.0)',
+      'candela.light.set_color((1.0, 0.70, 0.72))',
+      'candela.light.set_position((0.0, 2.0, 0.0))',
+    ].join('\n');
+
+    async function runScript(source) {
+      if (!send || running) return;
+      running = true;
+      runBtn.disabled = true;
+      statusEl.textContent = 'running…';
+      try {
+        await send({ kind: 'clear-handlers' });
+        addedBoxes = 0;
+        bodyColors.clear();
+        const reset = await send({ kind: 'run', source: RESET_SRC });
+        if (!reset.ok) throw new Error(reset.error);
+        applyState(reset);
+        const res = await Promise.race([
+          send({ kind: 'run', source }),
+          new Promise((resolve) => setTimeout(() => resolve({
+            ok: false,
+            error: 'script timed out after 15s (worker may still be busy)',
+          }), 15000)),
+        ]);
+        runCount++;
+        if (res.ok) {
+          applyState(res);
+          ticking = true;
+          statusEl.textContent = 'ok — scene is live, edit and Run again';
+          outputEl.classList.remove('error');
+          outputEl.textContent = res.output || '(no print output)';
+          publish({ error: null });
+        } else {
+          statusEl.textContent = 'error — see output below';
+          outputEl.classList.add('error');
+          outputEl.textContent =
+            (res.output ? res.output + '\n' : '') + res.error;
+          publish({ error: res.error });
+        }
+      } catch (e) {
+        const msg = String(e?.message ?? e);
+        statusEl.textContent = 'error — see output below';
+        outputEl.classList.add('error');
+        outputEl.textContent = msg;
+        publish({ error: msg });
+      } finally {
+        running = false;
+        runBtn.disabled = false;
+      }
+    }
+
+    // Add box: one more rigid body through the live bridge, no
+    // reset — drops tilted with spin above the pile. Run/Re-run
+    // (which resets first) clears added boxes with the scene.
+    async function addBox() {
+      if (!send || running) return;
+      const spots = [[1.4, 3.4, 0.3], [-1.4, 3.8, -0.3],
+        [0.7, 4.4, -0.6], [-0.7, 4.8, 0.6], [0.0, 5.2, 0.0]];
+      const [x, y, z] = spots[addedBoxes % spots.length];
+      running = true;
+      addBoxBtn.disabled = true;
+      try {
+        const res = await send({ kind: 'run', source:
+          `candela.physics.add_body("box", [0.8, 0.8, 0.8], ` +
+          `position=(${x}, ${y}, ${z}), ` +
+          `euler_deg=(20.0, 30.0, 10.0), angvel=(0.8, 1.4, 0.5), ` +
+          `restitution=0.25)` });
+        if (!res.ok) throw new Error(res.error);
+        addedBoxes++;
+        applyState(res);
+        ticking = true;
+        statusEl.textContent =
+          `box added (${addedBoxes}) — Run resets the scene`;
+        publish({ error: null });
+      } catch (e) {
+        statusEl.textContent = 'add box failed — see output below';
+        outputEl.classList.add('error');
+        outputEl.textContent = String(e?.message ?? e);
+      } finally {
+        running = false;
+        addBoxBtn.disabled = false;
+      }
+    }
+    addBoxBtn.addEventListener('click', () => void addBox());
+    runBtn.addEventListener('click', () => void runScript(scriptEl.value));
+    resetBtn.addEventListener('click', () => {
+      scriptEl.value = defaultScript;
+      syncHighlight();
+      void runScript(defaultScript);
+    });
+    scriptEl.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        void runScript(scriptEl.value);
+      }
+    });
+
+    async function boot() {
+      statusEl.textContent = 'loading Python (Pyodide)…';
+      const engine = await loadEngine();
+      const renderer = await engine.createEngineRenderer(
+        canvas, { api: 'webgl2' });
+      const boxGeometry = albedoCube(engine);
+      const ground = engine.groundGeometry();
+      const sceneGI = makeSceneGI(engine,
+        { position: light.position, color: light.color,
+          intensity: light.intensity });
+
+      // Worker twin of the bridge worker (same shape as the M5 demo):
+      // state + light ride every reply; print() captured per run.
+      const physicsUrl = new URL('physics.js', window.location.href).href;
+      const workerSrc = `
+const CDN = ${JSON.stringify(PYODIDE_CDN)};
+const PRELUDE = ${JSON.stringify(PRELUDE)};
+const PHYSICS_URL = ${JSON.stringify(physicsUrl)};
+${PHYSICS_BACKEND_JS}
+let py = null, loadMs = null, version = null;
+let stdoutBuf = [];
+const t0 = performance.now();
+function reportState() {
+  const objects = JSON.parse(py.runPython("import json; json.dumps(candela.scene.state())"));
+  const bodies = JSON.parse(py.runPython("import json; json.dumps(candela.physics.state())"));
+  const light = JSON.parse(py.runPython("import json; json.dumps(candela.light.state())"));
+  return { objects, bodies, light };
+}
+async function init() {
+  const { loadPyodide } = await import(CDN + '/pyodide.mjs');
+  py = await loadPyodide({ indexURL: CDN });
+  loadMs = Math.round(performance.now() - t0);
+  version = py.versionString || py.version || null;
+  py.setStdout({ batched: (s) => stdoutBuf.push(s) });
+  py.setStderr({ batched: (s) => stdoutBuf.push(s) });
+  const physics = await import(PHYSICS_URL);
+  py.globals.set('_candela_physics_backend',
+    createPhysicsBackend(physics.PhysicsWorld));
+  py.runPython(PRELUDE);
+  ready = true;
+  for (const e of queue) void handle(e);
+  queue.length = 0;
+}
+init().catch((e) => postMessage({ id: 0, ok: false,
+  error: String(e && e.message || e) }));
+let ready = false;
+const queue = [];
+onmessage = (e) => {
+  if (!ready) { queue.push(e); return; }
+  void handle(e);
+};
+async function handle(e) {
+  const { id, kind, source } = e.data || {};
+  if (!py) { postMessage({ id, ok: false, error: 'pyodide not ready' }); return; }
+  try {
+    if (kind === 'ping') {
+      postMessage({ id, ok: true, loadMs, version });
+      return;
+    }
+    if (kind === 'run') {
+      stdoutBuf = [];
+      const value = await py.runPythonAsync(source);
+      const s = reportState();
+      postMessage({ id, ok: true,
+        result: value === undefined ? null : String(value),
+        output: stdoutBuf.join('\\n'),
+        state: s.objects, bodies: s.bodies, light: s.light });
+      return;
+    }
+    if (kind === 'tick') {
+      stdoutBuf = [];
+      const raw = await py.runPythonAsync(
+        "import json; json.dumps(candela._tick(" +
+        JSON.stringify(Number(e.data.dt) || 1 / 60) + "))");
+      const tick = JSON.parse(String(raw));
+      const s = reportState();
+      postMessage({ id, ok: true, tickCount: tick.tickCount,
+        state: s.objects, bodies: s.bodies, light: s.light });
+      return;
+    }
+    if (kind === 'clear-handlers') {
+      await py.runPythonAsync('candela._clear_handlers()');
+      postMessage({ id, ok: true });
+      return;
+    }
+    postMessage({ id, ok: false, error: 'unknown kind: ' + kind });
+  } catch (err) {
+    postMessage({ id, ok: false, output: stdoutBuf.join('\\n'),
+      error: String(err && err.message || err) });
+  }
+}
+`;
+      const worker = new Worker(URL.createObjectURL(
+        new Blob([workerSrc], { type: 'text/javascript' })));
+      let nextId = 1;
+      const pending = new Map();
+      worker.onmessage = (e) => {
+        const p = pending.get(e.data.id);
+        if (p) {
+          pending.delete(e.data.id);
+          p(e.data);
+        }
+      };
+      worker.onerror = (e) => {
+        for (const p of pending.values()) {
+          p({ ok: false, error: e.message || 'worker error' });
+        }
+        pending.clear();
+      };
+      send = (msg) => new Promise((resolve) => {
+        const id = nextId++;
+        pending.set(id, resolve);
+        worker.postMessage({ ...msg, id });
+      });
+
+      const identity = () => {
+        const m = new Float32Array(16);
+        m[0] = m[5] = m[10] = m[15] = 1;
+        return m;
+      };
+      const modelMatrix = (position, rotationDeg, size) => {
+        let m = identity();
+        m[12] = position[0];
+        m[13] = position[1];
+        m[14] = position[2];
+        const axes = [
+          (a) => { const r = identity(), c = Math.cos(a), s = Math.sin(a);
+            r[5] = c; r[6] = s; r[9] = -s; r[10] = c; return r; },
+          (a) => { const r = identity(), c = Math.cos(a), s = Math.sin(a);
+            r[0] = c; r[2] = -s; r[8] = s; r[10] = c; return r; },
+          (a) => { const r = identity(), c = Math.cos(a), s = Math.sin(a);
+            r[0] = c; r[1] = s; r[4] = -s; r[5] = c; return r; },
+        ];
+        for (let i = 0; i < 3; i++) {
+          const deg = rotationDeg?.[i] ?? 0;
+          if (deg) m = engine.multiply(m, axes[i](deg * Math.PI / 180));
+        }
+        const sc = identity();
+        const sv = Array.isArray(size) ? size : [size, size, size];
+        sc[0] = sv[0];
+        sc[5] = sv[1];
+        sc[10] = sv[2];
+        return engine.multiply(m, sc);
+      };
+
+      let tickInFlight = false;
+      let lastTickAt = performance.now();
+      visibleLoop(canvas, (now, dt) => {
+        const { eye, vp } = orbitCamera(
+          engine, canvas, [0, 0.2, 0], 6.5 * cam.dist,
+          cam.yaw, cam.pitch, Math.PI / 3);
+        // Random red-to-blue gradient colour per body (new pick on
+        // load / Run / Add box); whitish floor catches GI bleeding.
+        /** @type {any[]} */
+        const meshes = [{ geometry: ground, color: FLOOR_ALBEDO,
+          castShadow: false }];
+        const captureBoxes = [];
+        const colorFor = (id) => {
+          if (!bodyColors.has(id)) {
+            bodyColors.set(id, randomGradientColor());
+          }
+          return bodyColors.get(id);
+        };
+        for (const o of objects) {
+          const color = colorFor('obj:' + o.id);
+          meshes.push({ geometry: boxGeometry, color,
+            model: modelMatrix(o.position, o.rotation, 1) });
+          captureBoxes.push({
+            min: o.position.map((v) => v - 0.5),
+            max: o.position.map((v) => v + 0.5), albedo: color });
+        }
+        for (const b of bodies.filter((x) => !x.fixed)) {
+          const size = b.kind === 'box' ? b.size
+            : b.kind === 'capsule'
+              ? [b.size[1] * 2, (b.size[0] + b.size[1]) * 2, b.size[1] * 2]
+              : [b.size[0] * 2, b.size[0] * 2, b.size[0] * 2];
+          const color = colorFor('body:' + b.id);
+          meshes.push({ geometry: boxGeometry, color,
+            model: modelMatrix(b.position, b.eulerDeg || [0, 0, 0], size) });
+          captureBoxes.push({
+            min: b.position.map((v, i) => v - size[i] / 2),
+            max: b.position.map((v, i) => v + size[i] / 2),
+            albedo: color });
+        }
+        sceneGI.update(now, dt,
+          { position: light.position, color: light.color,
+            intensity: light.intensity }, captureBoxes);
+        meshes.push({ geometry: boxGeometry, castShadow: false,
+          model: modelMatrix(light.position, [0, 0, 0], 0.18),
+          emissive: light.color.map((c) => c * 1.6) });
+        renderer.render({ meshes, viewProj: vp, cameraPosition: eye,
+          clearColor: [0, 0, 0, 1], shading: 'gi', ambient: 0.07,
+          gi: sceneGI.submission,
+          light: { position: light.position, color: light.color,
+            intensity: light.intensity,
+            shadow: shadowOpts(16) } });
+        if (ticking && !running && !tickInFlight) {
+          const dt = Math.min(
+            0.1, Math.max(0.001, (now - lastTickAt) / 1000));
+          lastTickAt = now;
+          tickInFlight = true;
+          send({ kind: 'tick', dt }).then((res) => {
+            tickInFlight = false;
+            if (res.ok) {
+              tickCount = res.tickCount;
+              applyState(res);
+            }
+          });
+        } else {
+          lastTickAt = now;
+        }
+      });
+
+      const ping = await send({ kind: 'ping' });
+      if (!ping.ok) throw new Error('ping failed: ' + ping.error);
+      publish({ loadMs: ping.loadMs ?? null, version: ping.version ?? null });
+      await runScript(defaultScript);
+    }
+
+    whenNear(root, () => {
+      boot().catch((e) => {
+        const msg = String(e?.message ?? e);
+        statusEl.textContent = 'Python failed to load: ' + msg;
+        outputEl.classList.add('error');
+        outputEl.textContent = msg;
+        publish({ error: msg });
+      });
+    });
+  }
+</script>

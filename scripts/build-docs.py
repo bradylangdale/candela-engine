@@ -4,7 +4,8 @@
 The site itself is built by `pnpm --filter @candela/docs build` (Astro
 Starlight, docs/*.md synced by apps/docs/sync-content.mjs, API reference
 generated from packages/*/src/*.ts by starlight-typedoc). This script
-orchestrates that build, themes the demo/spike pages, and validates:
+orchestrates that build, themes the demo/spike pages, copies the
+landing engine/physics siblings (#267), and validates:
 
 1. Every internal href in every built HTML file resolves to a file in the
    output tree (with the /candela-engine base applied).
@@ -217,16 +218,58 @@ def pwa_head_snippet(prefix):
     )
 
 
+
+def copy_landing_assets(out):
+    """#267: homepage live embeds import the real engine artifacts as
+    siblings of the built index.html (landing-runtime.js resolves
+    engine.js/physics.js against the page URL, so no base path is
+    hardcoded). physics.js imports ./vendor/rapier3d/rapier.js, so
+    the vendor tree rides along. Returns problem strings."""
+    problems = []
+    for name in ("engine.js", "physics.js"):
+        src = ROOT / "apps/web" / name
+        if not src.exists():
+            problems.append(f"landing sibling missing: apps/web/{name}")
+        else:
+            shutil.copyfile(src, out / name)
+    vendor_src = ROOT / "apps/web/vendor"
+    if not vendor_src.exists():
+        problems.append("landing sibling missing: apps/web/vendor")
+    else:
+        shutil.copytree(vendor_src, out / "vendor", dirs_exist_ok=True)
+    return problems
+
+
 def theme_demos(out):
     """Copy demo sources verbatim but themed: shared docs CSS + dark default."""
     problems = []
     problems += copy_pwa_assets(out)
     css = (
-        "/* candela docs theme for demo/spike pages (shared with Starlight dark default) */\n"
-        "body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}\n"
-        "pre{background:#161b22;color:#e6edf3;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}\n"
-        "canvas{width:960px;max-width:100%;height:auto;background:#000;display:block;margin:1rem 0;touch-action:none}\n"
-        "@media (prefers-color-scheme: light){body{background:#ffffff;color:#24292f}pre{background:#f6f8fa;color:#24292f}}\n"
+        "/* Candela demo chrome (#267): true black, JetBrains Mono only,\n"
+        "   poster accents, terminal chrome. Injected after each demo's\n"
+        "   own <style>, with !important where demo inline styles would\n"
+        "   otherwise win. Window contracts (__candela*) untouched. */\n"
+        "@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700;800&display=swap');\n"
+        "*{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace!important;font-style:normal!important}\n"
+        "body{font-size:14px;line-height:1.65;margin:0;padding:0 1rem 3rem;background:#000!important;color:#f4f1ff!important}\n"
+        "main{max-width:960px;margin:0 auto}\n"
+        "h1{font-size:1.5625rem;line-height:1.2;letter-spacing:.01em}\n"
+        "h1::before{content:'$ ';color:#b83a6e}\n"
+        "a{color:#8ea2ff}a:hover{color:#f2a7c3}\n"
+        "code{color:#f2a7c3}\n"
+        "pre{background:#000000!important;color:#f4f1ff!important;border:1px solid #332a63;border-left:3px solid #b83a6e;padding:1rem;border-radius:0;white-space:pre-wrap;word-break:break-word}\n"
+        "canvas{width:960px;max-width:100%;height:auto;background:#000!important;display:block;margin:1rem 0;border:1px solid #332a63!important;border-radius:0!important;touch-action:none}\n"
+        "button{font-weight:700;padding:.6rem 1.1rem;border-radius:0!important;border:1px solid #8ea2ff!important;background:#000!important;color:#8ea2ff!important;cursor:pointer;min-height:44px}\n"
+        "button[aria-pressed='true']{background:#b83a6e!important;border-color:#b83a6e!important;color:#fff!important}\n"
+        "button:disabled{opacity:.5;cursor:wait}\n"
+        "textarea{background:#000000!important;color:#f4f1ff!important;border:1px solid #332a63!important;border-radius:0!important}\n"
+        "input[type=range]{accent-color:#b83a6e}\n"
+        "#readout,#status{background:#000000!important;color:#b9b3d9!important;border:1px solid #332a63;border-radius:0!important;padding:.6rem .8rem}\n"
+        ".candela-demo-titlebar{display:flex;align-items:center;gap:.45rem;max-width:960px;margin:0 auto;padding:.45rem .75rem;background:#000000;border:1px solid #332a63;border-top:0;color:#b9b3d9;font-size:.75rem}\n"
+        ".candela-demo-titlebar .dot{width:11px;height:11px;border-radius:50%;flex:none}\n"
+        ".candela-demo-titlebar .dot-r{background:#e63a4e}.candela-demo-titlebar .dot-y{background:#f2a7c3}.candela-demo-titlebar .dot-g{background:#b83a6e}\n"
+        "body::after{content:'[candela] 0:demo* 1:demos 2:reference    \"One candle. Every bounce.\"' ;position:fixed;left:0;right:0;bottom:0;z-index:60;padding:.3rem .75rem;background:#000000;border-top:1px solid #8ea2ff;color:#8ea2ff;font-size:.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}\n"
+        "@media (prefers-reduced-motion: reduce){*{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}\n"
     )
     (out / "docs-theme.css").write_text(css)
     for src, dest, _title, _desc, _issue in DEMOS:
@@ -241,6 +284,17 @@ def theme_demos(out):
         depth = dest.count("/")  # parent dirs to climb from dest to site root
         prefix = "../" * depth
         text = text.replace("</head>", f'<link rel="stylesheet" href="{prefix}docs-theme.css">{pwa_head_snippet(prefix)}</head>', 1)
+        # Terminal titlebar chrome (#267): window controls + plain demo path.
+        # Pure presentation; demo contracts and #out are untouched.
+        if "<body>" in text and "candela-demo-titlebar" not in text:
+            titlebar = (
+                '<div class="candela-demo-titlebar" aria-hidden="true">'
+                '<span class="dot dot-r"></span>'
+                '<span class="dot dot-y"></span>'
+                '<span class="dot dot-g"></span>'
+                f'<span class="path">{dest}</span></div>'
+            )
+            text = text.replace("<body>", "<body>" + titlebar, 1)
         # Non-module error handler (#190): a classic <script> before the
         # module script, so a module-load failure (missing sibling asset,
         # 404, syntax error) surfaces in #out instead of hanging on
@@ -367,6 +421,20 @@ def validate_site(out):
     for _src, dest, _t, _d, _i in DEMOS:
         if not (out / dest).exists():
             problems.append(f"demo missing from output: {dest}")
+    # #267 landing: engine/physics siblings + live embed mounts.
+    for name in ("engine.js", "physics.js", "vendor/rapier3d/rapier.js"):
+        if not (out / name).exists():
+            problems.append(f"landing sibling missing from output: {name}")
+    index = out / "index.html"
+    if not index.exists():
+        problems.append("landing index.html missing from output")
+    else:
+        index_text = index.read_text(errors="ignore")
+        for marker in ("data-candela-hero", "data-candela-python",
+                       "data-candela-typescript", "data-candela-atrium",
+                       "One candle. Every bounce."):
+            if marker not in index_text:
+                problems.append(f"landing index.html missing {marker!r}")
     ref_pages = list((out / "reference").rglob("*.html")) if (out / "reference").is_dir() else []
     if not ref_pages:
         problems.append("no reference/ pages built")
@@ -407,6 +475,7 @@ def main(argv=None):
         return 1
 
     problems = []
+    problems += copy_landing_assets(out)
     problems += theme_demos(out)
     problems += validate_site(out)
     problems += api_jsdoc_gaps()
