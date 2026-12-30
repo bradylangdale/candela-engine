@@ -266,6 +266,12 @@ export interface SubmissionGI {
   dims: readonly [number, number, number];
   /** dims.x*dims.y*dims.z probes x 27 SH2 floats. */
   coefficients: Float32Array;
+  /** Probe visibility moments (#252 L1), probes x 9 floats:
+   *  axis-bin mean distances [-x,+x,-y,+y,-z,+z] then axis-pair
+   *  variances (x,y,z), packed into the GI texture alpha
+   *  channels. Optional: absent = plain trilinear, no
+   *  visibility weighting (hand-built grids keep working). */
+  visibility?: Float32Array;
   /** GI intensity multiplier; 1 when omitted. */
   intensity?: number;
   /** Coefficient version: bump after mutating `coefficients` in

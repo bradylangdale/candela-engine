@@ -115,9 +115,13 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
   return irr;
 }
 fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
-  // Trilinear SH2 probe-grid interpolation (#234); mirrors
-  // sampleGIProbeGrid in gi.ts. Texture: width 9 (coefficient),
-  // height probeCount, x-fastest probe order.
+  // Trilinear SH2 probe-grid interpolation (#234) with per-corner
+  // Chebyshev visibility weighting, renormalized (#252 L1);
+  // mirrors sampleGIProbeGrid in gi.ts. Texture: width 9
+  // (coefficient), height probeCount, x-fastest probe order;
+  // alpha texel k = visibility moment k (0..5 axis-bin mean
+  // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
+  // alpha < 0 = no visibility data, weight 1.
   let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
     vec3f(0.0), u.giDims - vec3f(1.0));
   let base = min(floor(g), u.giDims - vec3f(2.0));
@@ -126,13 +130,56 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
     0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
     2.31765*n.z*n.x, 2.31765*n.y*n.z, 0.15769568*(3.0*n.z*n.z - 1.0));
-  var irr = vec3f(0.0);
+  var rawWeights = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  var weights = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  var weightSum = 0.0;
+  var corner = 0;
   for (var cz = 0; cz < 2; cz = cz + 1) {
     for (var cy = 0; cy < 2; cy = cy + 1) {
       for (var cx = 0; cx < 2; cx = cx + 1) {
-        let w = select(1.0 - frac.x, frac.x, cx == 1)
+        let tri = select(1.0 - frac.x, frac.x, cx == 1)
           * select(1.0 - frac.y, frac.y, cy == 1)
           * select(1.0 - frac.z, frac.z, cz == 1);
+        let probe = i32(base.x) + cx
+          + i32(u.giDims.x) * (i32(base.y) + cy
+            + i32(u.giDims.y) * (i32(base.z) + cz));
+        let probePos = u.giOrigin
+          + (base + vec3f(f32(cx), f32(cy), f32(cz))) * u.giSpacing;
+        let toPoint = worldPos - probePos;
+        let dist = length(toPoint);
+        let dir = toPoint / max(dist, 0.0001);
+        let ad = abs(dir);
+        var axis = 0;
+        var sign = select(0, 1, dir.x > 0.0);
+        if (ad.y >= ad.x && ad.y >= ad.z) {
+          axis = 1; sign = select(0, 1, dir.y > 0.0);
+        } else if (ad.z >= ad.x && ad.z >= ad.y) {
+          axis = 2; sign = select(0, 1, dir.z > 0.0);
+        }
+        let mean = textureLoad(giTex, vec2i(axis * 2 + sign, probe), 0).a;
+        let variance = textureLoad(giTex, vec2i(6 + axis, probe), 0).a;
+        var vis = 1.0;
+        if (mean >= 0.0 && dist > mean) {
+          let diff = dist - mean;
+          let cheb = variance / (variance + diff * diff);
+          vis = cheb * cheb;
+        }
+        rawWeights[corner] = tri;
+        weights[corner] = tri * vis;
+        weightSum += tri * vis;
+        corner = corner + 1;
+      }
+    }
+  }
+  var irr = vec3f(0.0);
+  corner = 0;
+  for (var cz = 0; cz < 2; cz = cz + 1) {
+    for (var cy = 0; cy < 2; cy = cy + 1) {
+      for (var cx = 0; cx < 2; cx = cx + 1) {
+        // Renormalize; every corner occluded falls back to plain
+        // trilinear, never black.
+        var w = rawWeights[corner];
+        if (weightSum > 0.000000001) { w = weights[corner] / weightSum; }
         let probe = i32(base.x) + cx
           + i32(u.giDims.x) * (i32(base.y) + cy
             + i32(u.giDims.y) * (i32(base.z) + cz));
@@ -140,6 +187,7 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
           irr += w * basis[k]
             * textureLoad(giTex, vec2i(k, probe), 0).rgb;
         }
+        corner = corner + 1;
       }
     }
   }
@@ -486,8 +534,12 @@ vec3 shIrradiance(vec3 nIn) {
   return irr;
 }
 vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
-  // Trilinear SH2 probe-grid interpolation (#234), GLSL mirror of
-  // the WGSL giIrradiance / gi.ts sampleGIProbeGrid.
+  // Trilinear SH2 probe-grid interpolation (#234) with per-corner
+  // Chebyshev visibility weighting, renormalized (#252 L1), GLSL
+  // mirror of the WGSL giIrradiance / gi.ts sampleGIProbeGrid.
+  // Alpha texel k = visibility moment k (0..5 axis-bin mean
+  // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
+  // alpha < 0 = no visibility data, weight 1.
   vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
     vec3(0.0), uGiDims - vec3(1.0));
   vec3 base = min(floor(g), uGiDims - vec3(2.0));
@@ -498,18 +550,60 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   basis[3] = 0.48860252*n.x; basis[4] = 1.158825*(n.x*n.x - n.y*n.y);
   basis[5] = 2.31765*n.x*n.y; basis[6] = 2.31765*n.z*n.x;
   basis[7] = 2.31765*n.y*n.z; basis[8] = 0.15769568*(3.0*n.z*n.z - 1.0);
-  vec3 irr = vec3(0.0);
+  float rawWeights[8];
+  float weights[8];
+  float weightSum = 0.0;
+  int corner = 0;
   for (int cz = 0; cz < 2; cz++)
     for (int cy = 0; cy < 2; cy++)
       for (int cx = 0; cx < 2; cx++) {
-        float w = (cx == 1 ? frac.x : 1.0 - frac.x)
+        float tri = (cx == 1 ? frac.x : 1.0 - frac.x)
           * (cy == 1 ? frac.y : 1.0 - frac.y)
           * (cz == 1 ? frac.z : 1.0 - frac.z);
         int probe = int(base.x) + cx
           + int(uGiDims.x) * (int(base.y) + cy
             + int(uGiDims.y) * (int(base.z) + cz));
+        vec3 probePos = uGiOrigin
+          + (base + vec3(float(cx), float(cy), float(cz))) * uGiSpacing;
+        vec3 toPoint = worldPos - probePos;
+        float dist = length(toPoint);
+        vec3 dir = toPoint / max(dist, 0.0001);
+        vec3 ad = abs(dir);
+        int axis = 0;
+        int sign = dir.x > 0.0 ? 1 : 0;
+        if (ad.y >= ad.x && ad.y >= ad.z) {
+          axis = 1; sign = dir.y > 0.0 ? 1 : 0;
+        } else if (ad.z >= ad.x && ad.z >= ad.y) {
+          axis = 2; sign = dir.z > 0.0 ? 1 : 0;
+        }
+        float mean = texelFetch(uGiTex, ivec2(axis * 2 + sign, probe), 0).a;
+        float variance = texelFetch(uGiTex, ivec2(6 + axis, probe), 0).a;
+        float vis = 1.0;
+        if (mean >= 0.0 && dist > mean) {
+          float diff = dist - mean;
+          float cheb = variance / (variance + diff * diff);
+          vis = cheb * cheb;
+        }
+        rawWeights[corner] = tri;
+        weights[corner] = tri * vis;
+        weightSum += tri * vis;
+        corner++;
+      }
+  vec3 irr = vec3(0.0);
+  corner = 0;
+  for (int cz = 0; cz < 2; cz++)
+    for (int cy = 0; cy < 2; cy++)
+      for (int cx = 0; cx < 2; cx++) {
+        // Renormalize; every corner occluded falls back to plain
+        // trilinear, never black.
+        float w = rawWeights[corner];
+        if (weightSum > 0.000000001) w = weights[corner] / weightSum;
+        int probe = int(base.x) + cx
+          + int(uGiDims.x) * (int(base.y) + cy
+            + int(uGiDims.y) * (int(base.z) + cz));
         for (int k = 0; k < 9; k++)
           irr += w * basis[k] * texelFetch(uGiTex, ivec2(k, probe), 0).rgb;
+        corner++;
       }
   return max(irr, vec3(0.0));
 }
