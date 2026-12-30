@@ -80,7 +80,10 @@ in the script and the generated banner must name every source.
    `submission-shaders.ts` (byte-identical, `export const`); build script
    concatenates it before `submission.ts` and strips the import.
 3. **WebGL2 lane** (`WebGL2Renderer`) — behaviour-preserving move;
-   resource caches and submission move together.
+   resource caches and submission move together. Done: extracted
+   verbatim into `submission-webgl2.ts` (submission.ts 3,125 -> 2,322
+   lines); shared `shadowPlan`/`packPointShadowUniforms` stay in
+   `submission.ts` and are imported by the lane module.
 4. **WebGPU lane** (`WebGPURenderer`) — behaviour-preserving move.
 5. **Factory / probes cleanup** — only after 1–4, if anything remains
    that is not already the public contract.
