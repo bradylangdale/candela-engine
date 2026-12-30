@@ -124,10 +124,15 @@ try {
   // swung to roughly the opposite side (horizontal displacement
   // > 5.8 of the 6.4 diameter, ~2.6s) before the second pair.
   try {
-    await page.waitForFunction(([x0, z0]) => {
+    // Also require the light's height to be back near light0's
+    // (it oscillates independently at 1.7 rad/s): at different
+    // heights the footprint size dominates the centroid shift,
+    // masking the angular move the leg is asserting.
+    await page.waitForFunction(([x0, y0, z0]) => {
       const p = window.__candelaTumbling?.light?.position;
-      return p && Math.hypot(p[0] - x0, p[2] - z0) > 5.8;
-    }, { timeout: 20000, polling: 100 }, [light0[0], light0[2]]);
+      return p && Math.hypot(p[0] - x0, p[2] - z0) > 5.8
+        && Math.abs(p[1] - y0) < 0.35;
+    }, { timeout: 30000, polling: 100 }, [light0[0], light0[1], light0[2]]);
   } catch { /* centroid assertion below reports observed values */ }
   const shadow2 = await shadowPair();
   record.legs.pointShadow = { first: shadow1, second: shadow2 };
