@@ -1,94 +1,308 @@
 {
   "cornell": {
     "lane": "webgl2",
-    "light": [
-      0,
-      2.85,
-      0
-    ],
-    "medianFrameMs": 121.79999995231628,
-    "presented": {
-      "width": 770,
-      "height": 578,
-      "total": 445060,
-      "nonBg": 417734,
-      "nonBgRatio": 0.9386015368714331,
-      "distinct": 27606,
-      "tones": 70,
-      "meanLum": 81.32901273306322
+    "timingNote": "medianFrameMs* = median of 30 rAF deltas in-page; state.frameMs = demo render-loop EMA",
+    "captures": {
+      "high-before": {
+        "light": [
+          0,
+          2.85,
+          0
+        ],
+        "shadowsOn": false,
+        "medianFrameMs": 117.79999995231628,
+        "presented": {
+          "width": 770,
+          "height": 578,
+          "total": 445060,
+          "nonBg": 417800,
+          "nonBgRatio": 0.9387498314833955,
+          "distinct": 27767,
+          "tones": 71,
+          "meanLum": 82.73295878303158
+        },
+        "state": {
+          "lane": "webgl2",
+          "giOn": true,
+          "shadowsOn": false,
+          "giIntensity": 1,
+          "lightIntensity": 1.05,
+          "lightPosition": [
+            0,
+            2.85,
+            0
+          ],
+          "lightColor": [
+            1,
+            1,
+            1
+          ],
+          "animate": false,
+          "captureMs": 92,
+          "captureBytes": 7398336,
+          "giUpdateMs": 1.9,
+          "frameMs": 2.35,
+          "probesUpdated": 192,
+          "probeCount": 384,
+          "bounces": 3,
+          "version": 81,
+          "floorNearRed": [
+            0.894,
+            0.562,
+            0.592
+          ],
+          "floorCentre": [
+            1.287,
+            1.331,
+            1.282
+          ],
+          "floorNearGreen": [
+            0.652,
+            0.945,
+            0.703
+          ],
+          "drawCalls": 9,
+          "ok": true,
+          "glError": null
+        }
+      },
+      "high-after": {
+        "light": [
+          0,
+          2.85,
+          0
+        ],
+        "shadowsOn": true,
+        "medianFrameMs": 119.59999990463257,
+        "presented": {
+          "width": 770,
+          "height": 578,
+          "total": 445060,
+          "nonBg": 417734,
+          "nonBgRatio": 0.9386015368714331,
+          "distinct": 27606,
+          "tones": 70,
+          "meanLum": 81.32902398098486
+        },
+        "state": {
+          "lane": "webgl2",
+          "giOn": true,
+          "shadowsOn": true,
+          "giIntensity": 1,
+          "lightIntensity": 1.05,
+          "lightPosition": [
+            0,
+            2.85,
+            0
+          ],
+          "lightColor": [
+            1,
+            1,
+            1
+          ],
+          "animate": false,
+          "captureMs": 92,
+          "captureBytes": 7398336,
+          "giUpdateMs": 2.1,
+          "frameMs": 2.53,
+          "probesUpdated": 192,
+          "probeCount": 384,
+          "bounces": 3,
+          "version": 140,
+          "floorNearRed": [
+            0.894,
+            0.562,
+            0.592
+          ],
+          "floorCentre": [
+            1.287,
+            1.331,
+            1.282
+          ],
+          "floorNearGreen": [
+            0.652,
+            0.945,
+            0.703
+          ],
+          "drawCalls": 15,
+          "ok": true,
+          "glError": null
+        }
+      },
+      "low-before": {
+        "light": [
+          1.8,
+          1,
+          0
+        ],
+        "shadowsOn": false,
+        "medianFrameMs": 112.79999995231628,
+        "presented": {
+          "width": 770,
+          "height": 578,
+          "total": 445060,
+          "nonBg": 417245,
+          "nonBgRatio": 0.9375028086100751,
+          "distinct": 18133,
+          "tones": 58,
+          "meanLum": 80.97048738594694
+        },
+        "state": {
+          "lane": "webgl2",
+          "giOn": true,
+          "shadowsOn": false,
+          "giIntensity": 1,
+          "lightIntensity": 1.05,
+          "lightPosition": [
+            1.8,
+            1,
+            0
+          ],
+          "lightColor": [
+            1,
+            1,
+            1
+          ],
+          "animate": false,
+          "captureMs": 92,
+          "captureBytes": 7398336,
+          "giUpdateMs": 2.1,
+          "frameMs": 2.32,
+          "probesUpdated": 192,
+          "probeCount": 384,
+          "bounces": 3,
+          "version": 198,
+          "floorNearRed": [
+            0.907,
+            0.535,
+            0.548
+          ],
+          "floorCentre": [
+            1.369,
+            1.395,
+            1.363
+          ],
+          "floorNearGreen": [
+            1.111,
+            1.32,
+            1.154
+          ],
+          "drawCalls": 9,
+          "ok": true,
+          "glError": null
+        }
+      },
+      "low-after": {
+        "light": [
+          1.8,
+          1,
+          0
+        ],
+        "shadowsOn": true,
+        "medianFrameMs": 117.90000009536743,
+        "presented": {
+          "width": 770,
+          "height": 578,
+          "total": 445060,
+          "nonBg": 417215,
+          "nonBgRatio": 0.9374354019682739,
+          "distinct": 17841,
+          "tones": 58,
+          "meanLum": 77.58860558798865
+        },
+        "state": {
+          "lane": "webgl2",
+          "giOn": true,
+          "shadowsOn": true,
+          "giIntensity": 1,
+          "lightIntensity": 1.05,
+          "lightPosition": [
+            1.8,
+            1,
+            0
+          ],
+          "lightColor": [
+            1,
+            1,
+            1
+          ],
+          "animate": false,
+          "captureMs": 92,
+          "captureBytes": 7398336,
+          "giUpdateMs": 1.8,
+          "frameMs": 2.52,
+          "probesUpdated": 192,
+          "probeCount": 384,
+          "bounces": 3,
+          "version": 257,
+          "floorNearRed": [
+            0.907,
+            0.535,
+            0.548
+          ],
+          "floorCentre": [
+            1.369,
+            1.395,
+            1.363
+          ],
+          "floorNearGreen": [
+            1.111,
+            1.32,
+            1.154
+          ],
+          "drawCalls": 15,
+          "ok": true,
+          "glError": null
+        }
+      }
     },
     "pageErrors": [],
-    "state": {
-      "lane": "webgl2",
-      "giOn": true,
-      "shadowsOn": true,
-      "giIntensity": 1,
-      "lightIntensity": 1.05,
-      "lightPosition": [
-        0,
-        2.85,
-        0
-      ],
-      "lightColor": [
-        1,
-        1,
-        1
-      ],
-      "animate": false,
-      "captureMs": 93,
-      "captureBytes": 7398336,
-      "giUpdateMs": 2.9,
-      "frameMs": 2.61,
-      "probesUpdated": 192,
-      "probeCount": 384,
-      "bounces": 3,
-      "version": 81,
-      "floorNearRed": [
-        0.894,
-        0.562,
-        0.592
-      ],
-      "floorCentre": [
-        1.287,
-        1.331,
-        1.282
-      ],
-      "floorNearGreen": [
-        0.652,
-        0.945,
-        0.703
-      ],
-      "drawCalls": 15,
-      "ok": true,
-      "glError": null
-    }
+    "medianFrameMsShadowsOn": 119.59999990463257,
+    "medianFrameMsShadowsOff": 117.79999995231628
   },
   "tumbling": {
     "lane": "webgl2",
     "light": [
-      -3.0989003635854027,
-      2.46333176653599,
-      -0.7980078549552383
+      0.2810486815682433,
+      2.574961057363055,
+      -3.1876341757781357
+    ],
+    "beforeLight": [
+      -3.18876334392366,
+      2.3052144500201894,
+      -0.2679334552623062
     ],
     "shadowPair": {
-      "shadowPx": 3825,
+      "shadowPx": 3819,
       "drawCallsOn": 9,
       "drawCallsOff": 3,
       "centroid": [
-        497.53281045751635,
-        329.9547712418301
+        496.82979837653835,
+        329.67766431002883
       ]
     },
-    "medianFrameMsShadowsOn": 31.40000009536743,
+    "timingNote": "medianFrameMs* = median of 30 rAF deltas in-page; state.frameMs = demo render-loop EMA",
+    "medianFrameMsShadowsOn": 29.899999856948853,
+    "medianFrameMsShadowsOff": 23.90000009536743,
     "presented": {
       "width": 770,
       "height": 434,
       "total": 334180,
       "nonBg": 334180,
       "nonBgRatio": 1,
-      "distinct": 2373,
+      "distinct": 1498,
+      "tones": 33,
+      "meanLum": 29.646125106208196
+    },
+    "beforePresented": {
+      "width": 770,
+      "height": 434,
+      "total": 334180,
+      "nonBg": 334180,
+      "nonBgRatio": 1,
+      "distinct": 2084,
       "tones": 49,
-      "meanLum": 29.58845842657783
+      "meanLum": 31.44304918304151
     },
     "pageErrors": [],
     "main": {
@@ -104,5 +318,32 @@
       ],
       "state": "settled"
     }
+  },
+  "contactWebgpuRedBefore": {
+    "exitCode": 1,
+    "ok": false,
+    "failureCount": 17,
+    "failures": [
+      "high: contact gap — contactE05 factor=1 (>0.7, shadow detaches from footprint)",
+      "high: contact gap — contactN05 factor=1 (>0.7, shadow detaches from footprint)",
+      "high: contact gap — contactW10 factor=1 (>0.7, shadow detaches from footprint)",
+      "high: contact gap — contactN10 factor=1 (>0.7, shadow detaches from footprint)",
+      "high: contact gap — boundW75 factor=1 (>0.7, shadow detaches from footprint)",
+      "high: contact gap — boundW80 factor=1 (>0.7, shadow detaches from footprint)",
+      "high: contact gap — boundE55 factor=1 (>0.7, shadow detaches from footprint)",
+      "high: contact gap — boundE57 factor=1 (>0.7, shadow detaches from footprint)",
+      "high: contact gap — boundN65 factor=1 (>0.7, shadow detaches from footprint)",
+      "high: contact gap — boundN68 factor=1 (>0.7, shadow detaches from footprint)",
+      "above: contact gap — contactE05 factor=1 (>0.7, shadow detaches from footprint)",
+      "above: contact gap — contactN05 factor=1 (>0.7, shadow detaches from footprint)",
+      "above: contact gap — contactW10 factor=1 (>0.7, shadow detaches from footprint)",
+      "above: contact gap — contactN10 factor=1 (>0.7, shadow detaches from footprint)",
+      "low: contact gap — contactN05 factor=1 (>0.7, shadow detaches from footprint)",
+      "low: contact gap — contactW10 factor=1 (>0.7, shadow detaches from footprint)",
+      "low: contact gap — contactN10 factor=1 (>0.7, shadow detaches from footprint)"
+    ],
+    "stderrTail": [
+      ""
+    ]
   }
 }

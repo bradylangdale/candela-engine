@@ -1,7 +1,16 @@
 #!/usr/bin/env node
-// #304 evidence capture: Cornell + tumbling-box presented screenshots
-// with shadows on, plus perf delta (frame ms, shadow on/off draw calls).
+// #304 evidence capture: Cornell + tumbling-box presented screenshots,
+// before (shadows off) / after (shadows on) at the same camera, plus
+// perf delta (rAF frame-ms on/off, shadow on/off draw calls), plus a
+// WebGPU --bias 0.5 red-before contact run.
 //   node scripts/shadow-evidence-304.mjs
+// Cornell high = near-ceiling light [0, 2.85, 0]; low = side light
+// [1.8, 1.0, 0] (inside the room). SetLight changes the direct term
+// only; the GI probe grid was baked with the page's initial light, so
+// low/high pairs differ in direct shadow only. Tumbling light orbits
+// on a time loop and is not pinnable; its before/after pair records
+// the live light position for each shot.
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,11 +30,15 @@ const frameTiming = () => new Promise((res) => {
   requestAnimationFrame(tick);
 });
 const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+// rAF deltas measured in-page (30 frames, SwiftShader headless); the
+// demo's own state.frameMs is an EMA inside its render loop. The two
+// disagree by design; both are recorded, never conflated.
+const TIMING_NOTE = 'medianFrameMs* = median of 30 rAF deltas in-page; state.frameMs = demo render-loop EMA';
 
 const browser = await puppeteer.launch(launchOptions('webgl2'));
 const out = {};
 
-// --- Cornell ---
+// --- Cornell: high + low, before + after ---
 {
   const served = await serveRepo();
   const page = await browser.newPage();
@@ -34,19 +47,35 @@ const out = {};
     { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(() => window.__candelaCornell?.ok === true,
     { timeout: 30000, polling: 100 });
-  await page.evaluate(() => window.__candelaCornellSetLight(0, 2.85, 0));
-  await waitForFrames(page, 8);
-  const timing = await page.evaluate(frameTiming);
-  const presented = await presentedCanvasStats(page, '#scene', { bg: [8, 8, 10], tolerance: 8 });
-  const png = await page.screenshot();
-  writeFileSync(join(REPO_ROOT, 'evidence/304/cornell-after.png'), png);
-  out.cornell = { lane: 'webgl2', light: [0, 2.85, 0], medianFrameMs: median(timing),
-    presented, pageErrors: errors,
-    state: await page.evaluate(() => window.__candelaCornell) };
+  const captures = {};
+  for (const [name, light, shadowsOn] of [
+    ['high-before', [0, 2.85, 0], false],
+    ['high-after', [0, 2.85, 0], true],
+    ['low-before', [1.8, 1.0, 0], false],
+    ['low-after', [1.8, 1.0, 0], true],
+  ]) {
+    await page.evaluate(([x, y, z, on]) => {
+      window.__candelaCornellSetLight(x, y, z);
+      window.__candelaCornellSetShadows(on);
+    }, [...light, shadowsOn]);
+    await waitForFrames(page, 8);
+    const timing = await page.evaluate(frameTiming);
+    const presented = await presentedCanvasStats(page, '#scene', { bg: [8, 8, 10], tolerance: 8 });
+    const png = await page.screenshot();
+    writeFileSync(join(REPO_ROOT, `evidence/304/cornell-${name}.png`), png);
+    if (name === 'high-after')
+      writeFileSync(join(REPO_ROOT, 'evidence/304/cornell-after.png'), png);
+    captures[name] = { light, shadowsOn, medianFrameMs: median(timing), presented,
+      state: await page.evaluate(() => window.__candelaCornell) };
+  }
+  out.cornell = { lane: 'webgl2', timingNote: TIMING_NOTE, captures,
+    pageErrors: errors,
+    medianFrameMsShadowsOn: captures['high-after'].medianFrameMs,
+    medianFrameMsShadowsOff: captures['high-before'].medianFrameMs };
   await page.close(); served.close();
 }
 
-// --- Tumbling ---
+// --- Tumbling: before (off) + after (on), timing both ways ---
 {
   const site = mkdtempSync(join(tmpdir(), 'candela-tumbling-evidence-'));
   const demoDir = join(site, 'demos', 'tumbling-box');
@@ -79,18 +108,53 @@ const out = {};
     return { shadowPx, drawCallsOn, drawCallsOff,
       centroid: shadowPx ? [cx / shadowPx, cy / shadowPx] : null };
   });
+  // Before: shadows off, presented shot + timing.
+  await page.evaluate(() => window.__candelaTumblingSetShadows(false));
+  await waitForFrames(page, 8);
+  const timingOff = await page.evaluate(frameTiming);
+  const beforePresented = await presentedCanvasStats(page, '#scene', { bg: [0, 0, 0], tolerance: 8 });
+  const beforePng = await page.screenshot();
+  writeFileSync(join(REPO_ROOT, 'evidence/304/tumbling-before.png'), beforePng);
+  const beforeLight = await page.evaluate(() => window.__candelaTumbling.light?.position);
+  // After: shadows on, presented shot + timing.
+  await page.evaluate(() => window.__candelaTumblingSetShadows(true));
+  await waitForFrames(page, 8);
   const timingOn = await page.evaluate(frameTiming);
   const presented = await presentedCanvasStats(page, '#scene', { bg: [0, 0, 0], tolerance: 8 });
   const png = await page.screenshot();
   writeFileSync(join(REPO_ROOT, 'evidence/304/tumbling-after.png'), png);
   const st = await page.evaluate(() => window.__candelaTumbling);
-  out.tumbling = { lane: st.lane, light: st.light?.position, shadowPair,
-    medianFrameMsShadowsOn: median(timingOn), presented, pageErrors: errors,
+  out.tumbling = { lane: st.lane, light: st.light?.position, beforeLight,
+    shadowPair, timingNote: TIMING_NOTE,
+    medianFrameMsShadowsOn: median(timingOn),
+    medianFrameMsShadowsOff: median(timingOff),
+    presented, beforePresented, pageErrors: errors,
     main: { position: st.main.position, eulerDeg: st.main.eulerDeg, state: st.main.state } };
   await page.close(); served.close();
 }
 await browser.close();
+
+// --- WebGPU red-before: --bias 0.5 must fail the contact gate ---
+{
+  const r = spawnSync(process.execPath,
+    [join(REPO_ROOT, 'scripts/shadow-contact-check.mjs'), '--profile', 'webgpu',
+      '--bias', '0.5', '--out', join(REPO_ROOT, 'evidence/304/contact-before-webgpu.json')],
+    { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1024 * 1024 * 4 });
+  let record = null;
+  try { record = JSON.parse(r.stdout); } catch { /* record parsed from file below */ }
+  out.contactWebgpuRedBefore = { exitCode: r.status, ok: record?.ok ?? null,
+    failureCount: record?.failures?.length ?? null, failures: record?.failures ?? null,
+    stderrTail: (r.stderr || '').trim().split('\n').slice(-3) };
+}
 writeFileSync(join(REPO_ROOT, 'evidence/304/demo-evidence.json'),
   JSON.stringify(out, null, 2));
-console.log(JSON.stringify({ cornell: out.cornell && { medianFrameMs: out.cornell.medianFrameMs, presented: out.cornell.presented, pageErrors: out.cornell.pageErrors },
-  tumbling: out.tumbling && { shadowPair: out.tumbling.shadowPair, medianFrameMsShadowsOn: out.tumbling.medianFrameMsShadowsOn, pageErrors: out.tumbling.pageErrors } }, null, 2));
+console.log(JSON.stringify({ cornell: out.cornell && {
+    medianFrameMsShadowsOn: out.cornell.medianFrameMsShadowsOn,
+    medianFrameMsShadowsOff: out.cornell.medianFrameMsShadowsOff,
+    highAfter: out.cornell.captures['high-after'].presented,
+    pageErrors: out.cornell.pageErrors },
+  tumbling: out.tumbling && { shadowPair: out.tumbling.shadowPair,
+    medianFrameMsShadowsOn: out.tumbling.medianFrameMsShadowsOn,
+    medianFrameMsShadowsOff: out.tumbling.medianFrameMsShadowsOff,
+    pageErrors: out.tumbling.pageErrors },
+  contactWebgpuRedBefore: out.contactWebgpuRedBefore }, null, 2));
