@@ -22,7 +22,13 @@ import type {
   SubmissionScene,
 } from "./submission";
 import { packPointShadowUniforms, shadowPlan } from "./submission";
-import { GLSL_FRAG, GLSL_VERT } from "./submission-shaders";
+import {
+  GLSL_FRAG,
+  GLSL_VERT,
+  GTAO_FRAG,
+  GTAO_VERT,
+  UPSAMPLE_FRAG,
+} from "./submission-shaders";
 import {
   IDENTITY,
   modelDeterminantSign,
@@ -59,6 +65,12 @@ export class WebGL2Renderer implements EngineRenderer {
   private depthUniforms = new Map<string, any>();
   private shadowMaps: { tex: any; fbo: any }[] = [];
   private shadowRes = 0;
+  private gtaoProgram: any;
+  private gtaoUniforms = new Map<string, any>();
+  private upProgram: any;
+  private upUniforms = new Map<string, any>();
+  private sceneFBO: { tex: any; depthTex: any; fbo: any; w: number; h: number } | null = null;
+  private aoHalfFBO: { tex: any; fbo: any; w: number; h: number } | null = null;
   private lastError: string | null = null;
 
   private envTexture(chain: Uint8Array[][] | undefined) {
@@ -291,6 +303,89 @@ void main() {
       "uHasTex",
     ])
       this.depthUniforms.set(name, gl.getUniformLocation(dProg, name));
+    // #314 GTAO post pass (full-res) + bilateral upsample (half-res).
+    const mkProg = (frag: string) => {
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, GTAO_VERT));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, frag));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+        throw new Error(`gtao link: ${gl.getProgramInfoLog(p)}`);
+      return p;
+    };
+    this.gtaoProgram = mkProg(GTAO_FRAG);
+    for (const name of [
+      "uInvVP",
+      "uProj",
+      "uResolution",
+      "uRadius",
+      "uBias",
+      "uIntensity",
+      "uMultiBounce",
+      "uMode",
+      "uDepthTex",
+      "uColorTex",
+    ])
+      this.gtaoUniforms.set(name, gl.getUniformLocation(this.gtaoProgram, name));
+    this.upProgram = mkProg(UPSAMPLE_FRAG);
+    for (const name of [
+      "uResolution",
+      "uHalfTexel",
+      "uSigmaDepth",
+      "uSigmaLum",
+      "uAoHalfTex",
+      "uDepthTex",
+      "uColorTex",
+    ])
+      this.upUniforms.set(name, gl.getUniformLocation(this.upProgram, name));
+  }
+
+  /** Scene colour+depth FBO for the GTAO pass (#314). */
+  private ensureSceneFBO(w: number, h: number) {
+    const gl = this.gl;
+    if (this.sceneFBO?.w === w && this.sceneFBO?.h === h) return this.sceneFBO;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const depthTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, depthTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
+    console.log('depth texImage err', gl.getError(), 'tex', !!depthTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+    console.log('sceneFBO status', gl.checkFramebufferStatus(gl.FRAMEBUFFER), 'depthTex', !!depthTex);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.sceneFBO = { tex, depthTex, fbo, w, h };
+    return this.sceneFBO;
+  }
+
+  /** Half-res AO factor FBO for the bilateral upsample (#314). */
+  private ensureAoHalfFBO(w: number, h: number) {
+    const gl = this.gl;
+    if (this.aoHalfFBO?.w === w && this.aoHalfFBO?.h === h) return this.aoHalfFBO;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.aoHalfFBO = { tex, fbo, w, h };
+    return this.aoHalfFBO;
   }
 
   private ensureShadowMaps(resolution: number) {
@@ -565,7 +660,15 @@ void main() {
     }
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.clearColor(clear[0], clear[1], clear[2], clear[3]);
+    gl.clearDepth(1.0);
+    gl.depthFunc(gl.LESS);
     gl.enable(gl.DEPTH_TEST);
+    const gtao = scene.gtao;
+    let fbo: ReturnType<WebGL2Renderer["ensureSceneFBO"]> | null = null;
+    if (gtao) {
+      fbo = this.ensureSceneFBO(this.canvas.width, this.canvas.height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fbo);
+    }
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.program);
     const loc = (n: string) => this.uniforms.get(n);
@@ -582,6 +685,8 @@ void main() {
         : packPointShadowUniforms(scene, false)
       : null;
     let triangles = 0;
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
     // #261: opaque/MASK first, BLEND second (no depth write, alpha
     // blend) — stable scene order within each pass.
     const orderedMeshes = [
@@ -783,12 +888,76 @@ void main() {
     gl.disable(gl.BLEND);
     gl.depthMask(true);
     gl.disable(gl.CULL_FACE);
+    if (fbo) {
+      const px = new Uint8Array(4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fbo);
+      gl.readPixels(240, 240, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      console.log('colour readPixels centre', px[0], px[1], px[2], px[3], 'err', gl.getError());
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    let aoDraws = 0;
+    if (gtao && fbo) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.DEPTH_TEST);
+      const setGtao = (w: number, h: number, mode: number) => {
+        gl.useProgram(this.gtaoProgram);
+        gl.uniformMatrix4fv(this.gtaoUniforms.get("uInvVP"), false, gtao.invProj);
+        gl.uniformMatrix4fv(this.gtaoUniforms.get("uProj"), false, gtao.proj);
+        gl.uniform2f(this.gtaoUniforms.get("uResolution"), w, h);
+        gl.uniform1f(this.gtaoUniforms.get("uRadius"), gtao.radius);
+        gl.uniform1f(this.gtaoUniforms.get("uBias"), gtao.bias);
+        gl.uniform1f(this.gtaoUniforms.get("uIntensity"), gtao.intensity);
+        gl.uniform1f(this.gtaoUniforms.get("uMultiBounce"), gtao.multiBounce === false ? 0 : 1);
+        gl.uniform1f(this.gtaoUniforms.get("uMode"), mode);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, fbo.depthTex);
+        gl.uniform1i(this.gtaoUniforms.get("uDepthTex"), 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, fbo.tex);
+        gl.uniform1i(this.gtaoUniforms.get("uColorTex"), 1);
+      };
+      if (gtao.halfRes) {
+        const hw = Math.max(1, Math.floor(this.canvas.width / 2));
+        const hh = Math.max(1, Math.floor(this.canvas.height / 2));
+        const half = this.ensureAoHalfFBO(hw, hh);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, half.fbo);
+        gl.viewport(0, 0, hw, hh);
+        gl.clearColor(1, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        setGtao(hw, hh, 1);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        aoDraws += 1;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        gl.useProgram(this.upProgram);
+        gl.uniform2f(this.upUniforms.get("uResolution"), this.canvas.width, this.canvas.height);
+        gl.uniform2f(this.upUniforms.get("uHalfTexel"), 1 / hw, 1 / hh);
+        gl.uniform1f(this.upUniforms.get("uSigmaDepth"), 0.01);
+        gl.uniform1f(this.upUniforms.get("uSigmaLum"), 0.1);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, half.tex);
+        gl.uniform1i(this.upUniforms.get("uAoHalfTex"), 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, fbo.depthTex);
+        gl.uniform1i(this.upUniforms.get("uDepthTex"), 1);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, fbo.tex);
+        gl.uniform1i(this.upUniforms.get("uColorTex"), 2);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        aoDraws += 1;
+      } else {
+        setGtao(this.canvas.width, this.canvas.height, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        aoDraws += 1;
+      }
+      gl.enable(gl.DEPTH_TEST);
+    }
     const err = gl.getError();
     this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
     this.presentCount++;
     return {
-      drawCalls: scene.meshes.length + (plan ? 6 : 0),
-      triangles: triangles + shadowTriangles,
+      drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
+      triangles: triangles + shadowTriangles + aoDraws,
       mainDrawCalls: scene.meshes.length,
       mainTriangles: triangles,
       presented: true,

@@ -502,6 +502,154 @@ export function ssaoCurve(occlusion) {
     return 1 - (1 - ao * ao) * SSAO_INTENSITY_TYPED;
 }
 
+// ---- packages/engine/src/gtao.ts ----
+/**
+ * #314 GTAO (Jimenez et al., "Practical Realtime Strategies for
+ * Large Scale Virtual Environments", Activision 2016): Tier 1
+ * screen-space ambient occlusion replacing the #145 SSAO kernel
+ * pass as the engine's single AO contract, both lanes.
+ *
+ * Where SSAO tests a Fibonacci hemisphere kernel against depth,
+ * GTAO integrates the horizon angle in the tangent plane: for
+ * each of `GTAO_DIRECTIONS` directions it walks
+ * `GTAO_RINGS` depth samples, finds the occluder with the
+ * steepest horizon, and takes the ambient factor from the
+ * horizon angle. The result is exact contact darkening at
+ * ~16 directions x 3 rings, no kernel upload, and (with the
+ * half-res option) a bilateral-upsampled AO buffer.
+ *
+ * This module is the CPU reference the WGSL/GLSL passes in
+ * `submission-shaders.ts` mirror:
+ *   - `gtaoDirections()`  — deterministic golden-angle azimuths
+ *   - `gtaoHorizonAngle()` — max occluder ratio -> horizon angle
+ *   - `gtaoVisibility()`   — horizon angle -> per-direction visibility
+ *   - `gtaoAmbient()`      — mean visibility over directions
+ *   - `gtaoCurve()`        — quadratic response + intensity blend
+ *   - `gtaoMultiBounce()`  — Jimenez multi-bounce correction
+ *   - `bilateralWeight()`  — half-res -> full-res upsample weights
+ *   - `gtaoHalfResScale()` — half-res resolution factor
+ */
+/** Directions in the tangent plane per pixel (Jimenez default 16). */
+export const GTAO_DIRECTIONS = 16;
+/** Depth rings per direction (Jimenez default 3). */
+export const GTAO_RINGS = 3;
+/** Horizon sample radius in view units (matches SSAO occluder scale). */
+export const GTAO_RADIUS = 0.6;
+/** Depth bias in [0,1] depth units: self-sampling guard. */
+export const GTAO_BIAS = 0.002;
+/** How strongly occlusion darkens: output = mix(1, ao^2, INTENSITY). */
+export const GTAO_INTENSITY = 0.85;
+/** Half-res AO buffer scale factor (0.5 = half resolution). */
+export const GTAO_HALF_RES_SCALE = 0.5;
+/**
+ * Deterministic golden-angle azimuths in the tangent plane:
+ * `count` unit 2-vectors (cos, sin), no RNG. Mirrors the
+ * Fibonacci ordering used by `ssaoKernel`, folded onto the
+ * tangent plane instead of a hemisphere.
+ */
+export function gtaoDirections(count) {
+    if (count <= 0)
+        throw new Error("gtaoDirections: count must be > 0");
+    const out = new Float32Array(count * 2);
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < count; i++) {
+        const theta = golden * i;
+        out[i * 2] = Math.cos(theta);
+        out[i * 2 + 1] = Math.sin(theta);
+    }
+    return out;
+}
+/**
+ * Horizon angle for one direction from the occluder ratios
+ * found along its rings. Each ratio is
+ * `(occluderZ - expectedZ) / screenDistance` measured in view
+ * space: positive when the occluder is closer than the tangent
+ * plane point at that ring, negative (or absent) otherwise.
+ * The horizon is the steepest occluder: `atan(max ratio)`,
+ * clamped to [0, pi/2]. Empty / all-negative input = no horizon.
+ */
+export function gtaoHorizonAngle(ratios) {
+    let maxRatio = 0;
+    for (const r of ratios)
+        if (r > maxRatio)
+            maxRatio = r;
+    return Math.atan(maxRatio);
+}
+/**
+ * Per-direction visibility from a horizon angle: 1 when the
+ * horizon is flat (no occluder), 0 when the horizon reaches
+ * the surface normal (wall touching the surface). `cos` gives
+ * the smooth Jimenez-style falloff.
+ */
+export function gtaoVisibility(horizon) {
+    const h = Math.min(Math.PI / 2, Math.max(0, horizon));
+    return Math.cos(h);
+}
+/**
+ * Ambient factor from the horizon angles over all directions:
+ * the mean per-direction visibility. Empty input is fully open.
+ */
+export function gtaoAmbient(horizons) {
+    if (horizons.length === 0)
+        return 1;
+    let sum = 0;
+    for (const h of horizons)
+        sum += gtaoVisibility(h);
+    return sum / horizons.length;
+}
+/** Quadratic response curve blended by intensity: 1 = untouched. */
+export function gtaoCurve(ambient) {
+    const ao = Math.min(1, Math.max(0, ambient));
+    return 1 - (1 - ao * ao) * GTAO_INTENSITY;
+}
+/**
+ * Multi-bounce correction (Jimenez): ambient light that was
+ * bounced off the surrounding surfaces returns coloured light
+ * into the crevice, so a single-bounce AO factor greys out
+ * coloured walls. Iterate the bounce return
+ * `ao += (1 - ao) * albedo * ao` — the returned light is
+ * proportional to the ambient that already got in — for
+ * `iterations` bounces (default 2). `albedo` is the surface
+ * bounce colour in [0, 1] (luminance); albedo 0 leaves AO
+ * untouched, and fully-open AO stays 1.
+ */
+export function gtaoMultiBounce(ambient, albedo, iterations = 2) {
+    const ao0 = Math.min(1, Math.max(0, ambient));
+    const a = Math.min(1, Math.max(0, albedo));
+    let ao = ao0;
+    for (let i = 0; i < iterations; i++)
+        ao += (1 - ao) * a * ao;
+    return Math.min(1, Math.max(0, ao));
+}
+/**
+ * Bilateral upsample weight for one half-res AO sample: the
+ * product of a depth Gaussian and a colour-luminance Gaussian.
+ * Returns 1 when both deltas are zero, 0 when either delta is
+ * far beyond its sigma. Sigmas must be > 0.
+ */
+export function bilateralWeight(depthDiff, lumDiff, sigmaDepth, sigmaLum) {
+    if (sigmaDepth <= 0 || sigmaLum <= 0)
+        throw new Error("bilateralWeight: sigmas must be > 0");
+    const d = depthDiff / sigmaDepth;
+    const l = lumDiff / sigmaLum;
+    return Math.exp(-0.5 * (d * d + l * l));
+}
+/**
+ * AO buffer resolution for a draw of `width` x `height`:
+ * half-res means half the pixels per axis (quarter the pixels).
+ * Returns the buffer size, never larger than the draw.
+ */
+export function gtaoHalfResScale(width, height, halfRes) {
+    if (width <= 0 || height <= 0)
+        throw new Error("gtaoHalfResScale: width/height must be > 0");
+    if (!halfRes)
+        return { width, height };
+    return {
+        width: Math.max(1, Math.floor(width * GTAO_HALF_RES_SCALE)),
+        height: Math.max(1, Math.floor(height * GTAO_HALF_RES_SCALE)),
+    };
+}
+
 // ---- packages/engine/src/submission-uniforms.ts ----
 /**
  * Uniform packing / layout for the submission layer (#256 slice 1).
@@ -1125,41 +1273,109 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   let emissive = select(u.emissive, u.emissive * textureSample(emissiveTex, emissiveSamp, in.uv).rgb, hasTex(8.0));
   return vec4f(rgb + emissive + (ign - 0.5) / 255.0, outAlpha);
 }`;
-/** WebGPU ambient-occlusion pass shader (WGSL). */
+/** WebGPU GTAO pass shader (WGSL, #314).
+ *  Horizon integration in the tangent plane: reconstruct view
+ *  position from depth, estimate the normal from the depth
+ *  gradient, then for 16 golden-angle directions x 3 rings
+ *  find the steepest occluder and take visibility from the
+ *  horizon angle (mirrors gtao.ts). Multi-bounce uses the
+ *  scene colour luminance as the bounce albedo. `mode` 0 =
+ *  modulate colour in place; 1 = write the AO factor alone
+ *  (half-res buffer for the bilateral upsample pass). */
 export const AO_WGSL = /* wgsl */ `
-struct AOUniforms { invVP: mat4x4f, proj: mat4x4f, upView: vec3f, resolution: vec2f, radius: f32, bias: f32, intensity: f32 }
+struct AOUniforms { invVP: mat4x4f, proj: mat4x4f, resolution: vec2f,
+  radius: f32, bias: f32, intensity: f32, multiBounce: f32, mode: f32, pad: f32 }
 @group(0) @binding(0) var<uniform> ao: AOUniforms;
-@group(0) @binding(1) var<uniform> kernel: array<vec3f, 32>;
-@group(0) @binding(2) var depthTex: texture_depth_2d;
-@group(0) @binding(3) var depthSampler: sampler;
-@group(0) @binding(4) var colorTex: texture_2d<f32>;
-@group(0) @binding(5) var colorSampler: sampler;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var depthSampler: sampler;
+@group(0) @binding(3) var colorTex: texture_2d<f32>;
+@group(0) @binding(4) var colorSampler: sampler;
 @vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
   var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
   return vec4f(p[idx], 0.0, 1.0); }
-@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let uv = position.xy / ao.resolution;
+fn reconstruct(uv: vec2f) -> vec3f {
   let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
   let ndc = vec3(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0), depth * 2.0 - 1.0);
-  var viewPos = ao.invVP * vec4f(ndc, 1.0);
-  viewPos /= viewPos.w;
-  var hits = 0;
-  for (var i: i32 = 0; i < 32; i = i + 1) {
-    let samplePos = viewPos.xyz + kernel[i] * ao.radius;
-    let clip = ao.proj * vec4f(samplePos, 1.0);
-    if (clip.w <= 0.0001) { continue; }
-    let suvNdc = clip.xy / clip.w * 0.5 + 0.5;
-    let suv = vec2(suvNdc.x, 1.0 - suvNdc.y);
-    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
-    let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
-    let depthAtSample = (clip.z / clip.w + 1.0) * 0.5;
-    if (sampled < depthAtSample - ao.bias) { hits = hits + 1; } }
-  let occlusion = 1.0 - f32(hits) / 32.0;
-  let factor = 1.0 - (1.0 - occlusion * occlusion) * ao.intensity;
+  var vp = ao.invVP * vec4f(ndc, 1.0);
+  return vp.xyz / vp.w; }
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let uv = position.xy / ao.resolution;
+  let viewPos = reconstruct(uv);
+  let texel = 1.0 / ao.resolution;
+  let px = reconstruct(uv + vec2(texel.x, 0.0)) - viewPos;
+  let py = reconstruct(uv + vec2(0.0, texel.y)) - viewPos;
+  var normal = normalize(cross(py, px));
+  if (dot(normal, viewPos) > 0.0) { normal = -normal; }
+  let arb = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(normal.x) > 0.9);
+  let tangent = normalize(arb - normal * dot(arb, normal));
+  let bitangent = normalize(cross(normal, tangent));
+  let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
+  let color = textureSampleLevel(colorTex, colorSampler, uv, 0).rgb;
+  var ambient = 0.0;
+  for (var d: i32 = 0; d < 16; d = d + 1) {
+    let theta = 2.39996322972865 * f32(d);
+    let dir = tangent * cos(theta) + bitangent * sin(theta);
+    var maxRatio = 0.0;
+    for (var ring: i32 = 0; ring < 3; ring = ring + 1) {
+      let dist = ao.radius * (f32(ring) + 1.0) / 3.0;
+      let samplePos = viewPos + dir * dist;
+      let clip = ao.proj * vec4f(samplePos, 1.0);
+      if (clip.w <= 0.0001) { continue; }
+      var suv = vec2(clip.xy / clip.w * 0.5 + 0.5);
+      suv.y = 1.0 - suv.y;
+      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
+      let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
+      if (sampled < depth - ao.bias) {
+        let sampleView = reconstruct(suv);
+        let ratio = (sampleView.z - samplePos.z) / dist;
+        maxRatio = max(maxRatio, ratio); } }
+    let horizon = atan(maxRatio, 1.0);
+    ambient += cos(clamp(horizon, 0.0, 3.14159265 / 2.0)); }
+  ambient /= 16.0;
+  // Multi-bounce: bounce albedo from colour luminance.
+  let albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
+  if (ao.multiBounce > 0.5) {
+    for (var i: i32 = 0; i < 2; i = i + 1) {
+      ambient = ambient + (1.0 - ambient) * albedo * ambient; } }
+  ambient = clamp(ambient, 0.0, 1.0);
+  let factor = 1.0 - (1.0 - ambient * ambient) * ao.intensity;
+  if (ao.mode > 0.5) { return vec4f(factor, 0.0, 0.0, 1.0); }
   let ign = fract(52.9829189 * fract(dot(position.xy,
     vec2f(0.06711056, 0.00583715))));
-  return vec4f(textureSampleLevel(colorTex, colorSampler, uv, 0).rgb * factor
-    + (ign - 0.5) / 255.0, 1.0); }`;
+  return vec4f(color * factor + (ign - 0.5) / 255.0, 1.0); }`;
+/** Alias: the AO pass is GTAO since #314. */
+export const GTAO_WGSL = AO_WGSL;
+/** WebGPU half-res bilateral upsample (WGSL, #314): blends the
+ *  four half-res AO neighbours of a full-res pixel, weighted by
+ *  depth and luminance Gaussians against the centre sample
+ *  (mirrors bilateralWeight in gtao.ts). */
+export const UPSAMPLE_WGSL = /* wgsl */ `
+struct UpUniforms { resolution: vec2f, halfTexel: vec2f, sigmaDepth: f32, sigmaLum: f32 }
+@group(0) @binding(0) var<uniform> up: UpUniforms;
+@group(0) @binding(1) var aoHalfTex: texture_2d<f32>;
+@group(0) @binding(2) var aoSampler: sampler;
+@group(0) @binding(3) var depthTex: texture_depth_2d;
+@group(0) @binding(4) var depthSampler: sampler;
+@group(0) @binding(5) var colorTex: texture_2d<f32>;
+@group(0) @binding(6) var colorSampler: sampler;
+@vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[idx], 0.0, 1.0); }
+fn lum(rgb: vec3f) -> f32 { return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b; }
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let uv = position.xy / up.resolution;
+  let centerDepth = textureSampleLevel(depthTex, depthSampler, uv, 0);
+  let centerColor = textureSampleLevel(colorTex, colorSampler, uv, 0).rgb;
+  var sum = 0.0; var wsum = 0.0;
+  for (var oy: i32 = -1; oy <= 1; oy = oy + 2) {
+    for (var ox: i32 = -1; ox <= 1; ox = ox + 2) {
+      let nuv = uv + vec2(f32(ox), f32(oy)) * up.halfTexel;
+      let w = exp(-0.5 * (pow((centerDepth - textureSampleLevel(depthTex, depthSampler, nuv, 0)) / up.sigmaDepth, 2.0)
+        + pow((lum(centerColor) - lum(textureSampleLevel(colorTex, colorSampler, nuv, 0).rgb)) / up.sigmaLum, 2.0)));
+      sum += w * textureSampleLevel(aoHalfTex, aoSampler, nuv, 0).r; wsum += w; } }
+  let ign = fract(52.9829189 * fract(dot(position.xy,
+    vec2f(0.06711056, 0.00583715))));
+  return vec4f(centerColor * (sum / max(wsum, 1e-6)) + (ign - 0.5) / 255.0, 1.0); }`;
 /** WebGL2 lane vertex shader (GLSL). */
 export const GLSL_VERT = `#version 300 es
 layout(location=0) in vec3 position;
@@ -1522,6 +1738,90 @@ void main() {
   vec3 emissive = hasTex(8.0) ? uEmissive * textureLod(uEmissiveTex, vUv, 0.0).rgb : uEmissive;
   fragColor = vec4(rgb + emissive + (ign - 0.5) / 255.0, outAlpha);
 }`;
+/** WebGL2 fullscreen triangle vertex (no attributes). */
+export const GTAO_VERT = `#version 300 es
+void main() {
+  vec2 p = (gl_VertexID == 0) ? vec2(-1.0, -1.0)
+          : (gl_VertexID == 1) ? vec2(3.0, -1.0) : vec2(-1.0, 3.0);
+  gl_Position = vec4(p, 0.0, 1.0); }`;
+/** WebGL2 GTAO pass (GLSL, #314): horizon integration mirroring
+ *  AO_WGSL / gtao.ts. `uMode` 0 = modulate colour, 1 = write AO
+ *  factor alone (half-res buffer for the upsample pass). */
+export const GTAO_FRAG = `#version 300 es
+precision highp float;
+uniform mat4 uInvVP; uniform mat4 uProj;
+uniform vec2 uResolution; uniform float uRadius; uniform float uBias;
+uniform float uIntensity; uniform float uMultiBounce; uniform float uMode;
+uniform sampler2D uDepthTex; uniform sampler2D uColorTex;
+out vec4 fragColor;
+vec3 reconstruct(vec2 uv) {
+  float depth = texture(uDepthTex, uv).r;
+  vec3 ndc = vec3(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0), depth * 2.0 - 1.0);
+  vec4 vp = uInvVP * vec4(ndc, 1.0);
+  return vp.xyz / vp.w; }
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec3 viewPos = reconstruct(uv);
+  vec2 texel = 1.0 / uResolution;
+  vec3 px = reconstruct(uv + vec2(texel.x, 0.0)) - viewPos;
+  vec3 py = reconstruct(uv + vec2(0.0, texel.y)) - viewPos;
+  vec3 normal = normalize(cross(py, px));
+  if (dot(normal, viewPos) > 0.0) normal = -normal;
+  vec3 arb = abs(normal.x) > 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 tangent = normalize(arb - normal * dot(arb, normal));
+  vec3 bitangent = normalize(cross(normal, tangent));
+  float depth = texture(uDepthTex, uv).r;
+  vec3 color = texture(uColorTex, uv).rgb;
+  float ambient = 0.0;
+  for (int d = 0; d < 16; d++) {
+    float theta = 2.39996322972865 * float(d);
+    vec3 dir = tangent * cos(theta) + bitangent * sin(theta);
+    float maxRatio = 0.0;
+    for (int ring = 0; ring < 3; ring++) {
+      float dist = uRadius * (float(ring) + 1.0) / 3.0;
+      vec3 samplePos = viewPos + dir * dist;
+      vec4 clip = uProj * vec4(samplePos, 1.0);
+      if (clip.w <= 0.0001) continue;
+      vec2 suv = clip.xy / clip.w * 0.5 + 0.5; // WebGL UV origin is bottom-left: no flip
+      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
+      float sampled = texture(uDepthTex, suv).r;
+      if (sampled < depth - uBias) {
+        vec3 sampleView = reconstruct(suv);
+        maxRatio = max(maxRatio, (sampleView.z - samplePos.z) / dist); } }
+    ambient += cos(clamp(atan(maxRatio), 0.0, 3.14159265 / 2.0)); }
+  ambient /= 16.0;
+  float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
+  if (uMultiBounce > 0.5) {
+    for (int i = 0; i < 2; i++) ambient += (1.0 - ambient) * albedo * ambient; }
+  ambient = clamp(ambient, 0.0, 1.0);
+  float factor = 1.0 - (1.0 - ambient * ambient) * uIntensity;
+  if (uMode > 0.5) { fragColor = vec4(factor, 0.0, 0.0, 1.0); return; }
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  fragColor = vec4(vec3(ambient), 1.0); }`;
+/** WebGL2 half-res bilateral upsample (GLSL, #314): mirror of
+ *  UPSAMPLE_WGSL. */
+export const UPSAMPLE_FRAG = `#version 300 es
+precision highp float;
+uniform vec2 uResolution; uniform vec2 uHalfTexel;
+uniform float uSigmaDepth; uniform float uSigmaLum;
+uniform sampler2D uAoHalfTex; uniform sampler2D uDepthTex; uniform sampler2D uColorTex;
+out vec4 fragColor;
+float lum(vec3 rgb) { return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b; }
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  float centerDepth = texture(uDepthTex, uv).r;
+  vec3 centerColor = texture(uColorTex, uv).rgb;
+  float sum = 0.0; float wsum = 0.0;
+  for (int oy = -1; oy <= 1; oy += 2) {
+    for (int ox = -1; ox <= 1; ox += 2) {
+      vec2 nuv = uv + vec2(float(ox), float(oy)) * uHalfTexel;
+      float w = exp(-0.5 * (pow((centerDepth - texture(uDepthTex, nuv).r) / uSigmaDepth, 2.0)
+        + pow((lum(centerColor) - lum(texture(uColorTex, nuv).rgb)) / uSigmaLum, 2.0)));
+      sum += w * texture(uAoHalfTex, nuv).r; wsum += w; } }
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  fragColor = vec4(centerColor * (sum / max(wsum, 1e-6)) + (ign - 0.5) / 255.0, 1.0); }`;
 
 // ---- packages/engine/src/textures.ts ----
 /**
@@ -1765,6 +2065,12 @@ export class WebGL2Renderer {
     depthUniforms = new Map();
     shadowMaps = [];
     shadowRes = 0;
+    gtaoProgram;
+    gtaoUniforms = new Map();
+    upProgram;
+    upUniforms = new Map();
+    sceneFBO = null;
+    aoHalfFBO = null;
     lastError = null;
     envTexture(chain) {
         const gl = this.gl;
@@ -1938,6 +2244,89 @@ void main() {
             "uHasTex",
         ])
             this.depthUniforms.set(name, gl.getUniformLocation(dProg, name));
+        // #314 GTAO post pass (full-res) + bilateral upsample (half-res).
+        const mkProg = (frag) => {
+            const p = gl.createProgram();
+            gl.attachShader(p, compile(gl.VERTEX_SHADER, GTAO_VERT));
+            gl.attachShader(p, compile(gl.FRAGMENT_SHADER, frag));
+            gl.linkProgram(p);
+            if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+                throw new Error(`gtao link: ${gl.getProgramInfoLog(p)}`);
+            return p;
+        };
+        this.gtaoProgram = mkProg(GTAO_FRAG);
+        for (const name of [
+            "uInvVP",
+            "uProj",
+            "uResolution",
+            "uRadius",
+            "uBias",
+            "uIntensity",
+            "uMultiBounce",
+            "uMode",
+            "uDepthTex",
+            "uColorTex",
+        ])
+            this.gtaoUniforms.set(name, gl.getUniformLocation(this.gtaoProgram, name));
+        this.upProgram = mkProg(UPSAMPLE_FRAG);
+        for (const name of [
+            "uResolution",
+            "uHalfTexel",
+            "uSigmaDepth",
+            "uSigmaLum",
+            "uAoHalfTex",
+            "uDepthTex",
+            "uColorTex",
+        ])
+            this.upUniforms.set(name, gl.getUniformLocation(this.upProgram, name));
+    }
+    /** Scene colour+depth FBO for the GTAO pass (#314). */
+    ensureSceneFBO(w, h) {
+        const gl = this.gl;
+        if (this.sceneFBO?.w === w && this.sceneFBO?.h === h)
+            return this.sceneFBO;
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        const depthTex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, depthTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
+        console.log('depth texImage err', gl.getError(), 'tex', !!depthTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+        console.log('sceneFBO status', gl.checkFramebufferStatus(gl.FRAMEBUFFER), 'depthTex', !!depthTex);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.sceneFBO = { tex, depthTex, fbo, w, h };
+        return this.sceneFBO;
+    }
+    /** Half-res AO factor FBO for the bilateral upsample (#314). */
+    ensureAoHalfFBO(w, h) {
+        const gl = this.gl;
+        if (this.aoHalfFBO?.w === w && this.aoHalfFBO?.h === h)
+            return this.aoHalfFBO;
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.aoHalfFBO = { tex, fbo, w, h };
+        return this.aoHalfFBO;
     }
     ensureShadowMaps(resolution) {
         const gl = this.gl;
@@ -2129,7 +2518,15 @@ void main() {
         }
         gl.viewport(0, 0, this.canvas.width, this.canvas.height);
         gl.clearColor(clear[0], clear[1], clear[2], clear[3]);
+        gl.clearDepth(1.0);
+        gl.depthFunc(gl.LESS);
         gl.enable(gl.DEPTH_TEST);
+        const gtao = scene.gtao;
+        let fbo = null;
+        if (gtao) {
+            fbo = this.ensureSceneFBO(this.canvas.width, this.canvas.height);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fbo);
+        }
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.useProgram(this.program);
         const loc = (n) => this.uniforms.get(n);
@@ -2146,6 +2543,8 @@ void main() {
                 : packPointShadowUniforms(scene, false)
             : null;
         let triangles = 0;
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
         // #261: opaque/MASK first, BLEND second (no depth write, alpha
         // blend) — stable scene order within each pass.
         const orderedMeshes = [
@@ -2313,12 +2712,77 @@ void main() {
         gl.disable(gl.BLEND);
         gl.depthMask(true);
         gl.disable(gl.CULL_FACE);
+        if (fbo) {
+            const px = new Uint8Array(4);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fbo);
+            gl.readPixels(240, 240, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            console.log('colour readPixels centre', px[0], px[1], px[2], px[3], 'err', gl.getError());
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        }
+        let aoDraws = 0;
+        if (gtao && fbo) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.disable(gl.DEPTH_TEST);
+            const setGtao = (w, h, mode) => {
+                gl.useProgram(this.gtaoProgram);
+                gl.uniformMatrix4fv(this.gtaoUniforms.get("uInvVP"), false, gtao.invProj);
+                gl.uniformMatrix4fv(this.gtaoUniforms.get("uProj"), false, gtao.proj);
+                gl.uniform2f(this.gtaoUniforms.get("uResolution"), w, h);
+                gl.uniform1f(this.gtaoUniforms.get("uRadius"), gtao.radius);
+                gl.uniform1f(this.gtaoUniforms.get("uBias"), gtao.bias);
+                gl.uniform1f(this.gtaoUniforms.get("uIntensity"), gtao.intensity);
+                gl.uniform1f(this.gtaoUniforms.get("uMultiBounce"), gtao.multiBounce === false ? 0 : 1);
+                gl.uniform1f(this.gtaoUniforms.get("uMode"), mode);
+                gl.activeTexture(gl.TEXTURE0);
+                gl.bindTexture(gl.TEXTURE_2D, fbo.depthTex);
+                gl.uniform1i(this.gtaoUniforms.get("uDepthTex"), 0);
+                gl.activeTexture(gl.TEXTURE1);
+                gl.bindTexture(gl.TEXTURE_2D, fbo.tex);
+                gl.uniform1i(this.gtaoUniforms.get("uColorTex"), 1);
+            };
+            if (gtao.halfRes) {
+                const hw = Math.max(1, Math.floor(this.canvas.width / 2));
+                const hh = Math.max(1, Math.floor(this.canvas.height / 2));
+                const half = this.ensureAoHalfFBO(hw, hh);
+                gl.bindFramebuffer(gl.FRAMEBUFFER, half.fbo);
+                gl.viewport(0, 0, hw, hh);
+                gl.clearColor(1, 0, 0, 1);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                setGtao(hw, hh, 1);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                aoDraws += 1;
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+                gl.useProgram(this.upProgram);
+                gl.uniform2f(this.upUniforms.get("uResolution"), this.canvas.width, this.canvas.height);
+                gl.uniform2f(this.upUniforms.get("uHalfTexel"), 1 / hw, 1 / hh);
+                gl.uniform1f(this.upUniforms.get("uSigmaDepth"), 0.01);
+                gl.uniform1f(this.upUniforms.get("uSigmaLum"), 0.1);
+                gl.activeTexture(gl.TEXTURE0);
+                gl.bindTexture(gl.TEXTURE_2D, half.tex);
+                gl.uniform1i(this.upUniforms.get("uAoHalfTex"), 0);
+                gl.activeTexture(gl.TEXTURE1);
+                gl.bindTexture(gl.TEXTURE_2D, fbo.depthTex);
+                gl.uniform1i(this.upUniforms.get("uDepthTex"), 1);
+                gl.activeTexture(gl.TEXTURE2);
+                gl.bindTexture(gl.TEXTURE_2D, fbo.tex);
+                gl.uniform1i(this.upUniforms.get("uColorTex"), 2);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                aoDraws += 1;
+            }
+            else {
+                setGtao(this.canvas.width, this.canvas.height, 0);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                aoDraws += 1;
+            }
+            gl.enable(gl.DEPTH_TEST);
+        }
         const err = gl.getError();
         this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
         this.presentCount++;
         return {
-            drawCalls: scene.meshes.length + (plan ? 6 : 0),
-            triangles: triangles + shadowTriangles,
+            drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
+            triangles: triangles + shadowTriangles + aoDraws,
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles,
             presented: true,
@@ -2422,7 +2886,9 @@ export class WebGPURenderer {
     depthTex;
     frameTex;
     sceneTex;
+    aoHalfTex;
     aoPipeline;
+    upPipeline;
     depthPipeline;
     depthTexPipeline;
     depthLayout;
@@ -2436,6 +2902,7 @@ export class WebGPURenderer {
     shadowTexGen = 0;
     dummyShadow;
     aoLayout;
+    upLayout;
     buffers = new WeakMap();
     envTextures = new WeakMap();
     envSampler;
@@ -2668,15 +3135,22 @@ export class WebGPURenderer {
             format: r.format,
             usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
         });
+        r.aoHalfTex = r.device.createTexture({
+            size: [
+                Math.max(1, Math.floor(canvas.width / 2)),
+                Math.max(1, Math.floor(canvas.height / 2)),
+            ],
+            format: r.format,
+            usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
+        });
         const aoModule = r.device.createShaderModule({ code: AO_WGSL });
         r.aoLayout = r.device.createBindGroupLayout({
             entries: [
                 { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
-                { binding: 1, visibility: 0x2, buffer: { type: "uniform" } },
-                { binding: 2, visibility: 0x2, texture: { sampleType: "depth" } },
-                { binding: 3, visibility: 0x2, sampler: { type: "non-filtering" } },
-                { binding: 4, visibility: 0x2, texture: { sampleType: "float" } },
-                { binding: 5, visibility: 0x2, sampler: { type: "filtering" } },
+                { binding: 1, visibility: 0x2, texture: { sampleType: "depth" } },
+                { binding: 2, visibility: 0x2, sampler: { type: "non-filtering" } },
+                { binding: 3, visibility: 0x2, texture: { sampleType: "float" } },
+                { binding: 4, visibility: 0x2, sampler: { type: "filtering" } },
             ],
         });
         r.aoPipeline = r.device.createRenderPipeline({
@@ -2684,6 +3158,28 @@ export class WebGPURenderer {
             vertex: { module: aoModule, entryPoint: "vs" },
             fragment: {
                 module: aoModule,
+                entryPoint: "fs",
+                targets: [{ format: r.format }],
+            },
+            primitive: { topology: "triangle-list" },
+        });
+        const upModule = r.device.createShaderModule({ code: UPSAMPLE_WGSL });
+        r.upLayout = r.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
+                { binding: 1, visibility: 0x2, texture: { sampleType: "float" } },
+                { binding: 2, visibility: 0x2, sampler: { type: "filtering" } },
+                { binding: 3, visibility: 0x2, texture: { sampleType: "depth" } },
+                { binding: 4, visibility: 0x2, sampler: { type: "non-filtering" } },
+                { binding: 5, visibility: 0x2, texture: { sampleType: "float" } },
+                { binding: 6, visibility: 0x2, sampler: { type: "filtering" } },
+            ],
+        });
+        r.upPipeline = r.device.createRenderPipeline({
+            layout: r.device.createPipelineLayout({ bindGroupLayouts: [r.upLayout] }),
+            vertex: { module: upModule, entryPoint: "vs" },
+            fragment: {
+                module: upModule,
                 entryPoint: "fs",
                 targets: [{ format: r.format }],
             },
@@ -3087,7 +3583,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 pass.end();
             }
         }
-        const sceneTarget = scene.ssao ? this.sceneTex : target;
+        const aoActive = !!(scene.gtao ?? scene.ssao);
+        const sceneTarget = aoActive ? this.sceneTex : target;
         const pass = encoder.beginRenderPass({
             colorAttachments: [
                 {
@@ -3101,7 +3598,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 view: this.depthTex.createView(),
                 depthClearValue: 1.0,
                 depthLoadOp: "clear",
-                depthStoreOp: scene.ssao ? "store" : "discard",
+                depthStoreOp: aoActive ? "store" : "discard",
             },
         });
         let triangles = 0;
@@ -3205,54 +3702,115 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 triangles += mesh.geometry.indices.length / 3;
         }
         pass.end();
-        if (scene.ssao) {
-            const ao = scene.ssao;
-            const aoData = new Float32Array(44);
-            aoData.set(ao.invProj.subarray(0, 16), 0);
-            aoData.set(ao.proj.subarray(0, 16), 16);
-            aoData.set(ao.upView, 32);
-            aoData[36] = this.canvas.width;
-            aoData[37] = this.canvas.height;
-            aoData[38] = ao.radius;
-            aoData[39] = ao.bias;
-            aoData[40] = ao.intensity;
-            const kernelPadded = new Float32Array(32 * 4);
-            for (let i = 0; i < 32; i++)
-                kernelPadded.set(ao.kernel.subarray(i * 3, i * 3 + 3), i * 4);
+        if (aoActive) {
+            const ao = scene.gtao ?? scene.ssao;
             const mkUniform = (data) => {
                 const buf = allocBuf(data.byteLength);
                 this.device.queue.writeBuffer(buf, 0, data);
                 return buf;
             };
-            const bindGroup = allocBindGroup(this.aoLayout, [
-                { binding: 0, resource: { buffer: mkUniform(aoData) } },
-                { binding: 1, resource: { buffer: mkUniform(kernelPadded) } },
-                { binding: 2, resource: this.depthTex.createView() },
-                { binding: 3, resource: this.device.createSampler({}) },
-                { binding: 4, resource: this.sceneTex.createView() },
-                {
-                    binding: 5,
-                    resource: this.device.createSampler({
-                        magFilter: "linear",
-                        minFilter: "linear",
-                    }),
-                },
-            ]);
-            const aoPass = encoder.beginRenderPass({
-                colorAttachments: [
+            const aoBind = (w, h, mode) => {
+                const data = new Float32Array(40);
+                data.set(ao.invProj.subarray(0, 16), 0);
+                data.set(ao.proj.subarray(0, 16), 16);
+                data[32] = w;
+                data[33] = h;
+                data[34] = ao.radius;
+                data[35] = ao.bias;
+                data[36] = ao.intensity;
+                data[37] = ao.multiBounce === false ? 0 : 1;
+                data[38] = mode;
+                return allocBindGroup(this.aoLayout, [
+                    { binding: 0, resource: { buffer: mkUniform(data) } },
+                    { binding: 1, resource: this.depthTex.createView() },
+                    { binding: 2, resource: this.device.createSampler({}) },
+                    { binding: 3, resource: this.sceneTex.createView() },
                     {
-                        view: target.createView(),
-                        loadOp: "clear",
-                        clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
-                        storeOp: "store",
+                        binding: 4,
+                        resource: this.device.createSampler({
+                            magFilter: "linear",
+                            minFilter: "linear",
+                        }),
                     },
-                ],
-            });
-            aoPass.setPipeline(this.aoPipeline);
-            aoPass.setBindGroup(0, bindGroup);
-            aoPass.draw(3);
-            aoPass.end();
-            triangles += 1;
+                ]);
+            };
+            if (!ao.halfRes) {
+                const aoPass = encoder.beginRenderPass({
+                    colorAttachments: [
+                        {
+                            view: target.createView(),
+                            loadOp: "clear",
+                            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+                            storeOp: "store",
+                        },
+                    ],
+                });
+                aoPass.setPipeline(this.aoPipeline);
+                aoPass.setBindGroup(0, aoBind(this.canvas.width, this.canvas.height, 0));
+                aoPass.draw(3);
+                aoPass.end();
+                triangles += 1;
+            }
+            else {
+                const hw = Math.max(1, Math.floor(this.canvas.width / 2));
+                const hh = Math.max(1, Math.floor(this.canvas.height / 2));
+                const halfPass = encoder.beginRenderPass({
+                    colorAttachments: [
+                        {
+                            view: this.aoHalfTex.createView(),
+                            loadOp: "clear",
+                            clearValue: { r: 1, g: 0, b: 0, a: 1 },
+                            storeOp: "store",
+                        },
+                    ],
+                });
+                halfPass.setPipeline(this.aoPipeline);
+                halfPass.setBindGroup(0, aoBind(hw, hh, 1));
+                halfPass.draw(3);
+                halfPass.end();
+                const upData = new Float32Array(6);
+                upData[0] = this.canvas.width;
+                upData[1] = this.canvas.height;
+                upData[2] = 1 / hw;
+                upData[3] = 1 / hh;
+                upData[4] = 0.01;
+                upData[5] = 0.1;
+                const upPass = encoder.beginRenderPass({
+                    colorAttachments: [
+                        {
+                            view: target.createView(),
+                            loadOp: "clear",
+                            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+                            storeOp: "store",
+                        },
+                    ],
+                });
+                upPass.setPipeline(this.upPipeline);
+                upPass.setBindGroup(0, allocBindGroup(this.upLayout, [
+                    { binding: 0, resource: { buffer: mkUniform(upData) } },
+                    { binding: 1, resource: this.aoHalfTex.createView() },
+                    {
+                        binding: 2,
+                        resource: this.device.createSampler({
+                            magFilter: "linear",
+                            minFilter: "linear",
+                        }),
+                    },
+                    { binding: 3, resource: this.depthTex.createView() },
+                    { binding: 4, resource: this.device.createSampler({}) },
+                    { binding: 5, resource: this.sceneTex.createView() },
+                    {
+                        binding: 6,
+                        resource: this.device.createSampler({
+                            magFilter: "linear",
+                            minFilter: "linear",
+                        }),
+                    },
+                ]));
+                upPass.draw(3);
+                upPass.end();
+                triangles += 2;
+            }
         }
         return { encoder, triangles: triangles + shadowTriangles, plan };
     }
@@ -3274,6 +3832,11 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             });
             this.sceneTex = this.device.createTexture({
                 size: [w, h],
+                format: this.format,
+                usage: 0x10 | 0x04,
+            });
+            this.aoHalfTex = this.device.createTexture({
+                size: [Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2))],
                 format: this.format,
                 usage: 0x10 | 0x04,
             });
@@ -3339,12 +3902,15 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         }
         if (presentTarget)
             this.presentCount++;
+        const aoDraws = (scene.gtao ?? scene.ssao)
+            ? (scene.gtao ?? scene.ssao).halfRes ? 2 : 1
+            : 0;
         return {
-            drawCalls: scene.meshes.length + (plan ? 6 : 0) + (scene.ssao ? 1 : 0),
+            drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
             triangles,
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles -
-                (scene.ssao ? 1 : 0) -
+                aoDraws -
                 (plan
                     ? plan.casters.reduce((a, m) => a + m.geometry.indices.length / 3, 0) * 6
                     : 0),

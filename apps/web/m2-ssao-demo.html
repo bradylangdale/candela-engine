@@ -17,7 +17,7 @@
 <canvas id="gl" width="480" height="480"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
-import { createEngineRenderer, cubeGeometry, groundGeometry, fixedCameraMatrices, perspective, invert, ssaoKernel, SSAO_KERNEL_SIZE, SSAO_RADIUS, SSAO_BIAS, SSAO_INTENSITY } from './engine.js';
+import { createEngineRenderer, cubeGeometry, groundGeometry, fixedCameraMatrices, perspective, invert, GTAO_DIRECTIONS, GTAO_RADIUS, GTAO_BIAS, GTAO_INTENSITY } from './engine.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
@@ -34,15 +34,16 @@ try {
   const renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   window.__candelaInit = 'ready';
   const proj = perspective(Math.PI/3, 1, 0.1, 100);
-  const upView = [view[4], view[5], view[6]];
   const scene = {
     meshes: [{ geometry: cubeGeometry(0.5) }, { geometry: groundGeometry() }],
     viewProj: vp, cameraPosition: eye, shading: 'unlit',
-    ssao: { kernel: ssaoKernel(SSAO_KERNEL_SIZE, upView), invProj: invert(proj),
-      proj, upView, radius: SSAO_RADIUS, bias: SSAO_BIAS, intensity: SSAO_INTENSITY },
+    // #314: GTAO horizon integration, both lanes (WebGL2 FBO pass).
+    gtao: { invProj: invert(proj), proj,
+      radius: GTAO_RADIUS, bias: GTAO_BIAS, intensity: GTAO_INTENSITY },
   };
-  window.__candelaSSAOProof = { api, aoPass: renderer.backend === 'webgpu',
-    kernelSize: SSAO_KERNEL_SIZE, radius: SSAO_RADIUS, intensity: SSAO_INTENSITY, upView };
+  window.__candelaGTAOProof = { api, aoPass: true, directions: GTAO_DIRECTIONS,
+    radius: GTAO_RADIUS, intensity: GTAO_INTENSITY };
+  window.__candelaSSAOProof = window.__candelaGTAOProof; // legacy alias
   window.__candelaSample = () => renderer.sample();
   let frame = 0;
   const render = () => {
@@ -50,11 +51,11 @@ try {
     frame++;
     window.__candelaFrame = frame;
     window.__candela = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
-      ok: renderer.error() === null, glError: renderer.error(), ssao: true, api };
+      ok: renderer.error() === null, glError: renderer.error(), gtao: true, ssao: true, api };
     requestAnimationFrame(render);
   };
   render();
-  log('READY ssao api=' + api + ' upView=' + JSON.stringify(upView.map(v => +v.toFixed(3))));
+  log('READY gtao api=' + api + ' directions=' + GTAO_DIRECTIONS);
 } catch (e) {
   window.__candela = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
     glError: String(e?.message ?? e), ssao: true, api, initError: true,

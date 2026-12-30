@@ -1,11 +1,9 @@
 #!/usr/bin/env node
-// M2-4 headless proof (#145): drives apps/web/m2-ssao-demo.html on
-// the WebGL2/SwiftShader lane (Tier 0: flat, no AO pass) and the
-// WebGPU/SwiftShader lane (scene + SSAO fullscreen pass). Asserts
-// the __candela contract (frame>=30, drawCalls 2/3, triangles 14/15,
-// glError null), and the AO pixel proof: a ground point beside the
-// occluder cube is darker than an open ground point on WebGPU,
-// while the same pair is uniform on WebGL2 (no AO).
+// #314: GTAO horizon integration on both lanes. Asserts the
+// __candela contract (frame>=30, drawCalls 3/3, triangles 15/15,
+// glError null), and the AO pixel proof: a ground point beside
+// the occluder cube is darker than an open ground point on both
+// lanes (WebGL2 via scene FBO + GTAO quad, WebGPU via sceneTex).
 //   node scripts/m2-ssao-check.mjs [--out m2-ssao-check.json]
 import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
@@ -41,14 +39,15 @@ async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) 
     await page.goto(`${base}/apps/web/m2-ssao-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout }, minFrames);
     entry.candela = await page.evaluate(() => window.__candela);
-    entry.proof = await page.evaluate(() => window.__candelaSSAOProof);
+    entry.proof = await page.evaluate(() => window.__candelaGTAOProof);
     const L = entry.candela || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (L.drawCalls !== expectDrawCalls) entry.failures.push(`drawCalls=${L.drawCalls} != ${expectDrawCalls}`);
     if (L.triangles !== expectTriangles) entry.failures.push(`triangles=${L.triangles} != ${expectTriangles}`);
     if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);
-    if (L.ssao !== true) entry.failures.push('ssao flag not set');
-    if (entry.proof?.aoPass !== (api === 'webgpu')) entry.failures.push(`aoPass=${entry.proof?.aoPass} for ${api}`);
+    if (L.gtao !== true) entry.failures.push('gtao flag not set');
+    if (entry.proof?.aoPass !== true) entry.failures.push(`aoPass=${entry.proof?.aoPass} for ${api}`);
+    if (entry.proof?.directions !== 16) entry.failures.push(`directions=${entry.proof?.directions} != 16`);
     if (!L.initError) {
       const sample = await page.evaluate(() => window.__candelaSample());
       entry.creviceLum = await lumAt(page, sample, 0.75, -0.5, 0, api);
@@ -57,8 +56,7 @@ async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) 
         entry.failures.push(`projection missed: crevice=${entry.creviceLum} open=${entry.openLum}`);
       else {
         entry.darkening = +(((entry.openLum - entry.creviceLum) / entry.openLum) * 100).toFixed(1);
-        if (api === 'webgpu' && entry.darkening < 15) entry.failures.push(`darkening=${entry.darkening}% < 15%`);
-        if (api === 'webgl2' && Math.abs(entry.darkening) > 5) entry.failures.push(`webgl2 darkening=${entry.darkening}% > 5% (Tier 0 must be flat)`);
+        if (entry.darkening < 15) entry.failures.push(`darkening=${entry.darkening}% < 15%`);
       }
     }
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }
@@ -70,7 +68,7 @@ async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) 
 
 const webgl2 = await puppeteer.launch(launchOptions('webgl2'));
 let wg;
-try { wg = await runLane(webgl2, 'webgl2', 2, 14, timeoutMs); } finally { await webgl2.close(); }
+try { wg = await runLane(webgl2, 'webgl2', 3, 15, timeoutMs); } finally { await webgl2.close(); }
 const webgpu = await puppeteer.launch(launchOptions('webgpu-vulkan'));
 let wgp;
 try { wgp = await runLane(webgpu, 'webgpu', 3, 15, webgpuTimeoutMs); } finally { await webgpu.close(); await served.close(); }

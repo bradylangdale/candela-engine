@@ -234,6 +234,8 @@ export interface SubmissionScene {
    * +1 draw call / +1 triangle when active.
    */
   ssao?: SubmissionSSAO;
+  /** GTAO post pass (#314): both lanes, horizon integration. */
+  gtao?: SubmissionGTAO;
   /**
    * Cascaded shadow maps (#144) for `combined` shading: engine
    * renders one depth pass per cascade, then the scene samples
@@ -310,22 +312,36 @@ export interface SubmissionCSM {
   texel?: number;
 }
 
-/** SSAO post-pass parameters (kernel from `ssaoKernel` helper). */
-export interface SubmissionSSAO {
-  /** Hemisphere kernel, 32 vec3 (96 floats), view-space oriented. */
-  kernel: Float32Array;
+/** GTAO post-pass parameters (#314): horizon integration, both
+ *  lanes. No kernel — directions are golden-angle generated in
+ *  the shader. `ssao` is the legacy alias: on WebGPU it drives
+ *  the same GTAO pass (kernel ignored); on WebGL2 only `gtao`
+ *  triggers the pass, `ssao` is ignored as before. */
+export interface SubmissionGTAO {
   /** Inverse projection matrix (view-space reconstruction). */
   invProj: Float32Array;
   /** Projection matrix (sample re-projection). */
   proj: Float32Array;
-  /** View-space up vector the kernel was oriented on. */
-  upView: readonly [number, number, number];
   /** Sample radius in view units. */
   radius: number;
   /** Depth bias. */
   bias: number;
   /** AO intensity 0..1. */
   intensity: number;
+  /** Multi-bounce correction from colour luminance (default true). */
+  multiBounce?: boolean;
+  /** Half-res AO buffer + bilateral upsample (default false). */
+  halfRes?: boolean;
+}
+
+/** SSAO post-pass parameters (kernel from `ssaoKernel` helper).
+ *  Legacy alias for SubmissionGTAO on WebGPU; kernel is ignored
+ *  since the GTAO horizon pass replaced the kernel test (#314). */
+export interface SubmissionSSAO extends SubmissionGTAO {
+  /** Hemisphere kernel, 32 vec3 (96 floats), view-space oriented. */
+  kernel?: Float32Array;
+  /** View-space up vector the kernel was oriented on. */
+  upView?: readonly [number, number, number];
 }
 
 /** Options for `createEngineRenderer`. */
