@@ -17,3 +17,5 @@ visual-check/
 apps/docs/src/content/docs/
 apps/mobile/www/
 target/
+# #265: Sponza derivative release asset staged by scripts/sponza-check.mjs
+apps/web/sponza/

@@ -41,6 +41,8 @@ on:
       - 'scripts/post-visual-report.py'
       - 'apps/web/cornell-box-demo.html'
       - 'scripts/cornell-box-check.mjs'
+      - 'apps/web/sponza-demo.html'
+      - 'scripts/sponza-check.mjs'
       - 'apps/web/tumbling-box-demo.html'
       - 'scripts/tumbling-box-check.mjs'
       - 'apps/web/python-bridge.html'

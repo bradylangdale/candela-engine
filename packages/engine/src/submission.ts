@@ -378,6 +378,14 @@ export interface EngineRenderer {
   };
   /** Read back the last rendered scene's pixels. */
   sample(): Promise<SubmissionSample>;
+  /**
+   * Release the deferPresentUntilSample gate without a successful
+   * sample(): presentation resumes on the next render() even if the
+   * proof sample() threw. WebGL2 always presents, so this is a no-op
+   * there. A failed proof must not trap a deferred renderer drawing
+   * forever to the offscreen frameTex with a blank canvas.
+   */
+  releasePresentGate(): void;
   /** Last backend error string, or null. */
   error(): string | null;
   /**
@@ -1282,6 +1290,10 @@ void main() {
       for (let i = 0; i < w * 4; i++) px[y * w * 4 + i] = raw[src + i];
     }
     return { w, h, px };
+  }
+
+  releasePresentGate(): void {
+    // WebGL2 presents every frame; there is no defer gate to release.
   }
 
   info() {
@@ -2375,8 +2387,17 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       this.hasSampled = true;
       return result;
     } finally {
+      // Release the present gate even on failure: a proof sample()
+      // that throws must not leave render() drawing forever to the
+      // offscreen frameTex with a blank canvas (frame() gates on
+      // hasSampled || !deferPresentUntilSample).
+      this.hasSampled = true;
       this.sampling = false;
     }
+  }
+
+  releasePresentGate(): void {
+    this.hasSampled = true;
   }
 
   private async sampleInner(): Promise<SubmissionSample> {
