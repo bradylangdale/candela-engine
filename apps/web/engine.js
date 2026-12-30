@@ -4682,7 +4682,9 @@ export function createGIProbeGrid(input) {
             binSumSq.fill(0);
             for (let s = 0; s < samples; s++) {
                 const hit = probe * samples + s;
-                const dist = hitBox[hit] < 0 ? horizon : Math.min(hitDist[hit], horizon);
+                const dist = hitBox[hit] < 0
+                    ? horizon
+                    : Math.min(hitDist[hit], horizon);
                 for (let axis = 0; axis < 3; axis++) {
                     const c = dirs[s * 3 + axis];
                     const bin = axis * 2 + (c > 0 ? 1 : 0);
