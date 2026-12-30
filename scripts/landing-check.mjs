@@ -149,7 +149,8 @@ try {
     }
   } catch { /* pngjs absent: byte comparison below still gates */ }
   check('hero shadow toggle off changes presented pixels',
-    shadowPx > 500 || (shadowPx < 0 && !shotOn.equals(shotOff)),
+    shadowPx > 500 || (shadowPx < 0 && typeof shotOn.equals === 'function' &&
+      !shotOn.equals(shotOff)),
     shadowPx >= 0 ? `${shadowPx} pixels changed` :
       'pngjs absent, screenshot bytes differ');
   await page.click('[data-candela-hero] [data-shadow-toggle]');
@@ -160,7 +161,15 @@ try {
   await page.click('[data-candela-hero] [data-orbit-toggle]');
 
   // Drag-orbit camera helper: real pointer drag on the canvas.
+  // Scroll the canvas into view first: toggle clicks (e.g. the hero
+  // orbit toggle) scroll the page to the button, leaving the canvas
+  // off-viewport (center y < 0) so the drag lands off-screen.
   const dragCanvas = async (selector) => {
+    await page.evaluate((sel) => {
+      document.querySelector(sel)?.scrollIntoView(
+        { block: 'center', behavior: 'instant' });
+    }, selector);
+    await new Promise((r) => setTimeout(r, 300));
     const box = await (await page.$(selector)).boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
