@@ -70,6 +70,8 @@ function showError(msg) {
   statusEl.appendChild(document.createTextNode(' '));
   statusEl.appendChild(btn);
   window.__sponzaReport = { ok: false, lane: api, error: msg };
+  window.__candela = { ok: false, frame: 0, api, lane: api, error: msg };
+  log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
 }
 
 async function decodeTexture(doc, texRef, assetBase) {
@@ -375,12 +377,16 @@ async function main() {
       error: null,
     };
     log(`sponza report: ${JSON.stringify(window.__sponzaReport)}`);
+    log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
+    window.__candela = { ok: window.__sponzaReport.ok, frame: 1, api, lane: window.__sponzaReport.lane, primitives: window.__sponzaReport.primitives };
   } catch (e) {
     giEl.checked = wasGi; shadowEl.checked = wasShadow;
     // Reset the present gate: a failed proof must still leave a
     // presenting interactive canvas, not a blank one under "Ready".
     renderer.releasePresentGate();
     window.__sponzaReport = { ok: false, lane: api, error: String(e?.message ?? e), primitives: scene.meshes.length, captureMs };
+    log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
+    window.__candela = { ok: false, frame: 0, api, lane: api, error: String(e?.message ?? e) };
     statusEl.textContent = `Proof failed: ${String(e?.message ?? e)} — interactive demo still running`;
   }
   frame();
