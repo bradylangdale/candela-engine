@@ -31,11 +31,24 @@ class TestBuildDocs(unittest.TestCase):
         self.assertEqual(bd.api_jsdoc_gaps(), [])
 
     def test_full_build_validates(self):
-        with tempfile.TemporaryDirectory() as d:
+        # Same filesystem as apps/docs: Astro prerender rename()
+        # fails EXDEV across devices (see build-docs --check).
+        with tempfile.TemporaryDirectory(dir=bd.ROOT) as d:
             rc = bd.main(["--out", d])
             self.assertEqual(rc, 0)
             self.assertTrue((Path(d) / "demos/smoke/index.html").exists())
             self.assertTrue((Path(d) / "reference").is_dir())
+            # #267 landing siblings + live embed mounts.
+            for name in ("engine.js", "physics.js",
+                         "vendor/rapier3d/rapier.js"):
+                self.assertTrue((Path(d) / name).exists(),
+                                f"landing sibling missing: {name}")
+            index_text = (Path(d) / "index.html").read_text()
+            for marker in ("data-candela-hero", "data-candela-python",
+                           "data-candela-typescript",
+                           "data-candela-atrium",
+                           "One candle. Every bounce."):
+                self.assertIn(marker, index_text)
             self.assertEqual(bd.validate_site(Path(d)), [])
 
     def test_shared_js_sibling_and_error_handler(self):
@@ -45,7 +58,9 @@ class TestBuildDocs(unittest.TestCase):
         # module-load failure surfaces in #out instead of "running…".
         import re
 
-        with tempfile.TemporaryDirectory() as d:
+        # Same filesystem as apps/docs: Astro prerender rename()
+        # fails EXDEV across devices (see build-docs --check).
+        with tempfile.TemporaryDirectory(dir=bd.ROOT) as d:
             rc = bd.main(["--out", d])
             self.assertEqual(rc, 0)
             for src, dest, *_ in bd.DEMOS:

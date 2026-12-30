@@ -1,0 +1,225 @@
+---
+/**
+ * Atrium GI section (#267): a hall of columns and lintels built
+ * from engine boxes, captured into the same SH2 probe grid as the
+ * hero and lit by one point source with the point-light shadow
+ * map (#250). Toggles: GI on/off (bounce vs direct only),
+ * stylized on/off (mockup pastel grade vs natural stone/red/
+ * green — flipping re-captures the probe grid in the new
+ * palette), shadows on/off. Drag-orbit / pinch-zoom camera.
+ * Copy describes only shipped features — this is an atrium of
+ * boxes, not a loaded scene asset. Pauses offscreen; camera sway
+ * holds still under prefers-reduced-motion.
+ */
+---
+
+<div class="candela-terminal" data-candela-atrium>
+  <div class="candela-titlebar">
+    <span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span>
+    <span class="path">Atrium — live GI</span>
+  </div>
+  <canvas class="candela-canvas" width="960" height="600"
+    aria-label="Live atrium: columns and lintels lit by one point source with global illumination"></canvas>
+  <div class="candela-controls">
+    <button type="button" data-gi-toggle aria-pressed="true">GI on</button>
+    <button type="button" data-stylized-toggle aria-pressed="true">Stylized on</button>
+    <button type="button" data-shadow-toggle aria-pressed="true">Shadows on</button>
+    <span class="candela-hint">drag to orbit · pinch / ctrl+wheel to zoom</span>
+    <span class="candela-status" data-status role="status">capturing GI probes…</span>
+  </div>
+  <div class="candela-readout" data-readout></div>
+</div>
+
+<script>
+  // @ts-nocheck — runtime engine artifacts are untyped JS siblings.
+  import {
+    albedoCube, boxMesh, dragOrbit, loadEngine, orbitCamera,
+    publishLanding, reducedMotion, shadowOpts, visibleLoop,
+  } from './landing-runtime.js';
+
+  const root = document.querySelector('[data-candela-atrium]');
+  if (root) {
+    const canvas = root.querySelector('canvas');
+    const statusEl = root.querySelector('[data-status]');
+    const readoutEl = root.querySelector('[data-readout]');
+    const giToggle = root.querySelector('[data-gi-toggle]');
+    const stylizedToggle = root.querySelector('[data-stylized-toggle]');
+    const shadowToggle = root.querySelector('[data-shadow-toggle]');
+    const still = reducedMotion();
+
+    // Hall x[-4.5,4.5] y[0,4.2] z[-5,3], open front. Columns in
+    // two rows carry lintels. Stylized = mockup pastel (muted
+    // red left / blue right walls, indigo floor, cream stone,
+    // near-white light);
+    // natural = stone with muted red/green walls, neutral white
+    // light. Same geometry either way.
+    const PALETTES = {
+      stylized: { stone: [0.95, 0.92, 0.85], floor: [0.4, 0.44, 0.74],
+        left: [0.81, 0.23, 0.37], right: [0.52, 0.68, 1.0],
+        accent: [1.0, 0.30, 0.38], light: [1, 0.70, 0.72] },
+      natural: { stone: [0.72, 0.7, 0.66], floor: [0.5, 0.48, 0.45],
+        left: [0.55, 0.25, 0.22], right: [0.25, 0.45, 0.3],
+        accent: [0.75, 0.62, 0.45], light: [1, 0.95, 0.9] },
+    };
+    function buildBoxes(pal) {
+    const STONE = pal.stone;
+    /** @type {any[]} */
+    const BOXES = [
+      { min: [-4.6, -0.1, -5], max: [4.6, 0, 3], albedo: pal.floor },
+      { min: [-4.6, 4.2, -5], max: [4.6, 4.3, 3], albedo: STONE },
+      { min: [-4.6, 0, -5.1], max: [4.6, 4.2, -5], albedo: STONE },
+      { min: [-4.7, 0, -5], max: [-4.6, 4.2, 3], albedo: pal.left },
+      { min: [4.6, 0, -5], max: [4.7, 4.2, 3], albedo: pal.right },
+    ];
+    for (const x of [-2.6, 2.6]) {
+      for (const z of [-3.6, -1.6, 0.4]) {
+        BOXES.push({ min: [x - 0.28, 0, z - 0.28],
+          max: [x + 0.28, 3.4, z + 0.28], albedo: STONE });
+        BOXES.push({ min: [x - 0.42, 3.4, z - 0.42],
+          max: [x + 0.42, 3.62, z + 0.42], albedo: STONE });
+      }
+      BOXES.push({ min: [x - 0.34, 3.62, -4.2],
+        max: [x + 0.34, 3.92, 1.0], albedo: STONE });
+    }
+    BOXES.push(
+      { min: [-3.0, 3.92, -4.2], max: [3.0, 4.2, 1.0], albedo: STONE },
+      { min: [-0.7, 0, -3.4], max: [0.7, 0.55, -2.0], albedo: STONE },
+      { min: [-0.45, 0.55, -3.15], max: [0.45, 1.35, -2.25],
+        albedo: pal.accent },
+      { min: [-1.6, 0, -0.6], max: [-0.9, 0.7, 0.1], albedo: STONE },
+      { min: [1.0, 0, -0.2], max: [1.7, 0.45, 0.5], albedo: STONE },
+      { min: [-0.5, 4.05, -1.6], max: [0.5, 4.2, -0.6], albedo: STONE,
+        emissive: [1.5, 1.47, 1.44] },
+    );
+    return BOXES;
+    }
+    const settings = {
+      giOn: true,
+      stylized: true,
+      shadowsOn: true,
+      lightColor: PALETTES.stylized.light,
+      lightIntensity: 1.35,
+      lightPosition: [0, 3.7, -1.1],
+    };
+
+    try {
+      const engine = await loadEngine();
+      const cube = albedoCube(engine);
+      // Rebuilt when the stylized toggle flips: new palette needs
+      // a fresh probe capture, not just recoloured meshes.
+      let gi; let grid; let giSubmission; let meshes; let boxCount = 0;
+      const buildScene = () => {
+        const pal = settings.stylized
+          ? PALETTES.stylized : PALETTES.natural;
+        settings.lightColor = pal.light;
+        const boxes = buildBoxes(pal);
+        boxCount = boxes.length;
+        gi = engine.createGIProbeGrid({
+          boxes,
+          light: { position: settings.lightPosition,
+            color: settings.lightColor,
+            intensity: settings.lightIntensity },
+          origin: [-4, 0.35, -4.5], spacing: [0.8, 0.7, 0.85],
+          dims: [11, 6, 10], bounces: 3, samples: 128,
+          probesPerFrame: 220,
+        });
+        grid = gi.grid;
+        giSubmission = {
+          origin: grid.origin, spacing: grid.spacing, dims: grid.dims,
+          coefficients: grid.coefficients, version: grid.version,
+          intensity: 1,
+        };
+        meshes = boxes.map((box) => boxMesh(engine, cube, box));
+        meshes.push({
+          geometry: cube,
+          castShadow: false,
+          model: engine.multiply(
+            engine.translation(...settings.lightPosition),
+            engine.scale(0.16, 0.16, 0.16)),
+          color: [1, 0.70, 0.72],
+          emissive: settings.lightColor.map((v) => v * 1.5),
+        });
+      };
+      buildScene();
+
+      const renderer = await engine.createEngineRenderer(
+        canvas, { api: 'webgl2' });
+      const cam = dragOrbit(canvas, { yaw: 0, pitch: 0.1, dist: 1 }, 0.65);
+      let frame = 0;
+
+      const syncToggle = () => {
+        giToggle.setAttribute('aria-pressed', String(settings.giOn));
+        giToggle.textContent = settings.giOn ? 'GI on' : 'GI off';
+        stylizedToggle.setAttribute(
+          'aria-pressed', String(settings.stylized));
+        stylizedToggle.textContent =
+          settings.stylized ? 'Stylized on' : 'Stylized off';
+        shadowToggle.setAttribute(
+          'aria-pressed', String(settings.shadowsOn));
+        shadowToggle.textContent =
+          settings.shadowsOn ? 'Shadows on' : 'Shadows off';
+      };
+      giToggle.addEventListener('click', () => {
+        settings.giOn = !settings.giOn;
+        syncToggle();
+      });
+      stylizedToggle.addEventListener('click', () => {
+        settings.stylized = !settings.stylized;
+        buildScene();
+        syncToggle();
+      });
+      shadowToggle.addEventListener('click', () => {
+        settings.shadowsOn = !settings.shadowsOn;
+        syncToggle();
+      });
+      syncToggle();
+      statusEl.textContent =
+        'live — drag to orbit, toggle GI / stylized / shadows';
+
+      visibleLoop(canvas, (now, dt) => {
+        const sway = still ? 0 : Math.sin(now / 5200) * 0.14;
+        gi.setLights([{ position: settings.lightPosition,
+          color: settings.lightColor, intensity: settings.lightIntensity }]);
+        gi.update(dt);
+        giSubmission.version = grid.version;
+        giSubmission.intensity = settings.giOn ? 1.15 : 0;
+        const { eye, vp } = orbitCamera(
+          engine, canvas, [0, 1.7, -1.6], 7.4 * cam.dist,
+          cam.yaw + sway, cam.pitch, 0.95);
+        const stats = renderer.render({
+          meshes, viewProj: vp, cameraPosition: eye,
+          clearColor: [0, 0, 0, 1], shading: 'gi', ambient: 0.06,
+          light: { position: settings.lightPosition,
+            color: settings.lightColor,
+            intensity: settings.lightIntensity,
+            shadow: settings.shadowsOn ? shadowOpts(16) : false },
+          gi: giSubmission,
+        });
+        frame++;
+        publishLanding('atrium', {
+          ok: renderer.error() === null,
+          lane: renderer.backend,
+          giOn: settings.giOn,
+          stylized: settings.stylized,
+          shadowsOn: settings.shadowsOn,
+          camera: { yaw: +cam.yaw.toFixed(3),
+            pitch: +cam.pitch.toFixed(3), dist: +cam.dist.toFixed(3) },
+          frame,
+          drawCalls: stats?.drawCalls ?? null,
+          probeCount: gi.stats.probeCount,
+          boxCount,
+          error: renderer.error(),
+        });
+        readoutEl.textContent =
+          `GI ${settings.giOn ? 'on' : 'off'} · stylized ` +
+          `${settings.stylized ? 'on' : 'off'} · shadows ` +
+          `${settings.shadowsOn ? 'on' : 'off'} · ` +
+          `${gi.stats.probeCount} probes · lane ${renderer.backend}`;
+      });
+    } catch (e) {
+      const msg = String(e?.message ?? e);
+      statusEl.textContent = 'engine failed to load: ' + msg;
+      publishLanding('atrium', { ok: false, error: msg });
+    }
+  }
+</script>
