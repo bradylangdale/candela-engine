@@ -44,6 +44,7 @@ import {
 } from "./textures";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
 
+/** WebGPU lane renderer: pipelines, bind groups, shadow/probe textures, and submission for the submission layer. */
 export class WebGPURenderer implements EngineRenderer {
   readonly backend: SubmissionBackend = "webgpu";
   presentCount = 0;

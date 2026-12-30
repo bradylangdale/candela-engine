@@ -2387,6 +2387,7 @@ void main() {
 
 
 
+/** WebGPU lane renderer: pipelines, bind groups, shadow/probe textures, and submission for the submission layer. */
 export class WebGPURenderer {
     backend = "webgpu";
     presentCount = 0;
