@@ -28,6 +28,28 @@ jobs:
         with:
           python-version: "3.12"
       - run: pnpm install --frozen-lockfile
+      - name: Stage Sponza asset (#302)
+        run: |
+          python3 - <<'PY'
+          import urllib.request, zipfile, pathlib, shutil
+          dst = pathlib.Path("apps/web/sponza")
+          if (dst / "sponza-derivative.gltf").exists():
+              print("sponza asset already staged")
+          else:
+              url = "https://github.com/bradylangdale/candela-engine/releases/download/sponza-derivative-v1/sponza-derivative.zip"
+              dst.mkdir(parents=True, exist_ok=True)
+              tmp = dst / "_download.zip"
+              urllib.request.urlretrieve(url, tmp)
+              with zipfile.ZipFile(tmp) as z:
+                  z.extractall(dst)
+              tmp.unlink()
+              inner = dst / "sponza"
+              if inner.is_dir():
+                  for p in inner.iterdir():
+                      shutil.move(str(p), str(dst / p.name))
+                  inner.rmdir()
+              print("staged sponza asset")
+          PY
       - name: Build docs site
         run: python3 scripts/build-docs.py --out _site
       - uses: actions/configure-pages@v5
