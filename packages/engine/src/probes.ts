@@ -14,7 +14,7 @@
  *     -> `ProbeSet.lookup()` picks the nearest probe and evaluates
  *        `sampleSH2()` — view-independent, no per-frame solve.
  *
- * The GPU side mirrors this in `shaders.ts` (`LUMEN_PROBES`,
+ * The GPU side mirrors this in `shaders.ts` (`CANDELA_PROBES`,
  * `probeIrradiance()`): same basis, same coefficient order, same
  * `(1 - metalness) * baseColor / PI * irradiance` diffuse term.
  * Basis order (real SH, Condon–Shortley, standard normalisation):

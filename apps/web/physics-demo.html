@@ -10,19 +10,19 @@
      frame, buffers resized on demand, no per-body draw calls.
      Camera: orbit input from #45 (drag / wheel / arrows) around a
      target that follows the tracked falling sphere; impacts shake
-     the camera. Debug contract: window.__lumen = { frame,
+     the camera. Debug contract: window.__candela = { frame,
      drawCalls, segments, stepCount, bodyCount, jointCount,
      eventCount, glError, api, fps, ok } after each frame;
-     window.__lumenSetCamera(azimuth, polar, distance) retargets
+     window.__candelaSetCamera(azimuth, polar, distance) retargets
      the orbit. ?freeze=1&steps=N pre-steps N fixed steps then
      renders statically (golden gate); default runs live. WebGPU
-     renders debug lines to an offscreen frameTex: __lumenSample()
-     reads it back with copyTextureToBuffer and __lumenPresent()
+     renders debug lines to an offscreen frameTex: __candelaSample()
+     reads it back with copyTextureToBuffer and __candelaPresent()
      blits it to the swapchain (headless element screenshots come
      back white). -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen M3 — physics debug draw (#169)</title></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Candela M3 — physics debug draw (#169)</title></head>
 <body>
-<h1>Lumen M3 — debug draw + physics-driven camera</h1>
+<h1>Candela M3 — debug draw + physics-driven camera</h1>
 <p>Rapier debug lines (bodies, colliders, joints) rebuilt once per frame after stepping. Camera follows the tracked sphere; drag to orbit, wheel to dolly, arrow keys orbit. <code>?api=webgpu</code> renders the same buffers on WebGPU. <code>?freeze=1&amp;steps=90</code> pre-steps then renders statically (golden gate).</p>
 <style>body{margin:0}canvas{display:block}</style>
 <canvas id="gl" width="480" height="480"></canvas>
@@ -34,12 +34,12 @@
   window.addEventListener('error', (e) => {
     const out = document.querySelector('#out');
     if (out) out.textContent = `error: ${e.message || e.type}`;
-    if (!window.__lumen || !window.__lumen.ok) window.__lumen = { ok: false, initError: String(e.message || e.type) };
+    if (!window.__candela || !window.__candela.ok) window.__candela = { ok: false, initError: String(e.message || e.type) };
   });
   window.addEventListener('unhandledrejection', (e) => {
     const out = document.querySelector('#out');
     if (out) out.textContent = `error: ${e.reason?.message || e.reason}`;
-    if (!window.__lumen || !window.__lumen.ok) window.__lumen = { ok: false, initError: String(e.reason?.message || e.reason) };
+    if (!window.__candela || !window.__candela.ok) window.__candela = { ok: false, initError: String(e.reason?.message || e.reason) };
   });
 </script>
 <script type="module">
@@ -131,7 +131,7 @@ function cameraMatrices() {
   eye = eye.map((v, i) => v + target[i]);
   // Freeze (golden gate) must be frame-count independent: shake decays
   // per rAF frame, so jitter made the capture depend on how many frames
-  // ran before __lumenSample (fast local Chrome vs slow CI SwiftShader
+  // ran before __candelaSample (fast local Chrome vs slow CI SwiftShader
   // differed by up to ~0.7% of pixels). No jitter when frozen.
   if (!freeze && shake > 0.001) {
     eye[0] += (Math.random() - 0.5) * 0.12 * shake;
@@ -140,7 +140,7 @@ function cameraMatrices() {
   }
   return { eye, target, vp: multiply(perspective(Math.PI / 3, CANVAS_ASPECT, 0.1, 100), lookAt(eye, target, [0, 1, 0])) };
 }
-window.__lumenSetCamera = (azimuth, polar, distance = 6) => {
+window.__candelaSetCamera = (azimuth, polar, distance = 6) => {
   cam.azimuth = azimuth;
   cam.polar = Math.min(Math.PI - 1e-3, Math.max(1e-3, polar));
   cam.distance = Math.min(20, Math.max(1, distance));
@@ -186,19 +186,19 @@ function debugScene() {
 
 // ---- main loop ----
 let frame = 0, fps = 0, fpsFrames = 0, fpsStart = performance.now();
-window.__lumen = { frame: 0, drawCalls: 0, segments: 0, stepCount: 0, bodyCount, jointCount, eventCount: 0, glError: null, api, fps: 0, ok: false };
+window.__candela = { frame: 0, drawCalls: 0, segments: 0, stepCount: 0, bodyCount, jointCount, eventCount: 0, glError: null, api, fps: 0, ok: false };
 async function start() {
   let renderer;
   try {
     renderer = await createEngineRenderer(glCanvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   } catch (e) {
-    window.__lumen.initError = String(e?.message ?? e);
-    window.__lumen.ok = false;
+    window.__candela.initError = String(e?.message ?? e);
+    window.__candela.ok = false;
     out.textContent = `error: ${e?.message ?? e}`;
     return;
   }
-  window.__lumenSample = () => renderer.sample();
-  window.__lumenPresent = async () => { renderer.render(debugScene().scene); };
+  window.__candelaSample = () => renderer.sample();
+  window.__candelaPresent = async () => { renderer.render(debugScene().scene); };
   let last = performance.now();
   function loop(now) {
     const dt = Math.min(0.1, (now - last) / 1000); last = now;
@@ -208,7 +208,7 @@ async function start() {
     const stats = renderer.render(scene);
     frame++; fpsFrames++;
     if (now - fpsStart >= 1000) { fps = fpsFrames * 1000 / (now - fpsStart); fpsFrames = 0; fpsStart = now; }
-    window.__lumen = { frame, drawCalls: stats.drawCalls, segments, stepCount, bodyCount, jointCount, eventCount, glError: renderer.error(), api, fps, ok: renderer.error() === null };
+    window.__candela = { frame, drawCalls: stats.drawCalls, segments, stepCount, bodyCount, jointCount, eventCount, glError: renderer.error(), api, fps, ok: renderer.error() === null };
     out.textContent = `frame ${frame} steps ${stepCount} bodies ${bodyCount} joints ${jointCount} events ${eventCount} segments ${segments} drawCalls ${stats.drawCalls} fps ${fps.toFixed(1)}\n` +
       eventLog.slice(-8).join('\n');
     requestAnimationFrame(loop);

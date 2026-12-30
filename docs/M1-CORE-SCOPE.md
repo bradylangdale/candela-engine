@@ -96,7 +96,7 @@ every call below: borrow concept/behaviour, build raw WebGPU/WebGL2.
    (WebGL2), offset/count index buffers.
 7. Orbit camera + unified pointer/keyboard input.
 8. CI smoke demo: headless render of the box scene, draw-call and
-   fps counters in the page (`window.__lumen*__` debug contract),
+   fps counters in the page (`window.__candela*__` debug contract),
    `scripts/build-docs.py --check` still green.
 
 Items 1–4 are the tier-1 box-scene minimum; 5–8 are the forward+

@@ -3,7 +3,7 @@ title: Demos
 ---
 
 Every demo below runs from this site — the same pages used for product
-verification. The M1 smoke demo publishes `window.__lumen*` counters and a
+verification. The M1 smoke demo publishes `window.__candela*` counters and a
 final `DEMO_JSON`/`PERF_JSON` line; the M0 spikes publish their `*_JSON`
 contract the same way. Demos render through the engine submission
 layer (#204); the M0 entries are labelled raw capability probes —
@@ -11,10 +11,10 @@ they prove the platform underneath the engine and stay raw by design.
 
 | Demo | What it proves | Issue |
 |---|---|---|
-| [Cornell Box GI](../demos/cornell-box/index.html) | Real-time GI: red/green colour bleeding relit every frame under an auto-orbiting dynamic light (cached-hit SH2 probes); light position/colour/intensity controls, GI on/off toggle, frame/GI ms readout | #234, #241 |
-| [Tumbling Box Playground](../demos/tumbling-box/index.html) | Tilted box tumbles and settles on the real engine + Rapier; drop/spin/gravity sliders, revolute/spring/rope joints | #229 |
-| [M5 dynamic lighting + Python](../demos/m5/index.html) | Editable Python script with Run/Re-run: drop physics boxes, orbit the light from Python | #202 |
-| [M4 Python bridge demo](../demos/m4/index.html) | Pyodide worker + `lumen` module: Python spawns, moves, and rotates a box | #176 |
+| [Cornell Box GI](../demos/cornell-box/index.html) | Real-time GI: red/green colour bleeding relit every frame under an auto-orbiting dynamic light (cached-hit SH2 probes); light position/colour/intensity controls, GI + shadows on/off toggles, frame/GI ms readout | #234, #241, #250 |
+| [Tumbling Box Playground](../demos/tumbling-box/index.html) | Tilted box tumbles and settles on the real engine + Rapier; drop/spin/gravity sliders, revolute/spring/rope joints; point-light cube shadows track the box + orbiting light | #229, #250 |
+| [M5 dynamic lighting + Python](../demos/m5/index.html) | Editable Python script with Run/Re-run: drop physics boxes, orbit the light from Python; boxes cast point-light cube shadows | #202, #250 |
+| [M4 Python bridge demo](../demos/m4/index.html) | Pyodide worker + `candela` module: Python spawns, moves, and rotates a box | #176 |
 | [M3 physics demo](../demos/m3/index.html) | Rapier debug draw + physics-driven camera on both lanes — the M3 gate | #169 |
 | [M2 combined demo](../demos/m2/index.html) | IBL + probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page | #154 |
 | [M2 IBL](../demos/m2/ibl.html) | Image-based lighting, prefiltered mip chain | #142 |

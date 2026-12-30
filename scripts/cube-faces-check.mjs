@@ -59,11 +59,11 @@ try {
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await page.waitForFunction(() => window.__lumenCubeFaces?.ready, { timeout: 20000 });
+  await page.waitForFunction(() => window.__candelaCubeFaces?.ready, { timeout: 20000 });
   for (const { name, color } of FACES) {
-    await page.evaluate(n => window.__lumenCubeFacesSet(n), name);
-    await page.waitForFunction(n => window.__lumenCubeFaces?.face === n, { timeout: 5000 }, name);
-    const state = await page.evaluate(() => window.__lumenCubeFaces);
+    await page.evaluate(n => window.__candelaCubeFacesSet(n), name);
+    await page.waitForFunction(n => window.__candelaCubeFaces?.face === n, { timeout: 5000 }, name);
+    const state = await page.evaluate(() => window.__candelaCubeFaces);
     const pixels = await page.evaluate(() => {
       const canvas = document.querySelector('#gl');
       const gl = canvas.getContext('webgl2');

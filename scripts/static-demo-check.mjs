@@ -4,7 +4,7 @@
 // exact file only, no extensionless or directory-index resolution
 // beyond an explicit trailing-slash index.html), and load every demo
 // under demos/ in a headless WebGL2/SwiftShader browser. Asserts each
-// demo leaves "running…", reports a POSITIVE contract — __lumen.ok ===
+// demo leaves "running…", reports a POSITIVE contract — __candela.ok ===
 // true, or a *_JSON / READY report whose parsed payload does not say
 // ok:false — and makes no local request that 404s or fails: the class
 // of breakage that silently killed demos/smoke (#46, missing shared.js)
@@ -14,10 +14,10 @@
 // S7 hardening vs the original gate (all were silent-pass holes):
 //  - an .html under demos/ WITHOUT the `<pre id="out">running` marker
 //    is now a failure ("undiscovered demo"), not silently excluded;
-//  - any `__lumen*` sibling key no longer counts as terminal state —
-//    terminal is __lumen ok/frame or a *_JSON/READY line;
-//  - absent __lumen.ok no longer passes when __lumen exists: a demo
-//    publishing __lumen must publish ok === true (or a positive
+//  - any `__candela*` sibling key no longer counts as terminal state —
+//    terminal is __candela ok/frame or a *_JSON/READY line;
+//  - absent __candela.ok no longer passes when __candela exists: a demo
+//    publishing __candela must publish ok === true (or a positive
 //    *_JSON/READY report);
 //  - a *_JSON payload with "ok": false fails (e.g. m5 prints M5_JSON
 //    on its FAILED path too).
@@ -44,12 +44,12 @@ export function parseJsonReports(out) {
 }
 
 // Pure verdict (#244 S7): failures for one demo's observed state.
-// state: { initError, hasLumen, ok (true|false|null), out,
+// state: { initError, hasCandela, ok (true|false|null), out,
 //          pageErrors: [], badRequests: [] }
 export function verdictFor(state) {
   const failures = [];
-  if (state.initError) failures.push(`__lumenInitError: ${state.initError}`);
-  if (state.ok === false) failures.push('__lumen.ok is false');
+  if (state.initError) failures.push(`__candelaInitError: ${state.initError}`);
+  if (state.ok === false) failures.push('__candela.ok is false');
   for (const e of state.pageErrors || []) failures.push(`pageerror: ${e}`);
   if (state.badRequests?.length) {
     failures.push(`local request failures: ${state.badRequests.join(' | ')}`);
@@ -60,9 +60,9 @@ export function verdictFor(state) {
   const positiveReport = reports.some((r) => !(r.payload && r.payload.ok === false)) ||
     /(^|\n)READY\b/.test(state.out || '');
   if (state.ok !== true && !positiveReport) {
-    failures.push(state.hasLumen
-      ? '__lumen published without ok === true and no positive *_JSON/READY report'
-      : 'no __lumen.ok === true contract and no positive *_JSON/READY report in #out');
+    failures.push(state.hasCandela
+      ? '__candela published without ok === true and no positive *_JSON/READY report'
+      : 'no __candela.ok === true contract and no positive *_JSON/READY report in #out');
   }
   return failures;
 }
@@ -120,7 +120,7 @@ async function main() {
 
   async function checkDemo(browser, path) {
     const rel = path.slice(join(site, 'demos').length + 1).replaceAll('\\', '/');
-    const entry = { demo: `demos/${rel}`, ok: false, failures: [], out: null, lumenKeys: [] };
+    const entry = { demo: `demos/${rel}`, ok: false, failures: [], out: null, candelaKeys: [] };
     const page = await browser.newPage();
     const pageErrors = collectPageErrors(page);
     const badRequests = [];
@@ -141,19 +141,19 @@ async function main() {
       if (r.url().startsWith(base) && r.status() >= 400 && isFatalRequest(r.url())) badRequests.push(`${r.url()} HTTP ${r.status()}`);
     });
     // Pyodide demos fetch the interpreter from CDN; they were never
-    // actually waited on before S7 (__lumenPwa satisfied the old
+    // actually waited on before S7 (__candelaPwa satisfied the old
     // terminal check instantly), so give them the long budget.
     const timeout = /pyodide|m4\/|m5\//.test(rel) ? 120000 : 60000;
     const observe = async () => {
       const state = await page.evaluate(() => ({
         out: document.querySelector('#out')?.textContent || '',
-        lumenKeys: Object.keys(window).filter((k) => k.startsWith('__lumen')),
-        initError: window.__lumenInitError ?? null,
-        hasLumen: '__lumen' in window,
-        ok: window.__lumen && typeof window.__lumen.ok === 'boolean' ? window.__lumen.ok : null,
-      })).catch(() => ({ out: '', lumenKeys: [], initError: null, hasLumen: false, ok: null }));
+        candelaKeys: Object.keys(window).filter((k) => k.startsWith('__candela')),
+        initError: window.__candelaInitError ?? null,
+        hasCandela: '__candela' in window,
+        ok: window.__candela && typeof window.__candela.ok === 'boolean' ? window.__candela.ok : null,
+      })).catch(() => ({ out: '', candelaKeys: [], initError: null, hasCandela: false, ok: null }));
       entry.out = state.out.slice(0, 300);
-      entry.lumenKeys = state.lumenKeys;
+      entry.candelaKeys = state.candelaKeys;
       return { ...state, pageErrors, badRequests };
     };
     try {
@@ -161,13 +161,13 @@ async function main() {
       await page.waitForFunction(() => {
         const o = document.querySelector('#out');
         // Terminal state, not first append: demos log() incrementally,
-        // then publish window.__lumen and/or a *_JSON / READY line.
-        // __lumenInitError is NOT terminal (the build-docs error
+        // then publish window.__candela and/or a *_JSON / READY line.
+        // __candelaInitError is NOT terminal (the build-docs error
         // handler sets it precisely when a demo dies on load), and
-        // (#244 S7) an arbitrary __lumen* sibling key is not terminal
-        // either — only __lumen itself (ok/frame) or a report line.
-        if (window.__lumenInitError) return false;
-        const L = window.__lumen;
+        // (#244 S7) an arbitrary __candela* sibling key is not terminal
+        // either — only __candela itself (ok/frame) or a report line.
+        if (window.__candelaInitError) return false;
+        const L = window.__candela;
         if (L && (L.ok === true || L.frame >= 1)) return true;
         return !!(o && /_JSON|READY/.test(o.textContent));
       }, { timeout }, 0);
@@ -185,7 +185,7 @@ async function main() {
   const results = [];
   for (const rel of undiscovered) {
     const entry = {
-      demo: `demos/${rel}`, ok: false, out: null, lumenKeys: [],
+      demo: `demos/${rel}`, ok: false, out: null, candelaKeys: [],
       failures: ['undiscovered demo: .html under demos/ without <pre id="out">running marker — add the marker/contract or remove it from the built site (#244 S7)'],
     };
     results.push(entry);

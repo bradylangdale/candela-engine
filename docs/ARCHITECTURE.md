@@ -24,7 +24,12 @@
   depth pre-pass on mobile.
 - PBR: metallic-roughness, HDR env maps (PMREM-style precompute on
   GPU, baked LOD mip chain), ACES tonemap, sRGB output.
-- Shadows: cascaded shadow maps, PCF soft, per-tier resolution.
+- Shadows: cascaded shadow maps for directional/key lights
+  (`combined`/`pbr` modes) and opt-in point-light cube shadow
+  maps for `lit`/`gi` direct terms (#250), both PCF-softened and
+  sharing the same six depth layers in the submission layer —
+  the modes are disjoint, so no second shadow system. GI probe
+  terms stay unshadowed (probes integrate occlusion).
 
 ## Lighting / GI (tiered — see SCOPE)
 
@@ -62,13 +67,13 @@ No full path tracing in v1 — probes + bake is what survives mobile.
 
 ## Python bridge
 
-- Pyodide in a dedicated Web Worker; engine exposes a `lumen` module:
+- Pyodide in a dedicated Web Worker; engine exposes a `candela` module:
   `scene.spawn("box", ...)`, `obj.position`, `physics.add_body(...)`,
   `input.on(...)`, `animate` callbacks registered as tick handlers.
 - Physics is the real engine (#217): Rapier is co-located in the
   worker (imports `physics.js` beside the page), injected into
   Pyodide as a synchronous backend, and the Python prelude delegates
-  every `lumen.physics` call to it. No Python-side sim twin; if the
+  every `candela.physics` call to it. No Python-side sim twin; if the
   backend is missing, physics calls raise instead of faking it.
   Synchronous API preserved, no per-call host round-trips, same
   vendored assets on static hosting/PWA/Tauri/Capacitor.

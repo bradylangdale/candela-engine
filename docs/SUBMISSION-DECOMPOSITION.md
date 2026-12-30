@@ -52,7 +52,7 @@ Unchanged by design. Before: `packSubmissionUniforms`, `packCSMUniforms`,
 `submission.ts` and re-exported by `index.ts`. After slice 1: the four
 packing exports live in `submission-uniforms.ts`; `submission.ts` imports
 them for internal use and re-exports them, so `index.ts` and every
-existing import (`from "./submission"`, `from "@lumen/engine"`) resolves
+existing import (`from "./submission"`, `from "@candela/engine"`) resolves
 identically. Later slices follow the same rule: move, never copy, and
 re-export from `submission.ts` until a slice explicitly retires an export
 with a PR waiver.
@@ -80,8 +80,15 @@ in the script and the generated banner must name every source.
    `submission-shaders.ts` (byte-identical, `export const`); build script
    concatenates it before `submission.ts` and strips the import.
 3. **WebGL2 lane** (`WebGL2Renderer`) — behaviour-preserving move;
-   resource caches and submission move together.
+   resource caches and submission move together. Done: extracted
+   verbatim into `submission-webgl2.ts` (submission.ts 3,125 -> 2,322
+   lines); shared `shadowPlan`/`packPointShadowUniforms` stay in
+   `submission.ts` and are imported by the lane module.
 4. **WebGPU lane** (`WebGPURenderer`) — behaviour-preserving move.
+   Done: extracted verbatim into `submission-webgpu.ts` (submission.ts
+   2,322 -> 1,190 lines); shared `shadowPlan` /
+   `packPointShadowUniforms` / `FALLBACK_TEX_KEY` stay in
+   `submission.ts` and are imported by the lane module.
 5. **Factory / probes cleanup** — only after 1–4, if anything remains
    that is not already the public contract.
 

@@ -34,7 +34,7 @@
 - [x] Debug draw + physics-driven camera demo (M3 gate) — #169 (PR #174)
 
 ## M4 — Python scripting — closed 2026-12-27 (#175 decided-on-defaults A, #176–#179 closed, PR #188 merged eb7ec02, milestone 0/12)
-- [x] PythonBridge worker + `lumen` module — load/run, spawn/move/rotate — #176
+- [x] PythonBridge worker + `candela` module — load/run, spawn/move/rotate — #176
 - [x] Typed API: `physics.add_body`, `input.on`, `animate` tick handlers — #177
 - [x] Hot reload (dev) + error overlay — #178
 - [x] Demo gate: physics sandbox + light playground, both lanes + golden — #179

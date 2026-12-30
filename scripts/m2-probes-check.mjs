@@ -2,7 +2,7 @@
 // M2-2 headless proof (#143): drives apps/web/m2-probes-demo.html on
 // the WebGL2/SwiftShader lane (default view + ?face=+Y/-Y centre
 // means) and the WebGPU/SwiftShader lane (?api=webgpu). Asserts the
-// __lumen contract (frame>=30, drawCalls==1, triangles==12, glError
+// __candela contract (frame>=30, drawCalls==1, triangles==12, glError
 // null), that the baked probe's up-irradiance beats down-irradiance
 // in JS, and that the rendered +Y face outshines -Y on WebGL2.
 //   node scripts/m2-probes-check.mjs [--out m2-probes-check.json]
@@ -17,17 +17,17 @@ const served = await serveRepo();
 const base = served.base;
 
 async function checkContract(page, entry, timeout = timeoutMs) {
-  await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout }, minFrames);
-  entry.lumen = await page.evaluate(() => window.__lumen);
-  entry.probe = await page.evaluate(() => window.__lumenProbe);
-  const L = entry.lumen || {};
+  await page.waitForFunction((n) => window.__candelaFrame >= n, { timeout }, minFrames);
+  entry.candela = await page.evaluate(() => window.__candela);
+  entry.probe = await page.evaluate(() => window.__candelaProbe);
+  const L = entry.candela || {};
   if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
   if (L.drawCalls !== 1) entry.failures.push(`drawCalls=${L.drawCalls} != 1`);
   if (L.triangles !== 12) entry.failures.push(`triangles=${L.triangles} != 12`);
   if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);
   if (L.probe !== true) entry.failures.push(`probe flag not set`);
   const up = entry.probe?.upIrradiance, down = entry.probe?.downIrradiance;
-  if (!up || !down) entry.failures.push('__lumenProbe missing');
+  if (!up || !down) entry.failures.push('__candelaProbe missing');
   else if (!(up[0] > down[0] && up[1] > down[1] && up[2] > down[2]))
     entry.failures.push(`up ${up} not > down ${down}`);
 }
@@ -37,10 +37,10 @@ async function centreMean(page, face) {
   const entry = { face, ok: false, failures: [], meanRGB: null };
   try {
     await page.goto(`${base}/apps/web/m2-probes-demo.html?face=${encodeURIComponent(face)}`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
-    const L = await page.evaluate(() => window.__lumen);
+    await page.waitForFunction((n) => window.__candelaFrame >= n, { timeout: timeoutMs }, minFrames);
+    const L = await page.evaluate(() => window.__candela);
     if (L.glError !== null) entry.failures.push(`glError=${L.glError}`);
-    const sample = await page.evaluate(() => window.__lumenSample());
+    const sample = await page.evaluate(() => window.__candelaSample());
     const x0 = Math.floor(sample.w * 0.4), x1 = Math.floor(sample.w * 0.6);
     const y0 = Math.floor(sample.h * 0.4), y1 = Math.floor(sample.h * 0.6);
     let r = 0, g = 0, b = 0, n = 0;
@@ -58,7 +58,7 @@ async function centreMean(page, face) {
 }
 
 async function runWebGL2(browser) {
-  const entry = { ok: false, failures: [], lumen: null, probe: null };
+  const entry = { ok: false, failures: [], candela: null, probe: null };
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
   try {
@@ -78,15 +78,15 @@ async function runWebGL2(browser) {
 }
 
 async function runWebGPU(browser) {
-  const entry = { ok: false, failures: [], lumen: null, probe: null, meanLum: null };
+  const entry = { ok: false, failures: [], candela: null, probe: null, meanLum: null };
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/m2-probes-demo.html?api=webgpu&sample=1`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction((n) => (window.__lumenFrame ?? 0) >= n || Boolean(window.__lumen?.initError), { timeout: webgpuTimeoutMs }, minFrames);
+    await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout: webgpuTimeoutMs }, minFrames);
     await checkContract(page, entry, webgpuTimeoutMs);
-    if (!entry.lumen?.initError) {
-      const sample = await page.evaluate(() => window.__lumenSample());
+    if (!entry.candela?.initError) {
+      const sample = await page.evaluate(() => window.__candelaSample());
       let sum = 0, n = 0;
       for (let i = 0; i < sample.px.length; i += 4) {
         if (sample.px[i] === 5 && sample.px[i + 1] === 10 && sample.px[i + 2] === 31) continue;

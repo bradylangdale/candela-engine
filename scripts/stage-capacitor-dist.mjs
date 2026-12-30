@@ -30,7 +30,7 @@ export function stageCapacitorDist(root, out = join(root, 'apps', 'mobile', 'www
   writeFileSync(join(out, 'index.html'),
     '<!doctype html><meta charset="utf-8">' +
     '<meta http-equiv="refresh" content="0; url=demo.html">' +
-    '<title>Lumen</title><a href="demo.html">Lumen demo</a>\n');
+    '<title>Candela</title><a href="demo.html">Candela demo</a>\n');
   for (const [src, dest] of siblings) {
     const from = join(root, src);
     if (!existsSync(from)) throw new Error(`stage-capacitor-dist: missing sibling source ${src}`);

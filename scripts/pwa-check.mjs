@@ -4,11 +4,11 @@
 //   1. manifest.webmanifest parses with name/short_name, standalone,
 //      start_url + scope, and 192/512 maskable icons that fetch 200;
 //   2. the start_url demo registers the service worker
-//      (window.__lumenPwa.registered) and exposes the deferred
+//      (window.__candelaPwa.registered) and exposes the deferred
 //      beforeinstallprompt capture (install());
 //   3. counters identical online vs offline: after first load, network is
 //      killed (page.setOffline) and the start_url demo reloads from the
-//      precache with __lumenTriangles == 3952 and __lumenDrawCalls == 4;
+//      precache with __candelaTriangles == 3952 and __candelaDrawCalls == 4;
 //   4. shell first paint does not block on Pyodide: no pyodide request
 //      is seen before the demo reports ready;
 //   5. install leg gated: install() is safe with no prompt, then a synthetic
@@ -52,17 +52,17 @@ try {
 
   // --- online: manifest + SW registration + counters ---
   await page.goto(`${base}/demos/smoke/`, { waitUntil: 'domcontentloaded', timeout: 120000 });
-  await page.waitForFunction(() => window.__lumenPwa?.registered === true, { timeout: 60000 });
-  await page.waitForFunction(() => window.__lumenTriangles !== undefined, { timeout: 120000 });
+  await page.waitForFunction(() => window.__candelaPwa?.registered === true, { timeout: 60000 });
+  await page.waitForFunction(() => window.__candelaTriangles !== undefined, { timeout: 120000 });
   readySeen = true;
   const online = await page.evaluate(() => ({
-    triangles: window.__lumenTriangles,
-    drawCalls: window.__lumenDrawCalls,
-    installFn: typeof window.__lumenPwa.install === 'function',
+    triangles: window.__candelaTriangles,
+    drawCalls: window.__candelaDrawCalls,
+    installFn: typeof window.__candelaPwa.install === 'function',
   }));
-  if (online.triangles !== 3952) fail(`online __lumenTriangles=${online.triangles} != 3952`);
-  if (online.drawCalls !== 4) fail(`online __lumenDrawCalls=${online.drawCalls} != 4`);
-  if (!online.installFn) fail('window.__lumenPwa.install missing');
+  if (online.triangles !== 3952) fail(`online __candelaTriangles=${online.triangles} != 3952`);
+  if (online.drawCalls !== 4) fail(`online __candelaDrawCalls=${online.drawCalls} != 4`);
+  if (!online.installFn) fail('window.__candelaPwa.install missing');
 
   const manifest = await page.evaluate(async () => {
     const link = document.querySelector('link[rel="manifest"]');
@@ -96,18 +96,18 @@ try {
   // launched headless — manifest display=standalone (checked above) plus
   // start_url counters online/offline are the standalone proof.
   const install = await page.evaluate(() => {
-    const initialDeferred = window.__lumenPwa.deferredPrompt != null;
-    const before = initialDeferred ? null : window.__lumenPwa.install();
+    const initialDeferred = window.__candelaPwa.deferredPrompt != null;
+    const before = initialDeferred ? null : window.__candelaPwa.install();
     let called = false;
     const ev = new Event('beforeinstallprompt');
     ev.prompt = () => { called = true; };
     window.dispatchEvent(ev);
-    const captured = window.__lumenPwa.deferredPrompt === ev;
-    const ret = window.__lumenPwa.install();
+    const captured = window.__candelaPwa.deferredPrompt === ev;
+    const ret = window.__candelaPwa.install();
     return { initialDeferred, noPromptReturned: before, captured, installReturned: ret, promptCalled: called };
   });
   if (install.noPromptReturned !== null && install.noPromptReturned !== false) fail(`install() with no prompt returned ${install.noPromptReturned}`);
-  if (!install.captured) fail('beforeinstallprompt not captured into __lumenPwa.deferredPrompt');
+  if (!install.captured) fail('beforeinstallprompt not captured into __candelaPwa.deferredPrompt');
   if (install.installReturned !== true) fail('install() after capture did not return true');
   if (!install.promptCalled) fail('install() did not call deferredPrompt.prompt()');
 
@@ -119,16 +119,16 @@ try {
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForFunction(async () => {
     const keys = await caches.keys();
-    if (!keys.includes('lumen-shell-v1')) return false;
-    const entries = await (await caches.open('lumen-shell-v1')).keys();
+    if (!keys.includes('candela-shell-v1')) return false;
+    const entries = await (await caches.open('candela-shell-v1')).keys();
     return entries.some((r) => r.url.endsWith('/demos/smoke/index.html'));
   }, { timeout: 60000 });
   const cdp = await page.createCDPSession();
   await cdp.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await page.goto(`${base}/demos/smoke/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await page.waitForFunction(() => window.__lumenTriangles !== undefined, { timeout: 60000 });
+  await page.waitForFunction(() => window.__candelaTriangles !== undefined, { timeout: 60000 });
   const offline = await page.evaluate(() => ({
-    triangles: window.__lumenTriangles, drawCalls: window.__lumenDrawCalls,
+    triangles: window.__candelaTriangles, drawCalls: window.__candelaDrawCalls,
   }));
   if (offline.triangles !== online.triangles) fail(`offline triangles=${offline.triangles} != online ${online.triangles}`);
   if (offline.drawCalls !== online.drawCalls) fail(`offline drawCalls=${offline.drawCalls} != online ${online.drawCalls}`);
@@ -140,8 +140,8 @@ try {
   // both worker-side loadMs; the warm one must be < 2 s.
   const pyodideRun = async () => {
     await page.goto(`${base}/demos/m0/pyodide.html`, { waitUntil: 'domcontentloaded', timeout: 120000 });
-    await page.waitForFunction(() => window.__lumenPyodide__ !== undefined, { timeout: 120000 });
-    return page.evaluate(() => ({ ok: window.__lumenPyodide__.ok, loadMs: window.__lumenPyodide__.loadMs, onePlusOne: window.__lumenPyodide__['1+1'], error: window.__lumenPyodide__.error }));
+    await page.waitForFunction(() => window.__candelaPyodide__ !== undefined, { timeout: 120000 });
+    return page.evaluate(() => ({ ok: window.__candelaPyodide__.ok, loadMs: window.__candelaPyodide__.loadMs, onePlusOne: window.__candelaPyodide__['1+1'], error: window.__candelaPyodide__.error }));
   };
   const pyodideCold = await pyodideRun();
   const pyodideWarm = await pyodideRun();

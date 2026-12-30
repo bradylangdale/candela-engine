@@ -35,6 +35,7 @@ import {
   packPBRUniforms,
   packSubmissionUniforms,
   resolveAlphaMode,
+  resolvePointShadow,
 } from "./submission-uniforms";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
 
@@ -43,7 +44,9 @@ export {
   packCSMUniforms,
   packPBRUniforms,
   packSubmissionUniforms,
+  type ResolvedPointShadow,
   resolveAlphaMode,
+  resolvePointShadow,
   SUBMISSION_UNIFORM_FLOATS,
 } from "./submission-uniforms";
 export { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
@@ -78,6 +81,17 @@ export interface SubmissionMesh {
   emissive?: readonly [number, number, number];
   /** Draw as line segments instead of triangles. */
   lines?: boolean;
+  /**
+   * Cast into the point-light shadow map (#250). Default true for
+   * triangle meshes; `lines` meshes never cast. Set false for
+   * light markers / emissive props that sit at the light.
+   */
+  castShadow?: boolean;
+  /**
+   * Receive point-light shadows (#250). Default true; set false
+   * for debug overlays that must stay readable in shadow.
+   */
+  receiveShadow?: boolean;
   /** Geometry contents change every frame (debug lines); re-upload. */
   dynamic?: boolean;
   /** PBR material factors for `pbr` shading. */
@@ -117,7 +131,7 @@ export interface SubmissionMaterial {
   doubleSided?: boolean;
 }
 
-/** Point light for the `lit` shading mode. */
+/** Point light for the `lit` and `gi` shading modes. */
 export interface SubmissionLight {
   /** World-space light position. */
   position: readonly [number, number, number];
@@ -125,6 +139,55 @@ export interface SubmissionLight {
   color: readonly [number, number, number];
   /** Light intensity multiplier. */
   intensity: number;
+  /**
+   * Point-light shadow mapping (#250): `true` for defaults, or an
+   * options object. Opt-in — scenes without it render exactly as
+   * before (no shadow passes, no extra draw calls). Applies to
+   * the direct term of `lit` and `gi` (the GI probe term and
+   * ambient stay unshadowed: probes already integrate occlusion).
+   */
+  shadow?: boolean | SubmissionPointShadow;
+}
+
+/**
+ * Point-light cube shadow map options (#250).
+ *
+ * Design choice — cube map, not dual-paraboloid: the CSM path
+ * already owns exactly the infrastructure a cube map needs (a
+ * 6-layer depth array on WebGPU / six depth textures on WebGL2,
+ * a depth-only pipeline, PCF4 sampling), and the modes are
+ * disjoint (`combined`/`pbr` use CSM, `lit`/`gi` use the point
+ * light), so the six cube faces reuse the CSM layers, bindings
+ * and sampler units verbatim — zero new lane surface, identical
+ * behaviour on both lanes. Dual-paraboloid would halve the depth
+ * passes (2 vs 6) but needs vertex-distortion shaders, has seam
+ * and tessellation artefacts on large triangles (demo floors /
+ * Cornell walls are single quads — the worst case), and would be
+ * a second shadow system to keep in parity. At demo scale
+ * (<= ~10 casters) six depth passes are a handful of extra draw
+ * calls; `mapSize` is the knob if fill ever matters.
+ */
+export interface SubmissionPointShadow {
+  /** Cube face resolution; 512 when omitted. */
+  mapSize?: number;
+  /**
+   * Depth bias in shadow-map depth units (0..1), subtracted from
+   * the receiver depth before comparison. 0.0015 when omitted.
+   */
+  bias?: number;
+  /**
+   * Normal bias in world units: the receiver position is pushed
+   * along its normal before projecting into the shadow map,
+   * which kills acne on grazing surfaces without peter-panning
+   * contact shadows. 0.02 when omitted.
+   */
+  normalBias?: number;
+  /** Shadow camera near plane; 0.05 when omitted. Keep as large
+   *  as the scene allows — depth precision lives near the light. */
+  near?: number;
+  /** Shadow camera far plane; 30 when omitted. Receivers beyond
+   *  it are lit (no shadow), never clamped into shadow. */
+  far?: number;
 }
 
 /** Shading mode for a scene. */
@@ -143,7 +206,7 @@ export interface SubmissionScene {
   clearColor?: readonly [number, number, number, number];
   /** Shading mode; `lit` when omitted. */
   shading?: SubmissionShading;
-  /** Point light for `lit` mode. */
+  /** Point light for `lit`/`gi` modes (shadow opt-in, #250). */
   light?: SubmissionLight;
   /** Ambient term for `lit` mode. */
   ambient?: number;
@@ -315,6 +378,14 @@ export interface EngineRenderer {
   };
   /** Read back the last rendered scene's pixels. */
   sample(): Promise<SubmissionSample>;
+  /**
+   * Release the deferPresentUntilSample gate without a successful
+   * sample(): presentation resumes on the next render() even if the
+   * proof sample() threw. WebGL2 always presents, so this is a no-op
+   * there. A failed proof must not trap a deferred renderer drawing
+   * forever to the offscreen frameTex with a blank canvas.
+   */
+  releasePresentGate(): void;
   /** Last backend error string, or null. */
   error(): string | null;
   /**
@@ -327,1914 +398,130 @@ export interface EngineRenderer {
 }
 
 /** Sentinel key for the shared 1x1 fallback texture in WebGPU caches. */
-const FALLBACK_TEX_KEY = { fallback: true };
+export const FALLBACK_TEX_KEY = { fallback: true };
 
 import { AO_WGSL, GLSL_FRAG, GLSL_VERT, WGSL } from "./submission-shaders";
 
-class WebGL2Renderer implements EngineRenderer {
-  readonly backend: SubmissionBackend = "webgl2";
-  readonly format = "rgba8unorm";
-  presentCount = 0;
-  private gl: any;
-  private canvas: any;
-  private program: any;
-  private uniforms = new Map<string, any>();
-  private buffers = new WeakMap<
-    object,
-    { vbo: any; ibo: any; uvb?: any; tanb?: any }
-  >();
-  private envTextures = new WeakMap<object, any>();
-  private giTextures = new WeakMap<object, any>();
-  private giVersions = new WeakMap<object, number>();
-  private dummyGi: any;
-  private materialTextures = new WeakMap<object, { tex: any; sampler: any }>();
-  private fallbackTex: any;
-  private dummyCube: any;
-  private depthProgram: any;
-  private depthUniforms = new Map<string, any>();
-  private shadowMaps: { tex: any; fbo: any }[] = [];
-  private shadowRes = 0;
-  private lastError: string | null = null;
+/** Cube face forward/up axes, index order +X,-X,+Y,-Y,+Z,-Z. The
+ *  fragment shaders pick the face by dominant axis of
+ *  (receiver - light), which must match this order. */
+export const POINT_SHADOW_FACES: readonly {
+  dir: readonly [number, number, number];
+  up: readonly [number, number, number];
+}[] = [
+  { dir: [1, 0, 0], up: [0, 1, 0] },
+  { dir: [-1, 0, 0], up: [0, 1, 0] },
+  { dir: [0, 1, 0], up: [0, 0, -1] },
+  { dir: [0, -1, 0], up: [0, 0, 1] },
+  { dir: [0, 0, 1], up: [0, 1, 0] },
+  { dir: [0, 0, -1], up: [0, 1, 0] },
+];
 
-  private envTexture(chain: Uint8Array[][] | undefined) {
-    const gl = this.gl;
-    if (!chain) return null;
-    let tex = this.envTextures.get(chain);
-    if (tex) return tex;
-    tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
-    chain.forEach((level, lvl) => {
-      const size = Math.sqrt(level[0]!.length / 4);
-      level.forEach((face, f) => {
-        gl.texImage2D(
-          gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
-          lvl,
-          gl.RGBA,
-          size,
-          size,
-          0,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          face,
-        );
-      });
-    });
-    gl.texParameteri(
-      gl.TEXTURE_CUBE_MAP,
-      gl.TEXTURE_MIN_FILTER,
-      gl.LINEAR_MIPMAP_LINEAR,
-    );
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(
-      gl.TEXTURE_CUBE_MAP,
-      gl.TEXTURE_MAX_LEVEL,
-      chain.length - 1,
-    );
-    this.envTextures.set(chain, tex);
-    return tex;
+/**
+ * Six 90-degree perspective view-projections from the light, one
+ * per cube face (#250). `remapDepth` bakes the GL [-1,1] -> [0,1]
+ * clip-z remap into the matrix for the WebGPU lane (whose clip
+ * z is [0,w] and whose depth texture stores z/w directly); the
+ * WebGL2 lane keeps GL clip space and its shader remaps. Either
+ * way the stored depth and the shader's receiver depth agree,
+ * and receivers closer than `near` / beyond `far` compare lit.
+ */
+export function pointShadowFaceVPs(
+  position: readonly [number, number, number],
+  near: number,
+  far: number,
+  remapDepth: boolean,
+): Float32Array[] {
+  const proj = matPerspective(Math.PI / 2, 1, near, far);
+  if (remapDepth) {
+    // z' = 0.5*z + 0.5*w (row 2 of the projection).
+    proj[10] = proj[10] * 0.5 + proj[11] * 0.5;
+    proj[14] = proj[14] * 0.5 + proj[15] * 0.5;
   }
-
-  /** GI probe-grid data texture (#234): 9 x probeCount RGBA32F.
-   *  Cached per grid object, re-uploaded when `gi.version` changes
-   *  (dynamic relight mutates coefficients in place); dummy 9x1
-   *  when the scene has no GI so the sampler never shares unit 0
-   *  with the env cube. */
-  private giTexture(gi: SubmissionGI | undefined) {
-    const gl = this.gl;
-    if (!this.dummyGi) {
-      this.dummyGi = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, this.dummyGi);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA32F,
-        9,
-        1,
-        0,
-        gl.RGBA,
-        gl.FLOAT,
-        new Float32Array(9 * 4),
-      );
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    }
-    if (!gi) return this.dummyGi;
-    let tex = this.giTextures.get(gi);
-    if (tex && this.giVersions.get(gi) === (gi.version ?? 0)) return tex;
-    const probeCount = gi.dims[0] * gi.dims[1] * gi.dims[2];
-    const data = new Float32Array(9 * probeCount * 4);
-    for (let probe = 0; probe < probeCount; probe++)
-      for (let k = 0; k < 9; k++) {
-        const dst = (probe * 9 + k) * 4;
-        data[dst] = gi.coefficients[probe * 27 + k * 3] ?? 0;
-        data[dst + 1] = gi.coefficients[probe * 27 + k * 3 + 1] ?? 0;
-        data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
-        data[dst + 3] = 1;
-      }
-    if (!tex) tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA32F,
-      9,
-      probeCount,
-      0,
-      gl.RGBA,
-      gl.FLOAT,
-      data,
-    );
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.giTextures.set(gi, tex);
-    this.giVersions.set(gi, gi.version ?? 0);
-    return tex;
-  }
-
-  constructor(canvas: any) {
-    this.canvas = canvas;
-    const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
-    if (!gl) throw new Error("no webgl2");
-    this.gl = gl;
-    const compile = (type: number, src: string) => {
-      const sh = gl.createShader(type);
-      gl.shaderSource(sh, src);
-      gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS))
-        throw new Error(`shader: ${gl.getShaderInfoLog(sh)}`);
-      return sh;
-    };
-    const prog = gl.createProgram();
-    gl.attachShader(prog, compile(gl.VERTEX_SHADER, GLSL_VERT));
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, GLSL_FRAG));
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS))
-      throw new Error(`link: ${gl.getProgramInfoLog(prog)}`);
-    this.program = prog;
-    for (const name of [
-      "uViewProj",
-      "uModel",
-      "uCameraPos",
-      "uMode",
-      "uLightPos",
-      "uAmbient",
-      "uLightColor",
-      "uIntensity",
-      "uColor",
-      "uEmissive",
-      "uSh",
-      "uEnvTex",
-      "uRoughness",
-      "uMaxLevel",
-      "uShadowView",
-      "uSplits",
-      "uCascadeBias",
-      "uKeyPos",
-      "uKeyColor",
-      "uTexel",
-      "uMetalness",
-      "uUseFace",
-      "uLightRadius",
-      "uEnvRadiance",
-      "uFillPos",
-      "uFillColor",
-      "uGiTex",
-      "uGiOrigin",
-      "uGiIntensity",
-      "uGiSpacing",
-      "uGiDims",
-      "uBaseColorTex",
-      "uMrTex",
-      "uNormalTex",
-      "uEmissiveTex",
-      "uOcclusionTex",
-      "uTexFlags",
-      "uNormalScale",
-      "uOcclusionStrength",
-      "uAlphaMode",
-      "uAlphaCutoff",
-    ])
-      this.uniforms.set(name, gl.getUniformLocation(prog, name));
-    for (let i = 0; i < 6; i++) {
-      this.uniforms.set(
-        `uShadowVPs[${i}]`,
-        gl.getUniformLocation(prog, `uShadowVPs[${i}]`),
-      );
-      this.uniforms.set(
-        `uShadowMaps[${i}]`,
-        gl.getUniformLocation(prog, `uShadowMaps[${i}]`),
-      );
-    }
-    for (let i = 0; i < 8; i++) {
-      this.uniforms.set(
-        `uLightPos8[${i}]`,
-        gl.getUniformLocation(prog, `uLightPos8[${i}]`),
-      );
-      this.uniforms.set(
-        `uLightColor8[${i}]`,
-        gl.getUniformLocation(prog, `uLightColor8[${i}]`),
-      );
-    }
-    // Depth-only program for CSM shadow passes (#261: uv location 3,
-    // baseColor texture on unit 16, MASK discard at alphaCutoff).
-    const dProg = gl.createProgram();
-    gl.attachShader(
-      dProg,
-      compile(
-        gl.VERTEX_SHADER,
-        `#version 300 es
-layout(location=0) in vec3 position;
-layout(location=3) in vec2 uvIn;
-uniform mat4 uShadowVP; uniform mat4 uModel;
-out vec2 vUv;
-void main() { vUv = uvIn; gl_Position = uShadowVP * uModel * vec4(position, 1.0); }`,
+  return POINT_SHADOW_FACES.map(({ dir, up }) =>
+    matMul(
+      proj,
+      matLookAt(
+        [position[0], position[1], position[2]],
+        [position[0] + dir[0], position[1] + dir[1], position[2] + dir[2]],
+        [up[0], up[1], up[2]],
       ),
-    );
-    gl.attachShader(
-      dProg,
-      compile(
-        gl.FRAGMENT_SHADER,
-        `#version 300 es
-precision highp float; out vec4 fragColor;
-in vec2 vUv;
-uniform sampler2D uBaseColorTex;
-uniform float uAlphaMode; uniform float uAlphaCutoff; uniform float uHasTex;
-void main() {
-  if (uHasTex > 0.5 && uAlphaMode > 0.5 && uAlphaMode < 1.5 &&
-      textureLod(uBaseColorTex, vUv, 0.0).a < uAlphaCutoff) discard;
-  fragColor = vec4(1.0); }`,
-      ),
-    );
-    gl.linkProgram(dProg);
-    if (!gl.getProgramParameter(dProg, gl.LINK_STATUS))
-      throw new Error(`depth link: ${gl.getProgramInfoLog(dProg)}`);
-    this.depthProgram = dProg;
-    for (const name of [
-      "uShadowVP",
-      "uModel",
-      "uBaseColorTex",
-      "uAlphaMode",
-      "uAlphaCutoff",
-      "uHasTex",
-    ])
-      this.depthUniforms.set(name, gl.getUniformLocation(dProg, name));
-  }
-
-  private ensureShadowMaps(resolution: number) {
-    const gl = this.gl;
-    if (this.shadowRes === resolution && this.shadowMaps.length === 6) return;
-    for (const { tex, fbo } of this.shadowMaps) {
-      gl.deleteTexture(tex);
-      gl.deleteFramebuffer(fbo);
-    }
-    this.shadowMaps = [];
-    this.shadowRes = resolution;
-    for (let i = 0; i < 6; i++) {
-      const tex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.DEPTH_COMPONENT16,
-        resolution,
-        resolution,
-        0,
-        gl.DEPTH_COMPONENT,
-        gl.UNSIGNED_SHORT,
-        null,
-      );
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      const fbo = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-      gl.framebufferTexture2D(
-        gl.FRAMEBUFFER,
-        gl.DEPTH_ATTACHMENT,
-        gl.TEXTURE_2D,
-        tex,
-        0,
-      );
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      this.shadowMaps.push({ tex, fbo });
-    }
-  }
-
-  /** Material texture upload (#260): mip chain from generateMipChain,
-   *  sRGB internal format for baseColor/emissive, sampler params from
-   *  the texture's SubmissionSampler (anisotropy where the lane has
-   *  the extension, clamped to 4). Units: 16 baseColor, 17 MR,
-   *  18 normal, 19 emissive, 20 occlusion. */
-  private materialTexture(
-    tex: SubmissionTexture | undefined,
-    slot: string,
-  ): { tex: any; sampler: any } {
-    const gl = this.gl;
-    if (!tex) {
-      if (!this.fallbackTex) {
-        this.fallbackTex = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, this.fallbackTex);
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          gl.RGBA8,
-          1,
-          1,
-          0,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          new Uint8Array([255, 255, 255, 255]),
-        );
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      }
-      return { tex: this.fallbackTex, sampler: null };
-    }
-    const resolved = resolveTexture(tex, slot);
-    if (resolved.warning) console.warn(`[submission] ${resolved.warning}`);
-    const src = resolved.texture;
-    let entry = this.materialTextures.get(src);
-    if (entry) return entry;
-    const chain = generateMipChain(src);
-    const t = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, t);
-    const srgbExt = gl.getExtension("SRGB8_ALPHA8_EXT");
-    const internal = src.srgb && srgbExt ? gl.SRGB8_ALPHA8_EXT : gl.RGBA8;
-    chain.forEach((level, lvl) => {
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        lvl,
-        internal,
-        level.width,
-        level.height,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        level.data,
-      );
-    });
-    const samp = src.sampler ?? {
-      wrap: "repeat",
-      magFilter: "linear",
-      minFilter: "linear-mipmap-linear",
-    };
-    const wrap =
-      samp.wrap === "mirror"
-        ? gl.MIRRORED_REPEAT
-        : samp.wrap === "clamp"
-          ? gl.CLAMP_TO_EDGE
-          : gl.REPEAT;
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
-    gl.texParameteri(
-      gl.TEXTURE_2D,
-      gl.TEXTURE_MAG_FILTER,
-      samp.magFilter === "nearest" ? gl.NEAREST : gl.LINEAR,
-    );
-    const minFilter =
-      samp.minFilter === "nearest"
-        ? gl.NEAREST
-        : samp.minFilter === "nearest-mipmap-nearest"
-          ? gl.NEAREST_MIPMAP_NEAREST
-          : samp.minFilter === "linear"
-            ? gl.LINEAR
-            : gl.LINEAR_MIPMAP_LINEAR;
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
-    const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
-    if (aniso && samp.anisotropy)
-      gl.texParameterf(
-        gl.TEXTURE_2D,
-        aniso.TEXTURE_MAX_ANISOTROPY_EXT,
-        Math.min(4, samp.anisotropy),
-      );
-    entry = { tex: t, sampler: null };
-    this.materialTextures.set(src, entry);
-    return entry;
-  }
-
-  /** 1x1 white 2D fallback for shadow units not yet rendered. */
-  private dummy2d(): any {
-    const gl = this.gl;
-    if (!this.fallbackTex) {
-      this.fallbackTex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, this.fallbackTex);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA8,
-        1,
-        1,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        new Uint8Array([255, 255, 255, 255]),
-      );
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    }
-    return this.fallbackTex;
-  }
-
-  private bufferFor(geo: SubmissionGeometry, dynamic = false) {
-    let entry = this.buffers.get(geo);
-    const gl = this.gl;
-    if (entry && dynamic) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, entry.vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, geo.data, gl.DYNAMIC_DRAW);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, entry.ibo);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.DYNAMIC_DRAW);
-      return entry;
-    }
-    if (entry) return entry;
-    const vbo = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, geo.data, gl.STATIC_DRAW);
-    const ibo = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.indices, gl.STATIC_DRAW);
-    entry = { vbo, ibo } as { vbo: any; ibo: any; uvb?: any; tanb?: any };
-    if (geo.uvs) {
-      const uvb = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, uvb);
-      gl.bufferData(gl.ARRAY_BUFFER, geo.uvs, gl.STATIC_DRAW);
-      entry.uvb = uvb;
-      const tanb = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, tanb);
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        geo.tangents ?? new Float32Array((geo.data.length / 9) * 4),
-        gl.STATIC_DRAW,
-      );
-      entry.tanb = tanb;
-    }
-    this.buffers.set(geo, entry);
-    return entry;
-  }
-
-  render(scene: SubmissionScene) {
-    const gl = this.gl;
-    const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
-    let shadowTriangles = 0;
-    if (scene.csm) {
-      const res = scene.csm.resolution ?? 512;
-      this.ensureShadowMaps(res);
-      gl.useProgram(this.depthProgram);
-      gl.enable(gl.DEPTH_TEST);
-      gl.viewport(0, 0, res, res);
-      for (let ci = 0; ci < 6; ci++) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowMaps[ci]!.fbo);
-        gl.clear(gl.DEPTH_BUFFER_BIT);
-        gl.uniformMatrix4fv(
-          this.depthUniforms.get("uShadowVP"),
-          false,
-          scene.csm.cascadeVPs[ci]!,
-        );
-        for (const mesh of scene.meshes) {
-          if (mesh.lines) continue;
-          // #261: BLEND writes no depth; MASK uses the same cull
-          // state as the main pass.
-          const alpha = resolveAlphaMode(mesh.material);
-          if (alpha.blend) continue;
-          if (alpha.cull === "none") gl.disable(gl.CULL_FACE);
-          else {
-            gl.enable(gl.CULL_FACE);
-            gl.cullFace(gl.BACK);
-            gl.frontFace(modelDeterminantSign(mesh.model) < 0 ? gl.CW : gl.CCW);
-          }
-          gl.uniformMatrix4fv(
-            this.depthUniforms.get("uModel"),
-            false,
-            mesh.model ?? IDENTITY,
-          );
-          const { vbo, ibo, uvb } = this.bufferFor(mesh.geometry, mesh.dynamic);
-          const hasTex = !!(uvb && mesh.material?.textures?.baseColor);
-          gl.uniform1f(this.depthUniforms.get("uHasTex"), hasTex ? 1 : 0);
-          gl.uniform1f(
-            this.depthUniforms.get("uAlphaMode"),
-            alpha.mode === "MASK" ? 1 : 0,
-          );
-          gl.uniform1f(this.depthUniforms.get("uAlphaCutoff"), alpha.cutoff);
-          gl.activeTexture(gl.TEXTURE0 + 16);
-          gl.bindTexture(
-            gl.TEXTURE_2D,
-            this.materialTexture(
-              mesh.material?.textures?.baseColor,
-              "baseColor",
-            ).tex,
-          );
-          gl.uniform1i(this.depthUniforms.get("uBaseColorTex"), 16);
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-          gl.enableVertexAttribArray(0);
-          gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
-          if (uvb) {
-            gl.bindBuffer(gl.ARRAY_BUFFER, uvb);
-            gl.enableVertexAttribArray(3);
-            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 0, 0);
-          } else gl.disableVertexAttribArray(3);
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-          gl.drawElements(
-            gl.TRIANGLES,
-            mesh.geometry.indices.length,
-            mesh.geometry.indices instanceof Uint32Array
-              ? gl.UNSIGNED_INT
-              : gl.UNSIGNED_SHORT,
-            0,
-          );
-          shadowTriangles += mesh.geometry.indices.length / 3;
-        }
-      }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    }
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.clearColor(clear[0], clear[1], clear[2], clear[3]);
-    gl.enable(gl.DEPTH_TEST);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.useProgram(this.program);
-    const loc = (n: string) => this.uniforms.get(n);
-    // Scene-level blocks are identical for every draw in a frame:
-    // pack once here instead of per mesh (#257; WebGL2 uploads are
-    // immediate, so there are no buffers to pool — this only avoids
-    // redundant packing).
-    const framePbr = scene.pbr ? packPBRUniforms(scene.pbr) : null;
-    const frameCsm = scene.csm ? packCSMUniforms(scene.csm) : null;
-    let triangles = 0;
-    // #261: opaque/MASK first, BLEND second (no depth write, alpha
-    // blend) — stable scene order within each pass.
-    const orderedMeshes = [
-      ...scene.meshes.filter((m) => !resolveAlphaMode(m.material).blend),
-      ...scene.meshes.filter((m) => resolveAlphaMode(m.material).blend),
-    ];
-    for (const mesh of orderedMeshes) {
-      const u = packSubmissionUniforms(scene, mesh);
-      // #261 per-mesh raster state: cull (doubleSided off), winding
-      // flip on negative determinant, depth-write / blend for BLEND.
-      const alpha = resolveAlphaMode(mesh.material);
-      if (alpha.cull === "none") gl.disable(gl.CULL_FACE);
-      else {
-        gl.enable(gl.CULL_FACE);
-        gl.cullFace(gl.BACK);
-        gl.frontFace(modelDeterminantSign(mesh.model) < 0 ? gl.CW : gl.CCW);
-      }
-      gl.depthMask(alpha.depthWrite);
-      if (alpha.blend) {
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      } else gl.disable(gl.BLEND);
-      gl.uniform1f(loc("uAlphaMode"), u[104]);
-      gl.uniform1f(loc("uAlphaCutoff"), u[105]);
-      gl.uniformMatrix4fv(loc("uViewProj"), false, u.subarray(0, 16));
-      gl.uniformMatrix4fv(loc("uModel"), false, u.subarray(16, 32));
-      gl.uniform3fv(loc("uCameraPos"), u.subarray(32, 35));
-      gl.uniform1f(loc("uMode"), u[35]);
-      gl.uniform3fv(loc("uLightPos"), u.subarray(36, 39));
-      gl.uniform1f(loc("uAmbient"), u[39]);
-      gl.uniform3fv(loc("uLightColor"), u.subarray(40, 43));
-      gl.uniform1f(loc("uIntensity"), u[43]);
-      gl.uniform3fv(loc("uColor"), u.subarray(44, 47));
-      gl.uniform3fv(loc("uEmissive"), u.subarray(48, 51));
-      gl.uniform1f(loc("uMetalness"), u[88]);
-      gl.uniform1f(loc("uUseFace"), u[89]);
-      if (scene.pbr && framePbr) {
-        const pb = framePbr;
-        for (let i = 0; i < 8; i++) {
-          gl.uniform3fv(loc(`uLightPos8[${i}]`), pb.subarray(i * 4, i * 4 + 3));
-          gl.uniform3fv(
-            loc(`uLightColor8[${i}]`),
-            pb.subarray(32 + i * 4, 35 + i * 4),
-          );
-        }
-        gl.uniform3fv(loc("uEnvRadiance"), pb.subarray(64, 67));
-        gl.uniform1f(loc("uLightRadius"), pb[67]);
-        gl.uniform3fv(loc("uFillPos"), pb.subarray(68, 71));
-        gl.uniform3fv(loc("uFillColor"), pb.subarray(72, 75));
-      }
-      const sh = new Float32Array(27);
-      for (let i = 0; i < 9; i++)
-        sh.set(u.subarray(52 + i * 4, 55 + i * 4), i * 3);
-      gl.uniform3fv(loc("uSh"), sh);
-      gl.uniform1f(loc("uRoughness"), u[47]);
-      gl.uniform1f(loc("uMaxLevel"), u[51]);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.envTexture(scene.envChain));
-      gl.uniform1i(loc("uEnvTex"), 0);
-      gl.uniform3fv(loc("uGiOrigin"), u.subarray(92, 95));
-      gl.uniform1f(loc("uGiIntensity"), u[95]);
-      gl.uniform3fv(loc("uGiSpacing"), u.subarray(96, 99));
-      gl.uniform3fv(loc("uGiDims"), u.subarray(100, 103));
-      gl.activeTexture(gl.TEXTURE7);
-      gl.bindTexture(gl.TEXTURE_2D, this.giTexture(scene.gi));
-      gl.uniform1i(loc("uGiTex"), 7);
-      gl.activeTexture(gl.TEXTURE0);
-      // Shadow sampler uniforms default to unit 0; leaving them there
-      // when the scene has no CSM puts sampler2D and samplerCube on the
-      // same unit -> GL_INVALID_OPERATION on every draw. Always assign.
-      for (let i = 0; i < 6; i++) gl.uniform1i(loc(`uShadowMaps[${i}]`), 1 + i);
-      if (scene.csm && frameCsm) {
-        const c = frameCsm;
-        gl.uniformMatrix4fv(loc("uShadowView"), false, c.subarray(0, 16));
-        for (let i = 0; i < 6; i++) {
-          gl.uniformMatrix4fv(
-            loc(`uShadowVPs[${i}]`),
-            false,
-            c.subarray(16 + i * 16, 32 + i * 16),
-          );
-          gl.activeTexture(gl.TEXTURE1 + i);
-          gl.bindTexture(gl.TEXTURE_2D, this.shadowMaps[i]!.tex);
-          gl.uniform1i(loc(`uShadowMaps[${i}]`), 1 + i);
-        }
-        gl.uniform1fv(loc("uSplits"), c.subarray(112, 119));
-        gl.uniform1fv(loc("uCascadeBias"), c.subarray(120, 126));
-        gl.uniform3fv(loc("uKeyPos"), c.subarray(128, 131));
-        gl.uniform1f(loc("uTexel"), c[131]);
-        gl.uniform3fv(loc("uKeyColor"), c.subarray(132, 135));
-        gl.activeTexture(gl.TEXTURE0);
-      }
-      // #260 material textures: uniforms + units 16-20.
-      gl.uniform1f(loc("uTexFlags"), u[90]);
-      gl.uniform1f(loc("uNormalScale"), u[91]);
-      gl.uniform1f(loc("uOcclusionStrength"), u[103]);
-      const slots: [number, string, SubmissionTexture | undefined][] = [
-        [16, "baseColor", mesh.material?.textures?.baseColor],
-        [17, "metallicRoughness", mesh.material?.textures?.metallicRoughness],
-        [18, "normal", mesh.material?.textures?.normal],
-        [19, "emissive", mesh.material?.textures?.emissive],
-        [20, "occlusion", mesh.material?.textures?.occlusion],
-      ];
-      const texUniforms = [
-        "uBaseColorTex",
-        "uMrTex",
-        "uNormalTex",
-        "uEmissiveTex",
-        "uOcclusionTex",
-      ];
-      slots.forEach(([unit, slot, tex], i) => {
-        gl.activeTexture(gl.TEXTURE0 + unit);
-        gl.bindTexture(gl.TEXTURE_2D, this.materialTexture(tex, slot).tex);
-        gl.uniform1i(loc(texUniforms[i]!), unit);
-      });
-      // Every sampler unit must hold a texture of matching type before
-      // draw: SwiftShader flags a cube sampler and a 2D sampler sharing
-      // an unbound unit ("Two textures of different types use the same
-      // sampler location") even when their uniform values differ.
-      if (!this.dummyCube) {
-        this.dummyCube = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.dummyCube);
-        for (let f = 0; f < 6; f++)
-          gl.texImage2D(
-            gl.TEXTURE_CUBE_MAP_POSITIVE_X + f,
-            0,
-            gl.RGBA8,
-            1,
-            1,
-            0,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            new Uint8Array([255, 255, 255, 255]),
-          );
-        gl.texParameteri(
-          gl.TEXTURE_CUBE_MAP,
-          gl.TEXTURE_MAG_FILTER,
-          gl.NEAREST,
-        );
-        gl.texParameteri(
-          gl.TEXTURE_CUBE_MAP,
-          gl.TEXTURE_MIN_FILTER,
-          gl.NEAREST,
-        );
-      }
-      gl.activeTexture(gl.TEXTURE0);
-      // Unit 0 is the env cube when a chain exists — rebind it (the
-      // bind above only covers the no-chain case) so the dummyCube
-      // fallback doesn't clobber the prefiltered mip chain.
-      gl.bindTexture(
-        gl.TEXTURE_CUBE_MAP,
-        this.envTexture(scene.envChain) ?? this.dummyCube,
-      );
-      for (let i = 0; i < 6; i++) {
-        gl.activeTexture(gl.TEXTURE1 + i);
-        gl.bindTexture(
-          gl.TEXTURE_2D,
-          this.shadowMaps[i]?.tex ?? this.dummy2d(),
-        );
-      }
-      gl.activeTexture(gl.TEXTURE7);
-      gl.bindTexture(gl.TEXTURE_2D, this.giTexture(scene.gi));
-      gl.activeTexture(gl.TEXTURE0);
-      gl.activeTexture(gl.TEXTURE0);
-      const { vbo, ibo, uvb, tanb } = this.bufferFor(
-        mesh.geometry,
-        mesh.dynamic,
-      );
-      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      for (let a = 0; a < 3; a++) {
-        gl.enableVertexAttribArray(a);
-        gl.vertexAttribPointer(a, 3, gl.FLOAT, false, 36, a * 12);
-      }
-      if (uvb && tanb) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, uvb);
-        gl.enableVertexAttribArray(3);
-        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 0, 0);
-        gl.bindBuffer(gl.ARRAY_BUFFER, tanb);
-        gl.enableVertexAttribArray(4);
-        gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 0, 0);
-      } else {
-        gl.disableVertexAttribArray(3);
-        gl.disableVertexAttribArray(4);
-      }
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-      const type =
-        mesh.geometry.indices instanceof Uint32Array
-          ? gl.UNSIGNED_INT
-          : gl.UNSIGNED_SHORT;
-      gl.drawElements(
-        mesh.lines ? gl.LINES : gl.TRIANGLES,
-        mesh.geometry.indices.length,
-        type,
-        0,
-      );
-      if (!mesh.lines) triangles += mesh.geometry.indices.length / 3;
-    }
-    gl.disable(gl.BLEND);
-    gl.depthMask(true);
-    gl.disable(gl.CULL_FACE);
-    const err = gl.getError();
-    this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
-    this.presentCount++;
-    return {
-      drawCalls: scene.meshes.length + (scene.csm ? 6 : 0),
-      triangles: triangles + shadowTriangles,
-      mainDrawCalls: scene.meshes.length,
-      mainTriangles: triangles,
-      presented: true,
-    };
-  }
-
-  async sample(): Promise<SubmissionSample> {
-    const gl = this.gl;
-    const w = this.canvas.width,
-      h = this.canvas.height;
-    const raw = new Uint8Array(w * h * 4);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
-    const px = new Array(w * h * 4);
-    for (let y = 0; y < h; y++) {
-      const src = (h - 1 - y) * w * 4;
-      for (let i = 0; i < w * 4; i++) px[y * w * 4 + i] = raw[src + i];
-    }
-    return { w, h, px };
-  }
-
-  info() {
-    const gl = this.gl;
-    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
-    return {
-      backend: this.backend,
-      version: gl.getParameter(gl.VERSION),
-      vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : undefined,
-      renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : undefined,
-    };
-  }
-
-  error(): string | null {
-    return this.lastError;
-  }
-
-  poolStats(): PoolStats {
-    // Immediate uniform uploads: no per-draw buffers/bind groups.
-    return {
-      frameAllocations: 0,
-      totalBuffersCreated: 0,
-      totalBindGroupsCreated: 0,
-      cacheHits: 0,
-      cacheMisses: 0,
-      cacheSize: 0,
-    };
-  }
+    ),
+  );
 }
 
-class WebGPURenderer implements EngineRenderer {
-  readonly backend: SubmissionBackend = "webgpu";
-  presentCount = 0;
-  private canvas: any;
-  private device: any;
-  private context: any;
-  format: string;
-  private presentEnabled = true;
-  // Dawn/SwiftShader: any getCurrentTexture() call permanently breaks
-  // every later mapAsync ("valid external Instance reference no longer
-  // exists" — probed: second call, re-configure, and 200ms wait all
-  // still fail). So presentation and readback are mutually exclusive
-  // per context lifetime. Default: present from the first frame (the
-  // visitor path). Sample gates opt into deferring presentation
-  // until their first sample() completes via deferPresentUntilSample.
-  private hasSampled = false;
-  private deferPresentUntilSample = false;
-  // Canvas size the offscreen textures were last created at; render()
-  // recreates them (and reconfigures the context) when demo.html
-  // resizes the canvas, so depthTex never mismatches the swapchain.
-  private texW = 0;
-  private texH = 0;
-  // True while a popErrorScope promise from the last render() is
-  // still pending — guards against overlapping scopes (Dawn reports
-  // "Instance dropped in popErrorScope" on a second push).
-  private errorScopePending = false;
-  private pipelines = new Map<string, any>();
-  private mkPipeline!: (
-    topology: string,
-    tex: boolean,
-    cull: "back" | "none",
-    depthWrite: boolean,
-    flip: boolean,
-  ) => any;
-  private layout: any;
-  private texLayout: any;
-  private materialTextures = new WeakMap<object, { tex: any; sampler: any }>();
-  private depthTex: any;
-  private frameTex: any;
-  private sceneTex: any;
-  private aoPipeline: any;
-  private depthPipeline: any;
-  private depthTexPipeline: any;
-  private depthLayout: any;
-  private depthTexLayout: any;
-  private depthTexGroup1Layout: any;
-  private shadowTex: any;
-  private shadowRes = 0;
-  private dummyShadow: any;
-  private aoLayout: any;
-  private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
-  private envTextures = new WeakMap<object, any>();
-  private envSampler: any;
-  private dummyEnv: any;
-  private giTextures = new WeakMap<object, any>();
-  private giVersions = new WeakMap<object, number>();
-  private dummyGi: any;
-  private lastScene: SubmissionScene | null = null;
-  private lastError: string | null = null;
-  // Pauses render() while sample() copies/maps: Dawn on the
-  // SwiftShader-Vulkan lane breaks every later mapAsync once
-  // getCurrentTexture() is called, so a racing RAF render submit
-  // aborts the map with "A valid external Instance reference no
-  // longer exists".
-  private sampling = false;
-  // #257 pooling: content-keyed uniform/bind-group caches. Reset
-  // per frameAllocations only for the frame counter; pools persist
-  // across frames so a steady scene allocates ~0 per frame.
-  private uniformPool = new UniformPool<any>();
-  private bindGroupPool = new UniformPool<any>();
-  private depthPool = new UniformPool<any>();
-  private frameAllocations = 0;
-  private totalBuffersCreated = 0;
-  private totalBindGroupsCreated = 0;
-
-  private constructor(canvas: any) {
-    this.canvas = canvas;
-    this.format = "bgra8unorm";
-  }
-
-  static async create(
-    canvas: any,
-    knownAdapter?: any,
-    present = true,
-    deferPresentUntilSample = false,
-  ): Promise<WebGPURenderer> {
-    const nav = (globalThis as any).navigator;
-    if (!nav?.gpu) throw new Error("no navigator.gpu");
-    let adapter = knownAdapter ?? null;
-    // Cold SwiftShader/Dawn ICD enumeration in CI can return null for
-    // several seconds. Retry with capped backoff until a 60s deadline
-    // instead of a fixed 3 attempts — a null adapter is cold start, not "no GPU".
-    if (!adapter) {
-      const deadline = Date.now() + 60000;
-      let delay = 500;
-      while (!adapter && Date.now() < deadline) {
-        try {
-          adapter = await nav.gpu.requestAdapter();
-        } catch {
-          adapter = null;
-        }
-        if (!adapter && Date.now() < deadline)
-          await new Promise((r) => setTimeout(r, Math.min(delay, 2000)));
-        delay *= 2;
-      }
-    }
-    if (!adapter) throw new Error("no adapter");
-    const r = new WebGPURenderer(canvas);
-    r.presentEnabled = present;
-    r.deferPresentUntilSample = deferPresentUntilSample;
-    r.device = await adapter.requestDevice();
-    r.device.addEventListener("uncapturederror", (e: any) => {
-      r.lastError = e.error?.message ?? "uncapturederror";
-    });
-    r.context = canvas.getContext("webgpu");
-    r.format = nav.gpu.getPreferredCanvasFormat?.() ?? "bgra8unorm";
-    r.context.configure({
-      device: r.device,
-      format: r.format,
-      size: [canvas.width, canvas.height],
-      alphaMode: "opaque",
-    });
-    const module = r.device.createShaderModule({ code: WGSL });
-    r.layout = r.device.createBindGroupLayout({
-      entries: [
-        {
-          binding: 0,
-          visibility: 0x1 | 0x2, // VERTEX | FRAGMENT
-          buffer: { type: "uniform" },
-        },
-        {
-          binding: 1,
-          visibility: 0x2, // FRAGMENT
-          texture: { sampleType: "float", viewDimension: "cube" },
-        },
-        {
-          binding: 2,
-          visibility: 0x2, // FRAGMENT
-          sampler: { type: "filtering" },
-        },
-        {
-          binding: 3,
-          visibility: 0x2, // FRAGMENT
-          buffer: { type: "uniform" },
-        },
-        {
-          binding: 4,
-          visibility: 0x2, // FRAGMENT
-          texture: { sampleType: "depth", viewDimension: "2d-array" },
-        },
-        {
-          binding: 5,
-          visibility: 0x2, // FRAGMENT
-          sampler: { type: "non-filtering" },
-        },
-        {
-          binding: 6,
-          visibility: 0x2, // FRAGMENT
-          buffer: { type: "uniform" },
-        },
-        {
-          binding: 7,
-          visibility: 0x2, // FRAGMENT
-          texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
-        },
-      ],
-    });
-    const pipelineLayout = r.device.createPipelineLayout({
-      bindGroupLayouts: [r.layout],
-    });
-    // #260 textured pipeline: same group(0), plus @group(1) material
-    // textures (bindings 0-9: baseColor/MR/normal/emissive/occlusion
-    // texture+sampler each) and UV+tangent vertex buffers.
-    r.texLayout = r.device.createBindGroupLayout({
-      entries: Array.from({ length: 10 }, (_, i) => ({
-        binding: i,
-        visibility: 0x2, // FRAGMENT
-        ...(i % 2 === 0
-          ? { texture: { sampleType: "float", viewDimension: "2d" } }
-          : { sampler: { type: "filtering" } }),
-      })),
-    });
-    const texPipelineLayout = r.device.createPipelineLayout({
-      bindGroupLayouts: [r.layout, r.texLayout],
-    });
-    // #261: variants by cull / depthWrite (BLEND) / winding flip.
-    const mkPipeline = (
-      topology: string,
-      tex: boolean,
-      cull: "back" | "none",
-      depthWrite: boolean,
-      flip: boolean,
-    ) =>
-      r.device.createRenderPipeline({
-        layout: texPipelineLayout,
-        vertex: {
-          module,
-          entryPoint: tex ? "vsTex" : "vs",
-          buffers: tex
-            ? [
-                {
-                  arrayStride: 36,
-                  attributes: [
-                    { format: "float32x3", offset: 0, shaderLocation: 0 },
-                    { format: "float32x3", offset: 12, shaderLocation: 1 },
-                    { format: "float32x3", offset: 24, shaderLocation: 2 },
-                  ],
-                },
-                {
-                  arrayStride: 8,
-                  attributes: [
-                    { format: "float32x2", offset: 0, shaderLocation: 3 },
-                  ],
-                },
-                {
-                  arrayStride: 16,
-                  attributes: [
-                    { format: "float32x4", offset: 0, shaderLocation: 4 },
-                  ],
-                },
-              ]
-            : [
-                {
-                  arrayStride: 36,
-                  attributes: [
-                    { format: "float32x3", offset: 0, shaderLocation: 0 },
-                    { format: "float32x3", offset: 12, shaderLocation: 1 },
-                    { format: "float32x3", offset: 24, shaderLocation: 2 },
-                  ],
-                },
-              ],
-        },
-        fragment: {
-          module,
-          entryPoint: "fs",
-          targets: [
-            depthWrite
-              ? { format: r.format }
-              : {
-                  format: r.format,
-                  blend: {
-                    color: {
-                      srcFactor: "src-alpha",
-                      dstFactor: "one-minus-src-alpha",
-                      operation: "add",
-                    },
-                    alpha: {
-                      srcFactor: "one",
-                      dstFactor: "one",
-                      operation: "add",
-                    },
-                  },
-                },
-          ],
-        },
-        primitive: {
-          topology,
-          cullMode: cull,
-          frontFace: flip ? "cw" : "ccw",
-        },
-        depthStencil: {
-          format: "depth24plus",
-          depthWriteEnabled: depthWrite,
-          depthCompare: "less",
-        },
-      });
-    r.mkPipeline = mkPipeline;
-    for (const topology of ["triangle-list", "line-list"]) {
-      r.pipelines.set(
-        `${topology}-std`,
-        mkPipeline(topology, false, "back", true, false),
-      );
-      r.pipelines.set(
-        `${topology}-tex-std`,
-        mkPipeline(topology, true, "back", true, false),
-      );
-    }
-    r.depthTex = r.device.createTexture({
-      size: [canvas.width, canvas.height],
-      format: "depth24plus",
-      usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING (SSAO)
-    });
-    r.frameTex = r.device.createTexture({
-      size: [canvas.width, canvas.height],
-      format: r.format,
-      usage: 0x10 | 0x01, // RENDER_ATTACHMENT | COPY_SRC
-    });
-    r.sceneTex = r.device.createTexture({
-      size: [canvas.width, canvas.height],
-      format: r.format,
-      usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
-    });
-    const aoModule = r.device.createShaderModule({ code: AO_WGSL });
-    r.aoLayout = r.device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
-        { binding: 1, visibility: 0x2, buffer: { type: "uniform" } },
-        { binding: 2, visibility: 0x2, texture: { sampleType: "depth" } },
-        { binding: 3, visibility: 0x2, sampler: { type: "non-filtering" } },
-        { binding: 4, visibility: 0x2, texture: { sampleType: "float" } },
-        { binding: 5, visibility: 0x2, sampler: { type: "filtering" } },
-      ],
-    });
-    r.aoPipeline = r.device.createRenderPipeline({
-      layout: r.device.createPipelineLayout({ bindGroupLayouts: [r.aoLayout] }),
-      vertex: { module: aoModule, entryPoint: "vs" },
-      fragment: {
-        module: aoModule,
-        entryPoint: "fs",
-        targets: [{ format: r.format }],
-      },
-      primitive: { topology: "triangle-list" },
-    });
-    const depthModule = r.device.createShaderModule({
-      code: `
-struct Uniforms { shadowVP: mat4x4f, model: mat4x4f, alphaMode: f32, alphaCutoff: f32, hasTex: f32, pad: f32 }
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@vertex fn vs(@location(0) position: vec3f) -> @builtin(position) vec4f {
-  return u.shadowVP * u.model * vec4f(position, 1.0); }`,
-    });
-    const depthTexModule = r.device.createShaderModule({
-      code: `
-struct Uniforms { shadowVP: mat4x4f, model: mat4x4f, alphaMode: f32, alphaCutoff: f32, hasTex: f32, pad: f32 }
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(1) @binding(0) var baseColorTex: texture_2d<f32>;
-@group(1) @binding(1) var baseColorSamp: sampler;
-struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
-@vertex fn vs(@location(0) position: vec3f, @location(3) uvIn: vec2f) -> DepthOut {
-  return DepthOut(u.shadowVP * u.model * vec4f(position, 1.0), uvIn); }
-@fragment fn fs(in: DepthOut) -> @location(0) vec4f {
-  if (u.hasTex > 0.5 && u.alphaMode > 0.5 && u.alphaMode < 1.5 &&
-      textureSample(baseColorTex, baseColorSamp, in.uv).a < u.alphaCutoff) { discard; }
-  return vec4f(1.0); }`,
-    });
-    r.depthLayout = r.device.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: 0x1, buffer: { type: "uniform" } }],
-    });
-    r.depthTexLayout = r.device.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: 0x3, buffer: { type: "uniform" } }],
-    });
-    r.depthTexGroup1Layout = r.device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: 0x2, texture: { sampleType: "float" } },
-        { binding: 1, visibility: 0x2, sampler: { type: "filtering" } },
-      ],
-    });
-    r.depthPipeline = r.device.createRenderPipeline({
-      layout: r.device.createPipelineLayout({
-        bindGroupLayouts: [r.depthLayout],
-      }),
-      vertex: {
-        module: depthModule,
-        entryPoint: "vs",
-        buffers: [
-          {
-            arrayStride: 36,
-            attributes: [{ format: "float32x3", offset: 0, shaderLocation: 0 }],
-          },
-        ],
-      },
-      primitive: { topology: "triangle-list", cullMode: "none" },
-      depthStencil: {
-        format: "depth24plus",
-        depthWriteEnabled: true,
-        depthCompare: "less",
-      },
-    });
-    r.depthTexPipeline = r.device.createRenderPipeline({
-      layout: r.device.createPipelineLayout({
-        bindGroupLayouts: [r.depthTexLayout, r.depthTexGroup1Layout],
-      }),
-      vertex: {
-        module: depthTexModule,
-        entryPoint: "vs",
-        buffers: [
-          {
-            arrayStride: 36,
-            attributes: [{ format: "float32x3", offset: 0, shaderLocation: 0 }],
-          },
-          {
-            arrayStride: 8,
-            attributes: [{ format: "float32x2", offset: 0, shaderLocation: 3 }],
-          },
-        ],
-      },
-      fragment: { module: depthTexModule, entryPoint: "fs", targets: [] },
-      primitive: { topology: "triangle-list", cullMode: "none" },
-      depthStencil: {
-        format: "depth24plus",
-        depthWriteEnabled: true,
-        depthCompare: "less",
-      },
-    });
-    r.dummyShadow = r.device.createTexture({
-      size: [1, 1, 6],
-      format: "depth24plus",
-      usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
-    });
-    return r;
-  }
-
-  private bufferFor(geo: SubmissionGeometry, dynamic = false) {
-    let entry: { vbo: any; ibo: any; uvb?: any; tanb?: any } | undefined =
-      this.buffers.get(geo);
-    if (entry && dynamic) {
-      if (
-        entry.vbo.size >= geo.data.byteLength &&
-        entry.ibo.size >= geo.indices.length * 4
-      ) {
-        this.device.queue.writeBuffer(entry.vbo, 0, geo.data);
-        this.device.queue.writeBuffer(
-          entry.ibo,
-          0,
-          geo.indices instanceof Uint32Array
-            ? geo.indices
-            : new Uint32Array(geo.indices),
-        );
-        return entry;
-      }
-      entry = undefined;
-    }
-    if (entry) return entry;
-    const usage = { VERTEX: 0x20, INDEX: 0x10, COPY_DST: 0x08 };
-    const vbo = this.device.createBuffer({
-      size: geo.data.byteLength,
-      usage: usage.VERTEX | usage.COPY_DST,
-    });
-    this.device.queue.writeBuffer(vbo, 0, geo.data);
-    const indexData =
-      geo.indices instanceof Uint32Array
-        ? geo.indices
-        : new Uint32Array(geo.indices);
-    const ibo = this.device.createBuffer({
-      size: indexData.byteLength,
-      usage: usage.INDEX | usage.COPY_DST,
-    });
-    this.device.queue.writeBuffer(ibo, 0, indexData);
-    entry = { vbo, ibo };
-    if (geo.uvs) {
-      const uvb = this.device.createBuffer({
-        size: geo.uvs.byteLength,
-        usage: usage.VERTEX | usage.COPY_DST,
-      });
-      this.device.queue.writeBuffer(uvb, 0, geo.uvs);
-      entry.uvb = uvb;
-      const tangents =
-        geo.tangents ?? new Float32Array((geo.data.length / 9) * 4);
-      const tanb = this.device.createBuffer({
-        size: tangents.byteLength,
-        usage: usage.VERTEX | usage.COPY_DST,
-      });
-      this.device.queue.writeBuffer(tanb, 0, tangents);
-      entry.tanb = tanb;
-    }
-    this.buffers.set(geo, entry);
-    return entry;
-  }
-
-  /** Material texture upload (#260): full mip chain, sRGB format for
-   *  baseColor/emissive, sampler from the texture's SubmissionSampler
-   *  (anisotropy clamped to 16). */
-  private materialTexture(
-    tex: SubmissionTexture | undefined,
-    slot: string,
-  ): { tex: any; sampler: any } {
-    if (!tex) {
-      let entry = this.materialTextures.get(FALLBACK_TEX_KEY);
-      if (!entry) {
-        const t = this.device.createTexture({
-          size: [1, 1],
-          format: "rgba8unorm",
-          usage: 0x04 | 0x02,
-        });
-        this.device.queue.writeTexture(
-          { texture: t },
-          new Uint8Array([255, 255, 255, 255]),
-          { bytesPerRow: 4, rowsPerImage: 1 },
-          [1, 1, 1],
-        );
-        entry = {
-          tex: t,
-          sampler: this.device.createSampler({}),
-        };
-        this.materialTextures.set(FALLBACK_TEX_KEY, entry);
-      }
-      return entry;
-    }
-    const resolved = resolveTexture(tex, slot);
-    if (resolved.warning) console.warn(`[submission] ${resolved.warning}`);
-    const src = resolved.texture;
-    let entry = this.materialTextures.get(src);
-    if (entry) return entry;
-    const chain = generateMipChain(src);
-    const t = this.device.createTexture({
-      size: [src.width, src.height],
-      mipLevelCount: chain.length,
-      format: src.srgb ? "rgba8unorm-srgb" : "rgba8unorm",
-      usage: 0x04 | 0x02,
-    });
-    chain.forEach((level, lvl) => {
-      this.device.queue.writeTexture(
-        { texture: t, mipLevel: lvl },
-        level.data,
-        { bytesPerRow: level.width * 4, rowsPerImage: level.height },
-        [level.width, level.height, 1],
-      );
-    });
-    const samp = src.sampler ?? {
-      wrap: "repeat",
-      magFilter: "linear",
-      minFilter: "linear-mipmap-linear",
-    };
-    const sampler = this.device.createSampler({
-      addressModeU:
-        samp.wrap === "mirror"
-          ? "repeat-mirrored"
-          : samp.wrap === "clamp"
-            ? "clamp-to-edge"
-            : "repeat",
-      addressModeV:
-        samp.wrap === "mirror"
-          ? "repeat-mirrored"
-          : samp.wrap === "clamp"
-            ? "clamp-to-edge"
-            : "repeat",
-      magFilter: samp.magFilter === "nearest" ? "nearest" : "linear",
-      minFilter: samp.minFilter === "nearest" ? "nearest" : "linear",
-      mipmapFilter:
-        samp.minFilter === "nearest-mipmap-nearest"
-          ? "nearest"
-          : samp.minFilter === "nearest" || samp.minFilter === "linear"
-            ? "nearest"
-            : "linear",
-      anisotropy: Math.min(16, samp.anisotropy ?? 1),
-    });
-    entry = { tex: t, sampler };
-    this.materialTextures.set(src, entry);
-    return entry;
-  }
-
-  private materialBindGroup(mesh: SubmissionMesh) {
-    const slots: [string, SubmissionTexture | undefined][] = [
-      ["baseColor", mesh.material?.textures?.baseColor],
-      ["metallicRoughness", mesh.material?.textures?.metallicRoughness],
-      ["normal", mesh.material?.textures?.normal],
-      ["emissive", mesh.material?.textures?.emissive],
-      ["occlusion", mesh.material?.textures?.occlusion],
-    ];
-    return this.device.createBindGroup({
-      layout: this.texLayout,
-      entries: slots.flatMap(([slot, tex], i) => {
-        const { tex: t, sampler } = this.materialTexture(tex, slot);
-        return [
-          { binding: i * 2, resource: t.createView() },
-          { binding: i * 2 + 1, resource: sampler },
-        ];
-      }),
-    });
-  }
-
-  private envTexture(chain: Uint8Array[][] | undefined) {
-    if (!this.envSampler) {
-      this.envSampler = this.device.createSampler({
-        magFilter: "linear",
-        minFilter: "linear",
-        mipmapFilter: "linear",
-      });
-      const tex = this.device.createTexture({
-        size: [1, 1, 6],
-        format: "rgba8unorm",
-        usage: 0x04 | 0x02, // TEXTURE_BINDING | COPY_DST
-      });
-      for (let f = 0; f < 6; f++)
-        this.device.queue.writeTexture(
-          { texture: tex, origin: [0, 0, f] },
-          new Uint8Array([0, 0, 0, 255]),
-          { bytesPerRow: 4, rowsPerImage: 1 },
-          [1, 1, 1],
-        );
-      this.dummyEnv = tex;
-    }
-    if (!chain) return this.dummyEnv;
-    let tex = this.envTextures.get(chain);
-    if (tex) return tex;
-    const base = Math.sqrt(chain[0]![0]!.length / 4);
-    tex = this.device.createTexture({
-      size: [base, base, 6],
-      mipLevelCount: chain.length,
-      format: "rgba8unorm",
-      usage: 0x04 | 0x02,
-    });
-    chain.forEach((level, lvl) => {
-      const size = Math.sqrt(level[0]!.length / 4);
-      level.forEach((face, f) => {
-        this.device.queue.writeTexture(
-          { texture: tex, mipLevel: lvl, origin: [0, 0, f] },
-          face,
-          { bytesPerRow: size * 4, rowsPerImage: size },
-          [size, size, 1],
-        );
-      });
-    });
-    this.envTextures.set(chain, tex);
-    return tex;
-  }
-
-  /** GI probe-grid data texture (#234): 9 x probeCount rgba32float,
-   *  cached per grid object, re-uploaded when `gi.version` changes
-   *  (dynamic relight); dummy 9x1 without GI. */
-  private giTexture(gi: SubmissionGI | undefined) {
-    if (!this.dummyGi) {
-      this.dummyGi = this.device.createTexture({
-        size: [9, 1],
-        format: "rgba32float",
-        usage: 0x04 | 0x02, // TEXTURE_BINDING | COPY_DST
-      });
-      this.device.queue.writeTexture(
-        { texture: this.dummyGi },
-        new Float32Array(9 * 4),
-        { bytesPerRow: 9 * 16, rowsPerImage: 1 },
-        [9, 1, 1],
-      );
-    }
-    if (!gi) return this.dummyGi;
-    let tex = this.giTextures.get(gi);
-    if (tex && this.giVersions.get(gi) === (gi.version ?? 0)) return tex;
-    const probeCount = gi.dims[0] * gi.dims[1] * gi.dims[2];
-    const data = new Float32Array(9 * probeCount * 4);
-    for (let probe = 0; probe < probeCount; probe++)
-      for (let k = 0; k < 9; k++) {
-        const dst = (probe * 9 + k) * 4;
-        data[dst] = gi.coefficients[probe * 27 + k * 3] ?? 0;
-        data[dst + 1] = gi.coefficients[probe * 27 + k * 3 + 1] ?? 0;
-        data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
-        data[dst + 3] = 1;
-      }
-    if (!tex)
-      tex = this.device.createTexture({
-        size: [9, probeCount],
-        format: "rgba32float",
-        usage: 0x04 | 0x02,
-      });
-    this.device.queue.writeTexture(
-      { texture: tex },
-      data,
-      { bytesPerRow: 9 * 16, rowsPerImage: probeCount },
-      [9, probeCount, 1],
-    );
-    this.giTextures.set(gi, tex);
-    this.giVersions.set(gi, gi.version ?? 0);
-    return tex;
-  }
-
-  private draw(scene: SubmissionScene, target: any): any {
-    this.frameAllocations = 0;
-    const allocBuf = (size: number) => {
-      this.frameAllocations++;
-      this.totalBuffersCreated++;
-      return this.device.createBuffer({
-        size,
-        usage: 0x40 | 0x08, // UNIFORM | COPY_DST
-      });
-    };
-    const allocBindGroup = (layout: any, entries: any[]) => {
-      this.frameAllocations++;
-      this.totalBindGroupsCreated++;
-      return this.device.createBindGroup({ layout, entries });
-    };
-    const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
-    const encoder = this.device.createCommandEncoder();
-    let shadowTriangles = 0;
-    if (scene.csm) {
-      const res = scene.csm.resolution ?? 512;
-      if (this.shadowRes !== res || !this.shadowTex) {
-        this.shadowRes = res;
-        this.shadowTex = this.device.createTexture({
-          size: [res, res, 6],
-          format: "depth24plus",
-          usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
-        });
-      }
-      for (let ci = 0; ci < 6; ci++) {
-        const pass = encoder.beginRenderPass({
-          colorAttachments: [],
-          depthStencilAttachment: {
-            view: this.shadowTex.createView({
-              dimension: "2d-array",
-              baseArrayLayer: ci,
-              arrayLayerCount: 1,
-            }),
-            depthClearValue: 1.0,
-            depthLoadOp: "clear",
-            depthStoreOp: "store",
-          },
-        });
-        pass.setPipeline(this.depthPipeline);
-        for (const mesh of scene.meshes) {
-          if (mesh.lines) continue;
-          // #261: BLEND writes no depth; MASK with UVs uses the tex
-          // depth pipeline (discard below cutoff).
-          const alpha = resolveAlphaMode(mesh.material);
-          if (alpha.blend) continue;
-          const { vbo, ibo, uvb } = this.bufferFor(mesh.geometry, mesh.dynamic);
-          const useTex = !!(uvb && mesh.material?.textures?.baseColor);
-          const data = new Float32Array(36);
-          data.set(scene.csm.cascadeVPs[ci]!.subarray(0, 16), 0);
-          data.set((mesh.model ?? IDENTITY).subarray(0, 16), 16);
-          data[32] = alpha.mode === "MASK" ? 1 : 0;
-          data[33] = alpha.cutoff;
-          data[34] = useTex ? 1 : 0;
-          const buf = this.device.createBuffer({
-            size: data.byteLength,
-            usage: 0x40 | 0x08, // UNIFORM | COPY_DST
-          });
-          this.device.queue.writeBuffer(buf, 0, data);
-          if (useTex) {
-            pass.setPipeline(this.depthTexPipeline);
-            pass.setBindGroup(
-              0,
-              this.device.createBindGroup({
-                layout: this.depthTexLayout,
-                entries: [{ binding: 0, resource: { buffer: buf } }],
-              }),
-            );
-            pass.setBindGroup(
-              1,
-              this.device.createBindGroup({
-                layout: this.depthTexGroup1Layout,
-                entries: [
-                  {
-                    binding: 0,
-                    resource: this.materialTexture(
-                      mesh.material!.textures!.baseColor,
-                      "baseColor",
-                    ).tex.createView(),
-                  },
-                  {
-                    binding: 1,
-                    resource: this.materialTexture(
-                      mesh.material!.textures!.baseColor,
-                      "baseColor",
-                    ).sampler,
-                  },
-                ],
-              }),
-            );
-            pass.setVertexBuffer(0, vbo);
-            pass.setVertexBuffer(1, uvb);
-          } else {
-            pass.setPipeline(this.depthPipeline);
-            pass.setBindGroup(
-              0,
-              this.device.createBindGroup({
-                layout: this.depthLayout,
-                entries: [{ binding: 0, resource: { buffer: buf } }],
-              }),
-            );
-            pass.setVertexBuffer(0, vbo);
-          }
-          pass.setIndexBuffer(ibo, "uint32");
-          pass.drawIndexed(mesh.geometry.indices.length, 1, 0);
-          shadowTriangles += mesh.geometry.indices.length / 3;
-        }
-        pass.end();
-      }
-    }
-    const sceneTarget = scene.ssao ? this.sceneTex : target;
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: sceneTarget.createView(),
-          loadOp: "clear",
-          clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
-          storeOp: "store",
-        },
-      ],
-      depthStencilAttachment: {
-        view: this.depthTex.createView(),
-        depthClearValue: 1.0,
-        depthLoadOp: "clear",
-        depthStoreOp: scene.ssao ? "store" : "discard",
-      },
-    });
-    let triangles = 0;
-    // Scene-level resources are computed once per frame, not per
-    // draw (#257): CSM/PBR blocks are identical for every mesh, and
-    // env/GI/shadow views + the shadow sampler are frame constants.
-    const csmData = packCSMUniforms(scene.csm);
-    const pbrData = packPBRUniforms(scene.pbr);
-    const csmHash = csmData ? hashFloats(csmData) : "none";
-    const pbrHash = pbrData ? hashFloats(pbrData) : "none";
-    const envView = this.envTexture(scene.envChain).createView({
-      dimension: "cube",
-    });
-    const giView = this.giTexture(scene.gi).createView();
-    const shadowView = (
-      scene.csm && this.shadowTex ? this.shadowTex : this.dummyShadow
-    ).createView({ dimension: "2d-array" });
-    const shadowSampler = this.device.createSampler({});
-    this.frameAllocations++; // one shared shadow sampler per frame
-    const sharedCsmBuffer = (() => {
-      let buf = this.uniformPool.get(`csm:${csmHash}`);
-      if (!buf) {
-        buf = allocBuf(csmData.byteLength);
-        this.device.queue.writeBuffer(buf, 0, csmData);
-        this.uniformPool.set(`csm:${csmHash}`, buf);
-      }
-      return buf;
-    })();
-    const sharedPbrBuffer = (() => {
-      let buf = this.uniformPool.get(`pbr:${pbrHash}`);
-      if (!buf) {
-        buf = allocBuf(pbrData.byteLength);
-        this.device.queue.writeBuffer(buf, 0, pbrData);
-        this.uniformPool.set(`pbr:${pbrHash}`, buf);
-      }
-      return buf;
-    })();
-    // #261: opaque/MASK first, BLEND second (no depth write, alpha
-    // blend) — stable scene order within each pass.
-    const orderedMeshes = [
-      ...scene.meshes.filter((m) => !resolveAlphaMode(m.material).blend),
-      ...scene.meshes.filter((m) => resolveAlphaMode(m.material).blend),
-    ];
-    for (const mesh of orderedMeshes) {
-      const uniforms = packSubmissionUniforms(scene, mesh);
-      const mainHash = hashFloats(uniforms);
-      const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}`;
-      let bindGroup = this.bindGroupPool.get(bindKey);
-      if (!bindGroup) {
-        let uniformBuffer = this.uniformPool.get(`main:${mainHash}`);
-        if (!uniformBuffer) {
-          uniformBuffer = allocBuf(uniforms.byteLength);
-          this.device.queue.writeBuffer(uniformBuffer, 0, uniforms);
-          this.uniformPool.set(`main:${mainHash}`, uniformBuffer);
-        }
-        bindGroup = allocBindGroup(this.layout, [
-          { binding: 0, resource: { buffer: uniformBuffer } },
-          { binding: 1, resource: envView },
-          { binding: 2, resource: this.envSampler },
-          {
-            binding: 3,
-            resource: { buffer: sharedCsmBuffer },
-          },
-          { binding: 4, resource: shadowView },
-          { binding: 5, resource: shadowSampler },
-          { binding: 7, resource: giView },
-          {
-            binding: 6,
-            resource: { buffer: sharedPbrBuffer },
-          },
-        ]);
-        this.bindGroupPool.set(bindKey, bindGroup);
-      }
-      const { vbo, ibo, uvb, tanb } = this.bufferFor(
-        mesh.geometry,
-        mesh.dynamic,
-      );
-      const tex = !!mesh.geometry.uvs;
-      // #261: lazy pipeline variant by cull / depthWrite / winding flip.
-      const alpha = resolveAlphaMode(mesh.material);
-      const flip = modelDeterminantSign(mesh.model) < 0;
-      const pkey = `${mesh.lines ? "line-list" : "triangle-list"}${tex ? "-tex" : ""}-${alpha.cull}-${alpha.depthWrite}-${flip ? "flip" : "std"}`;
-      let pipeline = this.pipelines.get(pkey);
-      if (!pipeline) {
-        pipeline = this.mkPipeline(
-          mesh.lines ? "line-list" : "triangle-list",
-          tex,
-          alpha.cull,
-          alpha.depthWrite,
-          flip,
-        );
-        this.pipelines.set(pkey, pipeline);
-      }
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bindGroup);
-      pass.setBindGroup(1, this.materialBindGroup(mesh));
-      pass.setVertexBuffer(0, vbo);
-      if (uvb && tanb) {
-        pass.setVertexBuffer(1, uvb);
-        pass.setVertexBuffer(2, tanb);
-      }
-      pass.setIndexBuffer(ibo, "uint32");
-      pass.drawIndexed(mesh.geometry.indices.length, 1, 0);
-      if (!mesh.lines) triangles += mesh.geometry.indices.length / 3;
-    }
-    pass.end();
-    if (scene.ssao) {
-      const ao = scene.ssao;
-      const aoData = new Float32Array(44);
-      aoData.set(ao.invProj.subarray(0, 16), 0);
-      aoData.set(ao.proj.subarray(0, 16), 16);
-      aoData.set(ao.upView, 32);
-      aoData[36] = this.canvas.width;
-      aoData[37] = this.canvas.height;
-      aoData[38] = ao.radius;
-      aoData[39] = ao.bias;
-      aoData[40] = ao.intensity;
-      const kernelPadded = new Float32Array(32 * 4);
-      for (let i = 0; i < 32; i++)
-        kernelPadded.set(ao.kernel.subarray(i * 3, i * 3 + 3), i * 4);
-      const mkUniform = (data: Float32Array) => {
-        const buf = allocBuf(data.byteLength);
-        this.device.queue.writeBuffer(buf, 0, data);
-        return buf;
-      };
-      const bindGroup = allocBindGroup(this.aoLayout, [
-        { binding: 0, resource: { buffer: mkUniform(aoData) } },
-        { binding: 1, resource: { buffer: mkUniform(kernelPadded) } },
-        { binding: 2, resource: this.depthTex.createView() },
-        { binding: 3, resource: this.device.createSampler({}) },
-        { binding: 4, resource: this.sceneTex.createView() },
-        {
-          binding: 5,
-          resource: this.device.createSampler({
-            magFilter: "linear",
-            minFilter: "linear",
-          }),
-        },
-      ]);
-      const aoPass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: target.createView(),
-            loadOp: "clear",
-            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
-            storeOp: "store",
-          },
-        ],
-      });
-      aoPass.setPipeline(this.aoPipeline);
-      aoPass.setBindGroup(0, bindGroup);
-      aoPass.draw(3);
-      aoPass.end();
-      triangles += 1;
-    }
-    return { encoder, triangles: triangles + shadowTriangles };
-  }
-
-  render(scene: SubmissionScene) {
-    this.lastScene = scene;
-    const w = this.canvas.width,
-      h = this.canvas.height;
-    if ((w && w !== this.texW) || (h && h !== this.texH)) {
-      this.texW = w;
-      this.texH = h;
-      this.depthTex = this.device.createTexture({
-        size: [w, h],
-        format: "depth24plus",
-        usage: 0x10 | 0x04,
-      });
-      this.frameTex = this.device.createTexture({
-        size: [w, h],
-        format: this.format,
-        usage: 0x10 | 0x01,
-      });
-      this.sceneTex = this.device.createTexture({
-        size: [w, h],
-        format: this.format,
-        usage: 0x10 | 0x04,
-      });
-      this.context.configure({
-        device: this.device,
-        format: this.format,
-        size: [w, h],
-        alphaMode: "opaque",
-      });
-    }
-    if (this.sampling)
-      return {
-        drawCalls: 0,
-        triangles: 0,
-        mainDrawCalls: 0,
-        mainTriangles: 0,
-        presented: false,
-      };
-
-    // Present to the swapchain from the first frame by default.
-    // Only when deferPresentUntilSample is set (sample gates) draw
-    // to the offscreen frameTex until the first sample() completes:
-    // sample() re-draws frameTex and copies it without touching the
-    // swapchain, so the Dawn/SwiftShader mapAsync poison (any
-    // getCurrentTexture() breaks all later mapAsync) only bites
-    // after readback is done.
-    // Presentation draws directly to getCurrentTexture(): a
-    // copyTextureToTexture blit composites as solid white in this
-    // Dawn build (no present() on GPUCanvasContext, Chrome 159),
-    // so only a direct render target flushes the surface.
-    let presentTarget = null;
-    if (
-      this.presentEnabled &&
-      (this.hasSampled || !this.deferPresentUntilSample)
-    ) {
-      try {
-        presentTarget = this.context.getCurrentTexture();
-      } catch (e) {
-        this.lastError = String(e instanceof Error ? e.message : e);
-      }
-    }
-    const { encoder, triangles } = this.draw(
-      scene,
-      presentTarget ?? this.frameTex,
-    );
-    // Capture validation errors without overlapping scopes: push/pop
-    // are fire-and-forget, and a second push while a previous pop is
-    // still pending makes Dawn report "Instance dropped in
-    // popErrorScope" as a spurious page error. Only scope when the
-    // previous pop has resolved.
-    if (!this.errorScopePending) {
-      this.device.pushErrorScope("validation");
-      this.device.queue.submit([encoder.finish()]);
-      this.errorScopePending = true;
-      this.device
-        .popErrorScope()
-        .then((e: any) => {
-          if (e) this.lastError = e.message ?? String(e);
-        })
-        .catch(() => {})
-        .finally(() => {
-          this.errorScopePending = false;
-        });
-    } else {
-      this.device.queue.submit([encoder.finish()]);
-    }
-    if (presentTarget) this.presentCount++;
-    return {
-      drawCalls:
-        scene.meshes.length + (scene.csm ? 6 : 0) + (scene.ssao ? 1 : 0),
-      triangles,
-      mainDrawCalls: scene.meshes.length,
-      mainTriangles:
-        triangles -
-        (scene.ssao ? 1 : 0) -
-        (scene.csm
-          ? scene.meshes.reduce(
-              (a, m) => a + (m.lines ? 0 : m.geometry.indices.length / 3),
-              0,
-            ) * 6
-          : 0),
-      presented: presentTarget !== null,
-    };
-  }
-
-  async sample(): Promise<SubmissionSample> {
-    if (!this.lastScene) throw new Error("sample before render");
-    this.sampling = true;
-    try {
-      const result = await this.sampleInner();
-      this.hasSampled = true;
-      return result;
-    } finally {
-      this.sampling = false;
-    }
-  }
-
-  private async sampleInner(): Promise<SubmissionSample> {
-    const scene = this.lastScene!;
-    const w = this.canvas.width,
-      h = this.canvas.height;
-    const { encoder } = this.draw(scene, this.frameTex);
-    const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
-    const buffer = this.device.createBuffer({
-      size: bytesPerRow * h,
-      usage: 0x08 | 0x01, // COPY_DST | MAP_READ
-    });
-    encoder.copyTextureToBuffer(
-      { texture: this.frameTex, mipLevel: 0 },
-      { buffer, bytesPerRow, rowsPerImage: h },
-      [w, h, 1],
-    );
-    this.device.queue.submit([encoder.finish()]);
-    await buffer.mapAsync(0x01, 0, buffer.size); // MAP_READ
-    const src = new Uint8Array(buffer.getMappedRange());
-    const px = new Array(w * h * 4);
-    const bgra = this.format.startsWith("bgra");
-    for (let y = 0; y < h; y++)
-      for (let x = 0; x < w; x++) {
-        const si = y * bytesPerRow + x * 4,
-          di = (y * w + x) * 4;
-        px[di] = src[si + (bgra ? 2 : 0)];
-        px[di + 1] = src[si + 1];
-        px[di + 2] = src[si + (bgra ? 0 : 2)];
-        px[di + 3] = src[si + 3];
-      }
-    buffer.unmap();
-    return { w, h, px };
-  }
-
-  info() {
-    return { backend: this.backend, version: "WebGPU" };
-  }
-
-  error(): string | null {
-    return this.lastError;
-  }
-
-  poolStats(): PoolStats {
-    return {
-      frameAllocations: this.frameAllocations,
-      totalBuffersCreated: this.totalBuffersCreated,
-      totalBindGroupsCreated: this.totalBindGroupsCreated,
-      cacheHits:
-        this.uniformPool.hits + this.bindGroupPool.hits + this.depthPool.hits,
-      cacheMisses:
-        this.uniformPool.misses +
-        this.bindGroupPool.misses +
-        this.depthPool.misses,
-      cacheSize:
-        this.uniformPool.size + this.bindGroupPool.size + this.depthPool.size,
-    };
-  }
+/**
+ * Pack point-shadow face VPs into the CSM uniform layout (136
+ * floats): the fragment shaders read `cascadeVP[face]` exactly
+ * like a cascade, so no new binding is needed on either lane.
+ */
+export function packPointShadowUniforms(
+  scene: SubmissionScene,
+  remapDepth: boolean,
+): Float32Array {
+  const u = new Float32Array(136);
+  const shadow = resolvePointShadow(scene);
+  if (!shadow || !scene.light) return u;
+  const vps = pointShadowFaceVPs(
+    scene.light.position,
+    shadow.near,
+    shadow.far,
+    remapDepth,
+  );
+  for (let i = 0; i < 6; i++) u.set(vps[i]!.subarray(0, 16), 16 + i * 16);
+  u[131] = 1 / shadow.mapSize;
+  return u;
 }
+
+/** Meshes that cast into a shadow map (CSM and point, #250).
+ *  Triangles by default, lines never, BLEND never (writes no
+ *  depth, #261), opt-out per mesh.
+ */
+export function shadowCasters(scene: SubmissionScene): SubmissionMesh[] {
+  return scene.meshes.filter(
+    (m) =>
+      !m.lines && m.castShadow !== false && !resolveAlphaMode(m.material).blend,
+  );
+}
+
+/**
+ * The six depth passes a scene needs this frame, whichever shadow
+ * system owns the layers: CSM cascades (`combined`/`pbr`) or
+ * point-light cube faces (`lit`/`gi`, #250). Null = no shadow
+ * passes. Recomputed per frame, so a moving light's shadow map
+ * tracks it with no invalidation bookkeeping.
+ */
+export function shadowPlan(
+  scene: SubmissionScene,
+  remapDepth: boolean,
+): {
+  vps: Float32Array[];
+  resolution: number;
+  casters: SubmissionMesh[];
+} | null {
+  if (scene.csm)
+    return {
+      vps: scene.csm.cascadeVPs,
+      resolution: scene.csm.resolution ?? 512,
+      casters: shadowCasters(scene),
+    };
+  const shadow = resolvePointShadow(scene);
+  if (!shadow || !scene.light) return null;
+  return {
+    vps: pointShadowFaceVPs(
+      scene.light.position,
+      shadow.near,
+      shadow.far,
+      remapDepth,
+    ),
+    resolution: shadow.mapSize,
+    casters: shadowCasters(scene),
+  };
+}
+
+import { WebGL2Renderer } from "./submission-webgl2";
+import { WebGPURenderer } from "./submission-webgpu";
+
 /**
  * Create the engine renderer for a canvas: WebGPU-preferred with
  * WebGL2 fallback, or the forced lane when `options.api` is set

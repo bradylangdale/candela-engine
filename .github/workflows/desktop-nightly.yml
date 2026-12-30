@@ -1,7 +1,7 @@
 name: Desktop Nightly
 # Desktop counterpart of android-nightly.yml (#46): headless Chrome
 # (SwiftShader) renders apps/web/demo.html and asserts the page's
-# __lumen*__ debug contract (frame>=30, fps>0, drawCalls<=100).
+# __candela*__ debug contract (frame>=30, fps>0, drawCalls<=100).
 # Runs on `dev` (PRs land on dev first; see docs/CI-CD.md
 # "dev -> main promotion"). On success it opens/updates the
 # dev -> main promotion PR; on failure it opens/updates a
@@ -83,7 +83,7 @@ jobs:
           gh label create priority:p1 --color "fb8c00" --description "High priority" || true
           title="[nightly] Desktop headless failure"
           existing=$(gh issue list --label nightly --state open --search "$title" --json number --jq '.[0].number // empty')
-          body="Desktop nightly failed (run ${{ github.run_id }}, ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). See the \`desktop-nightly\` artifact (14-day retention) for desktop-nightly.json / .png. Assertion: __lumen frame>=30, fps>0, drawCalls 1..100 (SwiftShader, indicative only)."
+          body="Desktop nightly failed (run ${{ github.run_id }}, ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). See the \`desktop-nightly\` artifact (14-day retention) for desktop-nightly.json / .png. Assertion: __candela frame>=30, fps>0, drawCalls 1..100 (SwiftShader, indicative only)."
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else

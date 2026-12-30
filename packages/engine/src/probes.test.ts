@@ -94,24 +94,24 @@ describe("M2-2 probes (#143) — SH2 reference", () => {
     expect(new ProbeSet().lookup([0, 0, 0], [0, 1, 0])).toBeNull();
   });
 
-  it("WGSL twin bakes LUMEN_PROBES and evaluates SH2 from a 9 x vec3 uniform", () => {
+  it("WGSL twin bakes CANDELA_PROBES and evaluates SH2 from a 9 x vec3 uniform", () => {
     const src = wgslPbrFor({ ldr: false, probes: true });
-    expect(src).toContain("const LUMEN_PROBES: bool = true;");
+    expect(src).toContain("const CANDELA_PROBES: bool = true;");
     expect(src).toContain("fn probeIrradiance(coeffs: array<vec3f, 9>");
     expect(src).toContain("probeIrradiance(probeSH, normal)");
-    expect(src).toContain("if (LUMEN_PROBES)");
+    expect(src).toContain("if (CANDELA_PROBES)");
     expect(wgslPbrFor({ ldr: false })).toContain(
-      "const LUMEN_PROBES: bool = false;",
+      "const CANDELA_PROBES: bool = false;",
     );
   });
 
-  it("GLSL twin defines LUMEN_PROBES and evaluates SH2 from uProbeSH[9]", () => {
+  it("GLSL twin defines CANDELA_PROBES and evaluates SH2 from uProbeSH[9]", () => {
     const src = glslPbrFor({ ldr: false, probes: true });
-    expect(src).toContain("#define LUMEN_PROBES");
+    expect(src).toContain("#define CANDELA_PROBES");
     expect(src).toContain("uniform vec3 uProbeSH[9];");
     expect(src).toContain("vec3 probeIrradiance(vec3 nIn)");
     expect(src).toContain("probeIrradiance(normal)");
-    expect(src).toContain("#ifdef LUMEN_PROBES");
-    expect(glslPbrFor({ ldr: false })).not.toContain("#define LUMEN_PROBES");
+    expect(src).toContain("#ifdef CANDELA_PROBES");
+    expect(glslPbrFor({ ldr: false })).not.toContain("#define CANDELA_PROBES");
   });
 });

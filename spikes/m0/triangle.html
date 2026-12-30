@@ -1,13 +1,13 @@
 <!doctype html>
 <!-- M0 spike #3: same triangle drawn via raw WebGPU and raw WebGL2.
      Acceptance: triangle rendered on both backends; no engine code.
-     Machine-readable result: window.__lumenTriangle__ + a final
+     Machine-readable result: window.__candelaTriangle__ + a final
      TRIANGLE_JSON line in #out. Pixel checks run in-page after draw. -->
-<html lang="en"><head><meta charset="utf-8"><title>Lumen M0 — Triangle (WebGPU + WebGL2)</title>
+<html lang="en"><head><meta charset="utf-8"><title>Candela M0 — Triangle (WebGPU + WebGL2)</title>
 <style>body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}pre{background:#161b22;color:#e6edf3;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}canvas{width:640px;height:360px;background:#000;display:block;margin:1rem 0}.site-header,.site-footer{border:1px solid #30363d;border-radius:8px;padding:.6rem 1rem;margin:1rem 0;background:#161b22}.site-header a,.site-footer a{color:#58a6ff}</style></head>
 <body>
-<header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Lumen Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/">Docs</a></header>
-<h1>Lumen M0 — triangle spike (#3)</h1>
+<header class="site-header"><a href="https://bradylangdale.github.io/candela-engine/">Candela Engine</a> &middot; <a href="https://bradylangdale.github.io/candela-engine/demos/">Demos</a> &middot; <a href="https://bradylangdale.github.io/candela-engine/">Docs</a></header>
+<h1>Candela M0 — triangle spike (#3)</h1>
 <p>Same scene, raw APIs only: one triangle on WebGPU and one on WebGL2.
 Clear colour is dark blue; the triangle is solid red. Each backend is
 drawn to its own canvas and pixel-checked in-page.</p>
@@ -188,9 +188,9 @@ result.webgpu = await drawWebGPU();
 log('webgpu: ok=' + result.webgpu.ok + ' error=' + (result.webgpu.error || 'none') +
     ' errors=' + JSON.stringify(result.webgpu.errors || []) +
     ' pixels=' + JSON.stringify(result.webgpu.pixelCheck));
-window.__lumenTriangle__ = result;
+window.__candelaTriangle__ = result;
 log('TRIANGLE_JSON: ' + JSON.stringify(result));
 log('done');
 </script>
-<footer class="site-footer">Lumen Engine &mdash; <a href="https://bradylangdale.github.io/lumen-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/lumen-engine">GitHub</a></footer>
+<footer class="site-footer">Candela Engine &mdash; <a href="https://bradylangdale.github.io/candela-engine/">docs site</a> &middot; <a href="https://github.com/bradylangdale/candela-engine">GitHub</a></footer>
 </body></html>

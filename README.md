@@ -1,54 +1,124 @@
-# Lumen Engine
+<!-- candela:hero:start -->
+<p align="center"><img src="apps/docs/public/logo.svg" width="112" height="112" alt="Candela point-source logo"></p>
 
-[![CI](https://github.com/bradylangdale/lumen-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/bradylangdale/lumen-engine/actions/workflows/ci.yml)
-[![Docs](https://github.com/bradylangdale/lumen-engine/actions/workflows/deploy.yml/badge.svg)](https://github.com/bradylangdale/lumen-engine/actions/workflows/deploy.yml)
-[![Demo check](https://github.com/bradylangdale/lumen-engine/actions/workflows/demo-check.yml/badge.svg)](https://github.com/bradylangdale/lumen-engine/actions/workflows/demo-check.yml)
+# CANDELA
 
-A cross-platform 3D engine: **WebGPU primary / WebGL2 fallback**, PBR
-rendering with tiered global illumination, rigid-body physics, and a real
-**Python interpreter for runtime scripting** — one codebase for
-**web, desktop, and mobile**.
+**One candle. Every bounce.**
+<!-- candela:hero:end -->
 
-Status: **M3 Physics complete** — M0 spikes (#2–#5), M1 Core
-(#39–#46), M2 build (#142–#146, sign-off #154/PR #156), and M3
-Physics (#166–#169, gate PR #174) are closed; the repo-wide refactor
-(#158, PRs #160–#164) deduped the M2 demos onto a shared helper
-module. **M4 Python scripting is in progress** — bridge core #176
-(PR #181) landed; typed API #177, hot reload #178, and the demo
-gate #179 are next.
-Engine packages (`packages/engine`, `packages/physics`,
-`packages/python-bridge`), the M1 smoke demo (`apps/web/demo.html`),
-the combined M2 demo (`apps/web/m2-demo.html`), and the M3 physics
-demo (`apps/web/physics-demo.html`) all run with CI,
-visual gate, and docs site green on `main`. Docs site live at
-<https://bradylangdale.github.io/lumen-engine/> — demo pages are
-embedded there under `demos/`, API reference under `reference/`.
-Decisions in [`docs/DECISIONS.md`](docs/DECISIONS.md), plan in
-[`docs/ROADMAP.md`](docs/ROADMAP.md), full scope in
-[`docs/SCOPE.md`](docs/SCOPE.md), coding standards in
-[`docs/CODING-STANDARDS.md`](docs/CODING-STANDARDS.md).
+A cross-platform 3D engine: **WebGPU/WebGL2**, real-time global
+illumination, Rapier physics, and **real Python scripting** — web,
+desktop, and mobile from one codebase. **v0.1**, all live below.
 
-## Demos
+Not a screenshot. Probes relight every frame as the light orbits;
+colour bleeding and shadows track the light. Drag to orbit, toggle
+GI/shadows off, compare.
 
-Every demo below runs live from the docs site — the same pages used for
-product verification. M1/M2 demos publish `window.__lumen*` counters
-and a final `DEMO_JSON`/`PERF_JSON` line; M0 spikes publish their
-`*_JSON` contract the same way.
+## Python first
 
-| Demo | What it proves | Issue |
-|---|---|---|
-| [M4 Python bridge demo](https://bradylangdale.github.io/lumen-engine/demos/m4/index.html) | Pyodide worker + `lumen` module: Python spawns, moves, and rotates a box | #176 |
-| [M3 physics demo](https://bradylangdale.github.io/lumen-engine/demos/m3/index.html) | Rapier debug draw + physics-driven camera on both lanes — the M3 gate | #169 |
-| [M2 combined demo](https://bradylangdale.github.io/lumen-engine/demos/m2/index.html) | IBL + light probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page | #154 |
-| [M1 smoke demo](https://bradylangdale.github.io/lumen-engine/demos/smoke/index.html) | PBR box + glTF quad, orbit camera, forward+, HDR env | #46 |
-| [M2 IBL](https://bradylangdale.github.io/lumen-engine/demos/m2/ibl.html) | Image-based lighting, prefiltered mip chain | #142 |
-| [M2 light probes](https://bradylangdale.github.io/lumen-engine/demos/m2/probes.html) | SH2 light probes (manual + baked) | #143 |
-| [M2 SSAO](https://bradylangdale.github.io/lumen-engine/demos/m2/ssao.html) | Tier 1 screen-space ambient occlusion (WebGPU) | #145 |
-| [M2 light bake](https://bradylangdale.github.io/lumen-engine/demos/m2/bake.html) | Offline bake consumed at runtime | #146 |
-| [M0 capabilities](https://bradylangdale.github.io/lumen-engine/demos/m0/capabilities.html) | WebGPU/WebGL2, compute, HDR and MSAA detection | #2 |
-| [M0 triangle](https://bradylangdale.github.io/lumen-engine/demos/m0/triangle.html) | Same triangle via raw WebGPU and raw WebGL2 | #3 |
-| [M0 Pyodide](https://bradylangdale.github.io/lumen-engine/demos/m0/pyodide.html) | Real CPython in a Web Worker — the Python scripting proof | #4 |
-| [M0 frame-time harness](https://bradylangdale.github.io/lumen-engine/demos/m0/perf.html) | fps, p50/p95/max frame time and JS heap | #5 |
+Real CPython (Pyodide), typed engine bindings. This script is
+**live and editable** on the homepage — change it, hit **Run**.
+
+<!-- candela:python:start -->
+```python
+import math
+
+# Fixed floor: its top surface is the ground plane (y = -0.5),
+# so a 1-unit box comes to rest with its centre near y = 0.
+candela.physics.add_body("box", [8, 0.2, 8],
+                         position=(0, -0.6, 0), fixed=True)
+
+# A real rigid body with orientation: dropped tilted, with spin.
+box = candela.physics.add_body(
+    "box", [1, 1, 1], position=(0.0, 2.5, 0.0),
+    euler_deg=(25.0, 0.0, 15.0), angvel=(1.2, 2.0, 0.6),
+)
+candela.physics.add_body("sphere", [0.45], position=(1.6, 3.5, 0.0),
+                         restitution=0.7)
+
+# One point source, orbiting. Edit the colour and hit Run.
+candela.light.set_color((1.0, 0.70, 0.72))
+candela.light.set_intensity(4.2)
+
+_state = {"t": 0.0}
+
+
+def _orbit_light(dt):
+    _state["t"] += dt
+    t = _state["t"]
+    candela.light.set_position(
+        (3.0 * math.cos(t * 0.9), 2.2 + 0.5 * math.sin(t * 1.7),
+         3.0 * math.sin(t * 0.9))
+    )
+
+
+candela.animate(_orbit_light)
+print("dropped", box.id, "from", box.position, "- edit me, hit Run")
+```
+<!-- candela:python:end -->
+
+## TypeScript, same engine
+
+Same renderer, same physics. Live next to the code.
+
+<!-- candela:typescript:start -->
+```ts
+import { createEngineRenderer, cubeGeometry, groundGeometry,
+  lookAt, modelMatrixQuat, multiply, perspective } from "./engine.js";
+import { PhysicsWorld } from "./physics.js";
+
+const renderer = await createEngineRenderer(canvas, { api: "webgl2" });
+const world = new PhysicsWorld({ gravity: [0, -9.81, 0] });
+
+// Real-time GI over the whitish floor; box colour is a random pick
+// from the red-to-blue gradient, refreshed into the probe capture.
+const gi = createGIProbeGrid({ boxes: [floorBox], light, /* … */ });
+
+world.addBody("box", [10, 0.2, 10],
+  { position: [0, -0.6, 0], fixed: true });
+const box = world.addBody("box", [1, 1, 1], {
+  position: [0, 2.5, 0],
+  eulerDeg: [25, 0, 15],
+  angvel: [1.2, 2.0, 0.6],
+  restitution: 0.25,
+});
+
+function frame(dt: number) {
+  world.advance(dt);
+  const pose = world.getInterpolatedTransform(box);
+  renderer.render({
+    meshes: [
+      { geometry: groundGeometry() },
+      { geometry: cubeGeometry(0.5),
+        model: modelMatrixQuat(pose.position, pose.rotation, 1) },
+    ],
+    viewProj, cameraPosition: eye,
+    clearColor: [0, 0, 0, 1], shading: "gi", ambient: 0.07, gi: giSubmission,
+    light: { position: [3, 2.4, 0], color: [1, 0.70, 0.72],
+             intensity: 4.2, shadow: true },
+  });
+}
+```
+<!-- candela:typescript:end -->
+
+## Light in a hall
+
+<!-- candela:atrium:start -->
+One point source, every bounce. Toggle GI, shadows, and the
+stylized grade — watch the hall change.
+<!-- candela:atrium:end -->
+
+## Features
+
+- **Dual-lane renderer** — WebGPU primary, WebGL2 fallback.
+- **Real-time GI** — SH2 probe grids relit every frame, multi-bounce,
+  point-light shadows.
+- **PBR + IBL** — GGX, prefiltered environments, CSM, SSAO, bakes.
+- **Physics** — Rapier: orientation, joints, motors, queries, events.
+- **Python** — real CPython via Pyodide, typed `candela` module.
+- **glTF** — PBR meshes straight into the engine.
+- **Three shells** — web, Tauri desktop, Capacitor mobile, one build.
+- **Verified demos** — CI headless gates on both lanes.
 
 ## Quick start
 
@@ -56,35 +126,67 @@ and a final `DEMO_JSON`/`PERF_JSON` line; M0 spikes publish their
 # Install workspace dependencies (Node >= 22.23.4; pnpm 10)
 pnpm install
 
-# Docs site (Astro Starlight 0.43 + TypeDoc) — includes the demo pages under demos/
+# Docs site (Astro Starlight + TypeDoc), demos embedded under demos/
 pnpm docs:dev          # local dev server
-pnpm docs              # production build
+pnpm run docs          # production build
 
 # Validate the docs build + demo embedding without a server
 python3 scripts/build-docs.py --check
+
+# Engine gate: every demo must demo the engine
+node scripts/demo-engine-gate.mjs
 ```
+
+## Demos
+
+All live from the docs site. Same pages CI verifies.
+
+| Demo | What it proves |
+|---|---|
+| [Cornell Box GI](apps/web/cornell-box-demo.html) | Real-time GI colour bleeding relit every frame under an orbiting light; GI on/off toggle |
+| [Tumbling Box Playground](apps/web/tumbling-box-demo.html) | Tilted box tumbles and settles on the real engine + Rapier; sliders and joint modes |
+| [Dynamic lighting + Python](apps/web/m5-demo.html) | Editable Python with Run/Re-run: drop physics boxes, orbit the light from Python |
+| [Python bridge](apps/web/python-bridge.html) | Pyodide worker + `candela` module: Python spawns, moves, and rotates a box |
+| [Physics](apps/web/physics-demo.html) | Rapier debug draw + physics-driven camera on both lanes |
+| [Combined lighting](apps/web/m2-demo.html) | IBL + probes + CSM + SSAO + offline bake on both lanes |
+| [Image-based lighting](apps/web/m2-ibl-demo.html) | Prefiltered environment mip chain |
+| [Light probes](apps/web/m2-probes-demo.html) | SH2 light probes, manual and baked |
+| [SSAO](apps/web/m2-ssao-demo.html) | Screen-space ambient occlusion |
+| [Light bake](apps/web/m2-bake-demo.html) | Offline bake consumed at runtime |
+| [Smoke demo](apps/web/demo.html) | PBR box + glTF mesh, orbit camera, HDR environment |
+| [Capabilities probe](spikes/m0/index.html) | WebGPU/WebGL2, compute, HDR and MSAA detection |
+| [Triangle probe](spikes/m0/triangle.html) | Same triangle via raw WebGPU and raw WebGL2 |
+| [Pyodide probe](spikes/m0/pyodide.html) | Real CPython in a Web Worker |
+| [Frame-time harness](spikes/m0/perf.html) | fps, frame-time percentiles, JS heap |
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `packages/engine` | Renderer, scene graph, math, materials, input |
-| `packages/python-bridge` | Pyodide host + typed `lumen` Python API |
-| `packages/physics` | Rapier (WASM) wrapper, bodies, joints, queries |
+| `packages/engine` | Renderer, GI, scene graph, math, materials, input |
+| `packages/physics` | Rapier (WASM) wrapper: bodies, joints, queries |
+| `packages/python-bridge` | Pyodide host + typed `candela` Python API |
 | `apps/web` | Browser demos / playground |
 | `apps/docs` | Astro Starlight docs site + API reference |
 | `apps/desktop` | Tauri shell (same web build, native window) |
 | `apps/mobile` | Capacitor shell (iOS/Android, same web build) |
 | `examples/` | Scripted scenes, one per feature |
-| `spikes/` | Throwaway proofs (M0 capability detection) |
-| `docs/` | Scope, architecture, ADRs, roadmap, PM notes |
+| `docs/` | Scope, architecture, decisions, coding standards |
 
 ## Guiding rules
 
-1. One render loop, three shells. Platform code never reaches the engine.
-2. Python is a guest, not the hot loop: scripts run on events/ticks and
-   call typed engine bindings; per-frame math stays in TS/WASM.
-3. Every feature ships in three tiers: WebGL2-safe, WebGPU, WebGPU+
-   compute. Mobile is the perf budget, desktop is the quality ceiling.
-4. Scope is cut in milestones; a milestone is not done until it is
-   demonstrable on a phone, a desktop browser, and a real device.
+1. One render loop, three shells. Platform code never reaches the
+   engine.
+2. Python is a guest, not the hot loop: scripts run on events and
+   ticks and call typed engine bindings; per-frame math stays in
+   TypeScript/WASM.
+3. Every feature ships in three tiers: WebGL2-safe, WebGPU, and
+   WebGPU plus compute. Mobile is the perf budget, desktop is the
+   quality ceiling.
+4. A milestone is not done until it is demonstrable on a phone, a
+   desktop browser, and a real device.
+
+Decisions live in [docs/DECISIONS.md](docs/DECISIONS.md),
+architecture in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and
+coding standards in
+[docs/CODING-STANDARDS.md](docs/CODING-STANDARDS.md).

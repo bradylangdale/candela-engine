@@ -129,8 +129,10 @@ export function clusterAabb(
 ): { min: [number, number, number]; max: [number, number, number] } {
   validateClusterGrid(grid);
   const bounds = depthSliceBoundaries(grid);
-  const dNear = bounds[depthSlice]!;
-  const dFar = bounds[depthSlice + 1]!;
+  const dNear = bounds[depthSlice];
+  const dFar = bounds[depthSlice + 1];
+  if (dNear === undefined || dFar === undefined)
+    throw new RangeError(`depthSlice ${depthSlice} out of bounds`);
   const tanY = Math.tan(grid.fovY / 2);
   // Half-extent at distance d grows linearly with d; use the slice's
   // far face for the x/y extent so the box covers the whole frustum

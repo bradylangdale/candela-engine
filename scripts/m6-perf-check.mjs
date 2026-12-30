@@ -51,13 +51,13 @@ async function m1Lane() {
     await page.setViewport({ width: windowW, height: windowH });
     const errors = collectPageErrors(page);
     await page.goto(`${base}/apps/web/demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction(() => window.__lumenFrame >= 30, { timeout: timeoutMs }, 30);
+    await page.waitForFunction(() => window.__candelaFrame >= 30, { timeout: timeoutMs }, 30);
     // Sustained fps: frames 30->150 elapsed in-page (rAF poll), not one
-    // fast interval at frame 30. __lumen.fps stays the instant sample.
+    // fast interval at frame 30. __candela.fps stays the instant sample.
     const sustained = await page.evaluate(() => new Promise((resolve) => {
       let start = null;
       const tick = () => {
-        const frame = window.__lumenFrame ?? 0;
+        const frame = window.__candelaFrame ?? 0;
         if (start === null) {
           if (frame < 30) { requestAnimationFrame(tick); return; }
           start = { frame, t: performance.now() };
@@ -70,14 +70,14 @@ async function m1Lane() {
       };
       requestAnimationFrame(tick);
     })).catch((e) => ({ error: String(e.message || e) }));
-    const lumen = await page.evaluate(() => window.__lumen);
+    const candela = await page.evaluate(() => window.__candela);
     const resolution = await page.evaluate(() => {
       const canvas = document.querySelector('#gl');
       return { innerWidth: window.innerWidth, innerHeight: window.innerHeight,
         canvasWidth: canvas?.width ?? null, canvasHeight: canvas?.height ?? null,
         devicePixelRatio: window.devicePixelRatio ?? null };
     }).catch(() => null);
-    const entry = { url: `${base}/apps/web/demo.html`, lumen, sustained, resolution,
+    const entry = { url: `${base}/apps/web/demo.html`, candela, sustained, resolution,
       headless: true, pageErrors: errors,
       evidenceClass: realDevice ? 'real-device' : 'headless/SwiftShader (supporting only)' };
     // Visible pixels, not just counters: count non-clear-colour pixels,
@@ -95,7 +95,7 @@ async function m1Lane() {
     }).catch((e) => ({ error: String(e.message || e) }));
     entry.pixelCheck = pixelCheck;
     if (realDevice) {
-      const probe = await page.evaluate(() => window.__lumenWebGPUProbe()).catch((e) => ({ error: String(e.message || e) }));
+      const probe = await page.evaluate(() => window.__candelaWebGPUProbe()).catch((e) => ({ error: String(e.message || e) }));
       entry.webgpuProbe = probe;
       // Real-device claim requires an adapter that actually answered:
       // the WebGL2 main pass renders on the same profile, so fps alone
@@ -107,8 +107,8 @@ async function m1Lane() {
       if (!entry.realDevice) entry.evidenceClass = 'adapter absent/fallback on native profile (supporting only)';
     }
     record.lanes.m1 = entry;
-    if (!lumen || lumen.ok !== true) fail(`m1: __lumen.ok=${lumen?.ok} error=${lumen?.error ?? 'none'}`);
-    if (!(lumen?.drawCalls < 100)) fail(`m1: drawCalls=${lumen?.drawCalls} not <100`);
+    if (!candela || candela.ok !== true) fail(`m1: __candela.ok=${candela?.ok} error=${candela?.error ?? 'none'}`);
+    if (!(candela?.drawCalls < 100)) fail(`m1: drawCalls=${candela?.drawCalls} not <100`);
     if (errors.length) fail(`m1: pageErrors: ${errors.join(' | ')}`);
     if (pixelCheck.error) fail(`m1: pixel readback ${pixelCheck.error}`);
     else if (!(pixelCheck.nonClearPixels >= 100)) fail(`m1: only ${pixelCheck.nonClearPixels} non-clear pixels — blank frame`);
@@ -129,11 +129,11 @@ async function m1Lane() {
     } else {
       const missing = ['adapter', 'at1080p', 'deviceLabel', 'headlessAccepted']
         .filter((k) => gates[k] !== true).join(', ');
-      record.budgets.desktopFps = { value: sustained.fps ?? lumen?.fps ?? null, threshold: 60, claimed: false,
+      record.budgets.desktopFps = { value: sustained.fps ?? candela?.fps ?? null, threshold: 60, claimed: false,
         class: entry.evidenceClass, resolution, deviceLabel, headless: true,
         note: `supporting only — claim gates not all met${missing ? ` (missing: ${missing})` : ''}; fps is sustained frames 30->150, not the instant sample` };
     }
-    record.budgets.drawCallsM1 = { value: lumen?.drawCalls ?? null, threshold: '<100', pass: (lumen?.drawCalls ?? 999) < 100 };
+    record.budgets.drawCallsM1 = { value: candela?.drawCalls ?? null, threshold: '<100', pass: (candela?.drawCalls ?? 999) < 100 };
   } finally { await browser.close(); }
 }
 
@@ -144,12 +144,12 @@ async function m5Lane() {
     const page = await browser.newPage();
     const errors = collectPageErrors(page);
     await page.goto(`${base}/apps/web/m5-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction(() => window.__lumenM5 !== undefined, { timeout: timeoutMs });
-    const report = await page.evaluate(() => window.__lumenM5);
+    await page.waitForFunction(() => window.__candelaM5 !== undefined, { timeout: timeoutMs });
+    const report = await page.evaluate(() => window.__candelaM5);
     const entry = { url: `${base}/apps/web/m5-demo.html`, report, pageErrors: errors, evidenceClass: 'headless/SwiftShader (supporting only)' };
     const pixels = await page.evaluate(async () => {
-      if (!window.__lumenSample) return null;
-      const { px } = await window.__lumenSample();
+      if (!window.__candelaSample) return null;
+      const { px } = await window.__candelaSample();
       let nonBg = 0;
       for (let i = 0; i < px.length; i += 4)
         if (px[i] > 25 || px[i + 1] > 25 || px[i + 2] > 35) nonBg++;
@@ -176,5 +176,5 @@ await m5Lane();
 await served.close();
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2));
-console.log(JSON.stringify({ ok: record.ok, failures: record.failures, budgets: record.budgets, m1: record.lanes.m1?.lumen ?? null, m5: record.lanes.m5?.report ? { ok: record.lanes.m5.report.ok, drawCalls: record.lanes.m5.report.drawCalls, loadMs: record.lanes.m5.report.loadMs, physics: record.lanes.m5.report.physics } : null }));
+console.log(JSON.stringify({ ok: record.ok, failures: record.failures, budgets: record.budgets, m1: record.lanes.m1?.candela ?? null, m5: record.lanes.m5?.report ? { ok: record.lanes.m5.report.ok, drawCalls: record.lanes.m5.report.drawCalls, loadMs: record.lanes.m5.report.loadMs, physics: record.lanes.m5.report.physics } : null }));
 process.exit(record.ok ? 0 : 1);

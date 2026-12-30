@@ -5,7 +5,7 @@
 // (fixed-step ticks from fixed spawns), so screenshot #scene on
 // desktop 960x540 + phone 390x844 DPR 2 and diff against
 // tests/visual/golden/m4-<lane>.png with pixelmatch (threshold 0.1,
-// pass if diff ratio < 0.1%). Waits for window.__lumenPython.ok ===
+// pass if diff ratio < 0.1%). Waits for window.__candelaPython.ok ===
 // true (the full gate: physics ticks/collisions, light, hot reload).
 //   node scripts/m4-visual-check.mjs [--lane desktop|phone|all]
 //     [--golden-dir DIR] [--out-dir DIR] [--out FILE] [--timeout-ms N]
@@ -97,16 +97,16 @@ async function capture(browser, lane) {
   const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
-    entry.lumen = await page.evaluate(() => window.__lumen);
+    await page.waitForFunction(() => window.__candelaPython !== undefined, { timeout: timeoutMs });
+    entry.lumen = await page.evaluate(() => window.__candela);
     const L = entry.lumen || {};
-    if (!L.ok) entry.failures.push(`__lumen.ok=${L.ok}`);
-    if (L.error) entry.failures.push(`__lumen.error=${L.error}`);
+    if (!L.ok) entry.failures.push(`__candela.ok=${L.ok}`);
+    if (L.error) entry.failures.push(`__candela.error=${L.error}`);
     if (L.python && L.python.physics) {
       if (!(L.python.physics.ticks >= 30)) entry.failures.push(`physics ticks=${L.python.physics.ticks} < 30`);
       if (!(L.python.physics.collisions > 0)) entry.failures.push(`physics collisions=${L.python.physics.collisions}`);
       if (!(L.python.physics.forces > 0)) entry.failures.push(`physics forces=${L.python.physics.forces}`);
-    } else entry.failures.push('no physics report in __lumen.python');
+    } else entry.failures.push('no physics report in __candela.python');
     const el = await page.$('#scene');
     if (!el) entry.failures.push('no #scene canvas');
     else {

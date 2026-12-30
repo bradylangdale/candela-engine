@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+// #265: Sponza demo gate. Stages the release derivative asset into
+// apps/web/sponza/ (gitignored), serves the repo, and asserts the
+// __sponzaReport proof legs on WebGL2 (and WebGPU/SwiftShader when
+// --profile webgpu-vulkan): 405 primitives, GI on/off luminance
+// delta, crate settle, joint motion, draw calls.
+//   node scripts/sponza-check.mjs [--profile webgl2|webgpu-vulkan] [--out sponza-check.json]
+import { writeFileSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join, resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import puppeteer from "puppeteer-core";
+import { collectPageErrors, launchOptions, opt, serveRepo, waitForFrames } from "./harness.mjs";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const profile = opt("profile", "webgl2");
+const outPath = opt("out", "sponza-check.json");
+const exe = opt("executable", process.env.CHROME_PATH);
+const record = { profile, ok: false, errors: [] };
+
+// Stage asset: apps/web/sponza/sponza-derivative.gltf (release asset,
+// 135 MB zip; never committed). Idempotent — skip if already staged.
+const staged = join(root, "apps/web/sponza/sponza-derivative.gltf");
+if (!existsSync(staged)) {
+  execFileSync("python3", ["-c", `
+import urllib.request, zipfile, pathlib, shutil
+url = "https://github.com/bradylangdale/candela-engine/releases/download/sponza-derivative-v1/sponza-derivative.zip"
+dst = pathlib.Path("apps/web/sponza")
+dst.mkdir(parents=True, exist_ok=True)
+tmp = pathlib.Path("apps/web/sponza/_download.zip")
+urllib.request.urlretrieve(url, tmp)
+with zipfile.ZipFile(tmp) as z: z.extractall(dst)
+tmp.unlink()
+inner = dst / "sponza"
+if inner.is_dir():
+    for p in inner.iterdir():
+        shutil.move(str(p), str(dst / p.name))
+    inner.rmdir()
+print("staged sponza asset")
+`], { cwd: root, stdio: "inherit" });
+}
+
+const server = await serveRepo();
+const base = server.base;
+const browser = await puppeteer.launch(launchOptions(profile, exe));
+try {
+  const page = await browser.newPage();
+  const errors = collectPageErrors(page);
+  await page.goto(`${base}/apps/web/sponza-demo.html?api=${profile === "webgpu-vulkan" ? "webgpu" : "webgl2"}`, {
+    waitUntil: "domcontentloaded", timeout: 30000,
+  });
+  await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 180000 });
+  const report = await page.evaluate(() => window.__sponzaReport ?? null);
+  record.report = report;
+  record.errors.push(...errors);
+  record.ok = report?.ok === true && report.lane !== "none" && errors.length === 0
+    && report.primitives === 405 && (report.giDelta ?? 0) > 0.5
+    && (report.shadowDelta ?? 0) > 0.25 && report.frameMs != null
+    && (report.settle?.finalSpeed ?? 999) < 0.5
+    && (report.jointRange ?? 0) > 0
+    && (report.drawCalls ?? 0) >= 405
+    // #265 deferred legs: mesh alignment + proxy coverage + GI relight
+    && report.meshBounds != null && report.alignment != null
+    && report.coverage?.count === 23 && report.coverage.uncoveredFraction >= 0
+    && report.relightMs != null && (report.probesRelit ?? 0) > 0;
+} catch (e) {
+  record.errors.push(String(e?.message ?? e));
+} finally {
+  await browser.close();
+  server.close();
+}
+writeFileSync(outPath, JSON.stringify(record, null, 2));
+console.log(`sponza-check (${profile}): ${record.ok ? "PASS" : "FAIL"} — ` +
+  JSON.stringify(record.report ?? record.errors));
+process.exit(record.ok ? 0 : 1);

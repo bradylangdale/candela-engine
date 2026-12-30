@@ -3,7 +3,7 @@ name: Visual gate
 # pull_request (not nightly-only) whenever demo.html, engine rendering,
 # or the M0 spike changes; uploads actual/expected/diff PNGs as
 # artifacts AND posts one PR comment with the actual screenshot, the
-# diff image, diff ratio vs threshold, and the __lumen counters.
+# diff image, diff ratio vs threshold, and the __candela counters.
 # Screenshots never get committed by the workflow — goldens live in
 # tests/visual/golden/ and are regenerated only via a reviewed
 # --update-golden run.
@@ -41,6 +41,8 @@ on:
       - 'scripts/post-visual-report.py'
       - 'apps/web/cornell-box-demo.html'
       - 'scripts/cornell-box-check.mjs'
+      - 'apps/web/sponza-demo.html'
+      - 'scripts/sponza-check.mjs'
       - 'apps/web/tumbling-box-demo.html'
       - 'scripts/tumbling-box-check.mjs'
       - 'apps/web/python-bridge.html'

@@ -56,7 +56,7 @@ try {
         // Headless SwiftShader composites WebGPU to blank even with
         // an rAF loop, so prove pixels via sample() readback (the
         // pattern every other WebGPU gate uses).
-        const s = await page.evaluate(() => window.__lumenSample());
+        const s = await page.evaluate(() => window.__candelaSample());
         tones = pixelStats(s.px, s.w, s.h, { bg: [2, 10, 31] }).tones;
       } else {
         for (let attempt = 0; attempt < 3 && tones < 4; attempt++) {

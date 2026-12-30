@@ -625,12 +625,12 @@ export function scale(x: any, y: any, z: any) {
  * indices, reads pbrMetallicRoughness factors. Returns engine
  * geometry (pos/normal/colour interleaved) + bounds + material.
  */
-function gltfFail(msg: any) {
+function legacyGltfFail(msg: any) {
   throw new Error(`gltf: ${msg}`);
 }
-function decodeBase64Uri(uri: any) {
+function legacyDecodeBase64Uri(uri: any) {
   const m = /^data:[^,]*;base64,(.*)$/.exec(uri);
-  if (!m) gltfFail(`buffer uri is not a base64 data URI: ${uri}`);
+  if (!m) legacyGltfFail(`buffer uri is not a base64 data URI: ${uri}`);
   const bin = atob(m[1]);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -638,21 +638,21 @@ function decodeBase64Uri(uri: any) {
 }
 async function resolveBuffer(buf: any, gltfUrl: any) {
   if (buf.uri === undefined)
-    gltfFail("buffer has no uri (external buffers not supplied)");
-  if (buf.uri.startsWith("data:")) return decodeBase64Uri(buf.uri);
+    legacyGltfFail("buffer has no uri (external buffers not supplied)");
+  if (buf.uri.startsWith("data:")) return legacyDecodeBase64Uri(buf.uri);
   const res = await fetch(new URL(buf.uri, gltfUrl));
-  if (!res.ok) gltfFail(`buffer fetch ${buf.uri}: HTTP ${res.status}`);
+  if (!res.ok) legacyGltfFail(`buffer fetch ${buf.uri}: HTTP ${res.status}`);
   return res.arrayBuffer();
 }
 function accessorStart(doc: any, buffers: any, idx: any) {
   const acc = doc.accessors?.[idx];
-  if (!acc) gltfFail(`accessor ${idx} not found`);
+  if (!acc) legacyGltfFail(`accessor ${idx} not found`);
   if (acc.bufferView === undefined)
-    gltfFail(`accessor ${idx} has no bufferView`);
+    legacyGltfFail(`accessor ${idx} has no bufferView`);
   const bv = doc.bufferViews?.[acc.bufferView];
-  if (!bv) gltfFail(`bufferView ${acc.bufferView} not found`);
+  if (!bv) legacyGltfFail(`bufferView ${acc.bufferView} not found`);
   const buffer = buffers[bv.buffer];
-  if (!buffer) gltfFail(`buffer ${bv.buffer} not resolved`);
+  if (!buffer) legacyGltfFail(`buffer ${bv.buffer} not resolved`);
   return {
     view: new DataView(buffer),
     start: (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0),
@@ -660,10 +660,10 @@ function accessorStart(doc: any, buffers: any, idx: any) {
     acc,
   };
 }
-function readFloatVec3(doc: any, buffers: any, idx: any) {
+function legacyReadFloatVec3(doc: any, buffers: any, idx: any) {
   const { view, start, stride, acc } = accessorStart(doc, buffers, idx);
   if (acc.componentType !== 5126 || acc.type !== "VEC3")
-    gltfFail(
+    legacyGltfFail(
       `accessor ${idx}: expected float32 VEC3, got ${acc.componentType}/${acc.type}`,
     );
   const step = stride > 0 ? stride : 12;
@@ -671,39 +671,41 @@ function readFloatVec3(doc: any, buffers: any, idx: any) {
   for (let i = 0; i < acc.count; i++) {
     const o = start + i * step;
     if (o + 12 > view.byteLength)
-      gltfFail(`accessor ${idx}: out of bounds at vertex ${i}`);
+      legacyGltfFail(`accessor ${idx}: out of bounds at vertex ${i}`);
     out[i * 3] = view.getFloat32(o, true);
     out[i * 3 + 1] = view.getFloat32(o + 4, true);
     out[i * 3 + 2] = view.getFloat32(o + 8, true);
   }
   return out;
 }
-function readIndices(doc: any, buffers: any, idx: any) {
+function legacyReadIndices(doc: any, buffers: any, idx: any) {
   const { view, start, acc } = accessorStart(doc, buffers, idx);
   if (acc.type !== "SCALAR")
-    gltfFail(`indices accessor ${idx}: expected SCALAR, got ${acc.type}`);
+    legacyGltfFail(`indices accessor ${idx}: expected SCALAR, got ${acc.type}`);
   const out = new Uint32Array(acc.count);
   if (acc.componentType === 5123) {
     for (let i = 0; i < acc.count; i++) {
       if (start + i * 2 + 2 > view.byteLength)
-        gltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
+        legacyGltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
       out[i] = view.getUint16(start + i * 2, true);
     }
   } else if (acc.componentType === 5125) {
     for (let i = 0; i < acc.count; i++) {
       if (start + i * 4 + 4 > view.byteLength)
-        gltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
+        legacyGltfFail(`indices accessor ${idx}: out of bounds at ${i}`);
       out[i] = view.getUint32(start + i * 4, true);
     }
   } else
-    gltfFail(
+    legacyGltfFail(
       `indices accessor ${idx}: unsupported componentType ${acc.componentType}`,
     );
   return out;
 }
 function parseGltfMesh(doc: any, buffers: any) {
   if (doc.asset?.version !== "2.0")
-    gltfFail(`unsupported glTF version ${doc.asset?.version ?? "(missing)"}`);
+    legacyGltfFail(
+      `unsupported glTF version ${doc.asset?.version ?? "(missing)"}`,
+    );
   const scene = doc.scenes?.[doc.scene ?? 0];
   const roots =
     scene?.nodes ??
@@ -729,28 +731,28 @@ function parseGltfMesh(doc: any, buffers: any) {
     }
     if (n.children) queue.push(...n.children);
   }
-  if (!node) gltfFail("no node with a mesh found in the scene");
+  if (!node) legacyGltfFail("no node with a mesh found in the scene");
   const mesh = doc.meshes?.[meshIndex];
   if (!mesh?.primitives?.length)
-    gltfFail(`mesh ${meshIndex} has no primitives`);
+    legacyGltfFail(`mesh ${meshIndex} has no primitives`);
   const prim = mesh.primitives[0];
   if (prim.attributes.POSITION === undefined)
-    gltfFail("primitive has no POSITION attribute");
-  const positions = readFloatVec3(doc, buffers, prim.attributes.POSITION);
+    legacyGltfFail("primitive has no POSITION attribute");
+  const positions = legacyReadFloatVec3(doc, buffers, prim.attributes.POSITION);
   const vertexCount = positions.length / 3;
   let normals: Float32Array;
   if (prim.attributes.NORMAL !== undefined) {
-    normals = readFloatVec3(doc, buffers, prim.attributes.NORMAL);
+    normals = legacyReadFloatVec3(doc, buffers, prim.attributes.NORMAL);
     if (normals.length !== positions.length)
-      gltfFail("NORMAL count does not match POSITION count");
+      legacyGltfFail("NORMAL count does not match POSITION count");
   } else {
     normals = new Float32Array(positions.length); // flat fallback not needed for Suzanne (has NORMAL); zero normals keep stride valid
   }
   let indices: Uint16Array | Uint32Array;
   if (prim.indices !== undefined) {
-    indices = readIndices(doc, buffers, prim.indices);
+    indices = legacyReadIndices(doc, buffers, prim.indices);
     if (indices.length % 3 !== 0)
-      gltfFail(
+      legacyGltfFail(
         `indexed primitive has ${indices.length} indices (not a multiple of 3)`,
       );
   } else {

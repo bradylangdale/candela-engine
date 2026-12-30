@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // M3 Demo headless proof (#169): drives apps/web/physics-demo.html on the
 // WebGL2/SwiftShader lane and the WebGPU/SwiftShader-Vulkan lane.
-// Asserts the __lumen contract (frame>=30, drawCalls<100, segments>0,
+// Asserts the __candela contract (frame>=30, drawCalls<100, segments>0,
 // stepCount>0, bodyCount>=6, jointCount>=1, eventCount>0, glError null,
 // fps reported) and that a sample readback contains non-background colour.
 //   node scripts/m3-demo-check.mjs [--out m3-demo-check.json]
@@ -24,8 +24,8 @@ async function runLane(browser, api, timeout) {
   const pageErrors = collectPageErrors(page);
   try {
     await page.goto(`${base}/apps/web/physics-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
-    await page.waitForFunction((n) => (window.__lumen?.frame ?? 0) >= n && (window.__lumen?.eventCount ?? 0) > 0, { timeout }, minFrames);
-    entry.lumen = await page.evaluate(() => window.__lumen);
+    await page.waitForFunction((n) => (window.__candela?.frame ?? 0) >= n && (window.__candela?.eventCount ?? 0) > 0, { timeout }, minFrames);
+    entry.lumen = await page.evaluate(() => window.__candela);
     const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (L.drawCalls >= 100) entry.failures.push(`drawCalls=${L.drawCalls} >= 100`);
@@ -39,10 +39,10 @@ async function runLane(browser, api, timeout) {
     if (L.initError) entry.failures.push(`initError=${L.initError}`);
     // Let a frame present before sampling (was fixed 500ms sleep).
     await waitForFrames(page, 3, timeout);
-    // Use __lumenSample on both lanes: an element screenshot of the
+    // Use __candelaSample on both lanes: an element screenshot of the
     // WebGPU canvas comes back white (bright trap — white counts as
     // bright), while the readback proves debug lines actually drew.
-    const sample = await page.evaluate(() => window.__lumenSample());
+    const sample = await page.evaluate(() => window.__candelaSample());
     entry.sample = { w: sample.w, h: sample.h, pixels: Math.floor(sample.px.length / 4) };
     let bright = 0;
     for (let i = 0; i < sample.px.length; i += 4)

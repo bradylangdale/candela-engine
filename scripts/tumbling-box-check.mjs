@@ -25,7 +25,7 @@ const root = REPO_ROOT;
 // Reproduce the docs-build static layout (scripts/build-docs.py
 // theme_demos): page at demos/tumbling-box/index.html with
 // engine.js/physics.js/vendor copied alongside.
-const site = mkdtempSync(join(tmpdir(), 'lumen-tumbling-site-'));
+const site = mkdtempSync(join(tmpdir(), 'candela-tumbling-site-'));
 const demoDir = join(site, 'demos', 'tumbling-box');
 cpSync(join(root, 'apps/web/tumbling-box-demo.html'),
   join(demoDir, 'index.html'), { recursive: true });
@@ -47,7 +47,7 @@ try {
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
   await page.goto(record.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  const state = () => page.evaluate(() => window.__lumenTumbling);
+  const state = () => page.evaluate(() => window.__candelaTumbling);
   const waitFor = (fn, timeout = 30000) =>
     page.waitForFunction(fn, { timeout, polling: 100 });
   // Observation-window waits (#244 S6): wait for the asserted state
@@ -58,7 +58,7 @@ try {
   };
 
   // Leg 1: default drop — tilted, spins, tumbles, settles flat.
-  await waitFor(() => window.__lumenTumbling?.proof?.settled === true);
+  await waitFor(() => window.__candelaTumbling?.proof?.settled === true);
   let r = await state();
   record.legs.default = { lane: r.lane, proof: r.proof,
     main: { position: r.main.position, eulerDeg: r.main.eulerDeg,
@@ -76,7 +76,7 @@ try {
 
   // Pixels: lit scene draws; gradient levels (dither, no banding).
   const pixels = await page.evaluate(async () => {
-    const { px, width, height } = await window.__lumenSample();
+    const { px, width, height } = await window.__candelaSample();
     let nonBg = 0;
     const colors = new Set();
     for (let i = 0; i < px.length; i += 4) {
@@ -89,6 +89,63 @@ try {
   if (!(pixels.nonBg >= 500)) fail(`non-bg pixels=${pixels.nonBg} < 500`);
   if (!(pixels.uniqueColors >= 200))
     fail(`unique colors=${pixels.uniqueColors} < 200 (banding?)`);
+
+  // Shadow leg (#250): paired on/off samples a frame apart — the
+  // pixels that darken with shadows on are the box's ground
+  // shadow footprint; two pairs seconds apart must show the
+  // footprint centroid moving with the orbiting light.
+  const shadowPair = () => page.evaluate(async () => {
+    const wait2 = () => new Promise((res) =>
+      requestAnimationFrame(() => requestAnimationFrame(res)));
+    window.__candelaTumblingSetShadows(true);
+    await wait2();
+    const on = await window.__candelaSample();
+    const drawCallsOn = window.__candelaTumbling.drawCalls;
+    window.__candelaTumblingSetShadows(false);
+    await wait2();
+    const off = await window.__candelaSample();
+    const drawCallsOff = window.__candelaTumbling.drawCalls;
+    window.__candelaTumblingSetShadows(true);
+    let shadowPx = 0, cx = 0, cy = 0;
+    for (let y = 0; y < on.h; y++)
+      for (let x = 0; x < on.w; x++) {
+        const i = (y * on.w + x) * 4;
+        const drop = (off.px[i] + off.px[i + 1] + off.px[i + 2])
+          - (on.px[i] + on.px[i + 1] + on.px[i + 2]);
+        if (drop > 60) { shadowPx++; cx += x; cy += y; }
+      }
+    return { shadowPx, drawCallsOn, drawCallsOff,
+      centroid: shadowPx ? [cx / shadowPx, cy / shadowPx] : null };
+  });
+  const light0 = (await state()).light.position;
+  const shadow1 = await shadowPair();
+  // State wait (#244 S6), not a fixed sleep: the light orbits on
+  // wall-clock time (0.9 rad/s, radius 3.2), so wait until it has
+  // swung to roughly the opposite side (horizontal displacement
+  // > 5.8 of the 6.4 diameter, ~2.6s) before the second pair.
+  try {
+    // Also require the light's height to be back near light0's
+    // (it oscillates independently at 1.7 rad/s): at different
+    // heights the footprint size dominates the centroid shift,
+    // masking the angular move the leg is asserting.
+    await page.waitForFunction(([x0, y0, z0]) => {
+      const p = window.__candelaTumbling?.light?.position;
+      return p && Math.hypot(p[0] - x0, p[2] - z0) > 5.8
+        && Math.abs(p[1] - y0) < 0.35;
+    }, { timeout: 30000, polling: 100 }, [light0[0], light0[1], light0[2]]);
+  } catch { /* centroid assertion below reports observed values */ }
+  const shadow2 = await shadowPair();
+  record.legs.pointShadow = { first: shadow1, second: shadow2 };
+  if (!(shadow1.shadowPx > 2000 && shadow2.shadowPx > 2000))
+    fail(`shadow footprint too small: ${shadow1.shadowPx}/${shadow2.shadowPx}px`);
+  if (shadow1.drawCallsOn !== shadow1.drawCallsOff + 6)
+    fail(`shadow draw calls on=${shadow1.drawCallsOn} off=${shadow1.drawCallsOff} (want +6)`);
+  const centroidMove = shadow1.centroid && shadow2.centroid
+    ? Math.hypot(shadow2.centroid[0] - shadow1.centroid[0],
+        shadow2.centroid[1] - shadow1.centroid[1])
+    : 0;
+  if (!(centroidMove > 40))
+    fail(`shadow centroid did not move with light: ${JSON.stringify(shadow1.centroid)} -> ${JSON.stringify(shadow2.centroid)}`);
 
   // Leg 2: sliders change live parameters; angle/spin apply on drop.
   await page.evaluate(() => {
@@ -111,7 +168,7 @@ try {
     fail(`live friction=${r.main.friction} != 0.1`);
   const dropsBefore = r.dropCount;
   await page.click('#drop');
-  await waitFor(() => window.__lumenTumbling.proof.startEuler !== null);
+  await waitFor(() => window.__candelaTumbling.proof.startEuler !== null);
   r = await state();
   record.legs.redrop = { dropCount: r.dropCount,
     startEuler: r.proof.startEuler };
@@ -129,16 +186,16 @@ try {
     set('angle', 25); set('spin', 2);
   });
   await page.click('#drop');
-  await waitFor(() => window.__lumenTumbling.proof.settled === true);
+  await waitFor(() => window.__candelaTumbling.proof.settled === true);
 
   // Leg 3: Add a box x3 — stacks and rests stably, none sink.
   await page.click('#add');
-  await waitFor(() => window.__lumenTumbling.boxCount === 2);
+  await waitFor(() => window.__candelaTumbling.boxCount === 2);
   await page.click('#add');
-  await waitFor(() => window.__lumenTumbling.boxCount === 3);
+  await waitFor(() => window.__candelaTumbling.boxCount === 3);
   await page.click('#add');
-  await waitFor(() => window.__lumenTumbling.boxCount === 4);
-  await waitForState(() => window.__lumenTumbling.main.speed < 0.5);
+  await waitFor(() => window.__candelaTumbling.boxCount === 4);
+  await waitForState(() => window.__candelaTumbling.main.speed < 0.5);
   r = await state();
   record.legs.stack = { boxCount: r.boxCount,
     mainY: r.main.position[1], mainSpeed: r.main.speed };
@@ -147,14 +204,14 @@ try {
 
   // Leg 4: Clear resets to the single main box.
   await page.click('#clear');
-  await waitFor(() => window.__lumenTumbling.boxCount === 1);
+  await waitFor(() => window.__candelaTumbling.boxCount === 1);
   record.legs.clear = { boxCount: (await state()).boxCount };
 
   // Leg 5: revolute pin — attach point stays at the anchor while
   // the box swings (orientation changes).
   await page.click('[data-joint="revolute"]');
-  await waitForState(() => window.__lumenTumbling.proof.rotated === true &&
-    window.__lumenTumbling.jointStats.maxDist > 0);
+  await waitForState(() => window.__candelaTumbling.proof.rotated === true &&
+    window.__candelaTumbling.jointStats.maxDist > 0);
   r = await state();
   record.legs.revolute = { jointStats: r.jointStats,
     eulerDeg: r.main.eulerDeg, position: r.main.position };
@@ -166,7 +223,7 @@ try {
   // Leg 6: spring — anchor distance oscillates around rest length.
   await page.click('[data-joint="spring"]');
   await waitForState(() => {
-    const j = window.__lumenTumbling.jointStats;
+    const j = window.__candelaTumbling.jointStats;
     return j.maxDist - j.minDist > 0.25;
   });
   r = await state();
@@ -176,7 +233,7 @@ try {
 
   // Leg 7: rope — never exceeds length, goes slack at some point.
   await page.click('[data-joint="rope"]');
-  await waitForState(() => window.__lumenTumbling.jointStats.minDist < 1.6);
+  await waitForState(() => window.__candelaTumbling.jointStats.minDist < 1.6);
   r = await state();
   record.legs.rope = { jointStats: r.jointStats };
   if (!(r.jointStats.maxDist <= 1.9 + 0.08))

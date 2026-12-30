@@ -80,7 +80,7 @@ Mapping to #4 acceptance:
   Python blocks UI responsiveness, and a worker cannot touch the DOM.
   Already done in `spikes/m0/pyodide.html` (PR #29): dedicated
   `Blob` worker → `import pyodide.mjs` → `loadPyodide()`, stdout
-  captured via `StringIO`, `window.__lumenPyodide__` + `PYODIDE_JSON`
+  captured via `StringIO`, `window.__candelaPyodide__` + `PYODIDE_JSON`
   in `#out`.
 - **Context passing**: #4 passes no context today. Future spikes that
   need JS values in Python should adopt the id-tagged API above

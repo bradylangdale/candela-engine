@@ -125,7 +125,7 @@ describe("M2-3 CSM (#144) — PCF4 reference", () => {
 });
 
 describe("M2-3 CSM (#144) — shader twins", () => {
-  it("WGSL and GLSL both define cascadeIndex + pcf4, gated by LUMEN_CSM", () => {
+  it("WGSL and GLSL both define cascadeIndex + pcf4, gated by CANDELA_CSM", () => {
     const wgsl = wgslPbrFor({ ldr: false, csm: true });
     const glsl = glslPbrFor({ ldr: false, csm: true });
     expect(wgsl).toContain("fn cascadeIndex(");
@@ -134,11 +134,11 @@ describe("M2-3 CSM (#144) — shader twins", () => {
     expect(glsl).toContain("float pcf4(");
     expect(glsl).toContain("uniform float uCascadeSplits[7]");
     expect(glsl).toContain("uniform mat4 uShadowVPs[6]");
-    expect(wgsl).toContain("const LUMEN_CSM: bool = true");
-    expect(glsl).toContain("#define LUMEN_CSM");
+    expect(wgsl).toContain("const CANDELA_CSM: bool = true");
+    expect(glsl).toContain("#define CANDELA_CSM");
     expect(wgslPbrFor({ ldr: false })).toContain(
-      "const LUMEN_CSM: bool = false",
+      "const CANDELA_CSM: bool = false",
     );
-    expect(glslPbrFor({ ldr: false })).not.toContain("#define LUMEN_CSM");
+    expect(glslPbrFor({ ldr: false })).not.toContain("#define CANDELA_CSM");
   });
 });

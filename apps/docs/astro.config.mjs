@@ -4,16 +4,52 @@ import starlightTypeDocPlugin, { typeDocSidebarGroup } from 'starlight-typedoc';
 
 export default defineConfig({
   site: 'https://bradylangdale.github.io',
-  base: '/lumen-engine',
+  // #266/#267: Pages base follows the repo name and stays
+  // '/candela-engine' until Brady renames the repo in GitHub Settings;
+  // flip it together with build-docs.py BASE in that same change.
+  // Homepage links are relative, so nothing else needs the base.
+  base: '/candela-engine',
   outDir: process.env.DOCS_OUT || 'dist',
   integrations: [
     starlight({
-      title: 'Lumen Engine',
+      title: 'Candela',
       description:
-        'Cross-platform 3D engine: WebGPU primary / WebGL2 fallback, PBR with tiered global illumination, rigid-body physics, and a real Python interpreter for runtime scripting.',
+        'One candle. Every bounce. Cross-platform 3D engine: WebGPU primary / WebGL2 fallback, PBR with real-time global illumination, rigid-body physics, and a real Python interpreter for runtime scripting.',
+      logo: {
+        src: './src/assets/logo.svg',
+        alt: 'Candela candle logo',
+      },
+      favicon: '/favicon.svg',
+      // JetBrains Mono everywhere; Bebas Neue only for the giant
+      // CANDELA wordmark (condensed poster caps) in HeroCornell.
+      head: [
+        {
+          tag: 'link',
+          attrs: { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
+        },
+        {
+          tag: 'link',
+          attrs: {
+            rel: 'preconnect',
+            href: 'https://fonts.gstatic.com',
+            crossorigin: true,
+          },
+        },
+        {
+          tag: 'link',
+          attrs: {
+            rel: 'stylesheet',
+            href: 'https://fonts.googleapis.com/css2?family=Bebas+Neue&family=JetBrains+Mono:wght@400;600;700;800&display=swap',
+          },
+        },
+        {
+          tag: 'meta',
+          attrs: { name: 'theme-color', content: '#000000' },
+        },
+      ],
       customCss: ['./src/styles/starlight.css'],
       social: [
-        { icon: 'github', label: 'GitHub', href: 'https://github.com/bradylangdale/lumen-engine' },
+        { icon: 'github', label: 'GitHub', href: 'https://github.com/bradylangdale/candela-engine' },
       ],
       sidebar: [
         {
@@ -22,7 +58,6 @@ export default defineConfig({
             { label: 'Scope', link: '/scope/' },
             { label: 'Architecture', link: '/architecture/' },
             { label: 'Decisions', link: '/decisions/' },
-            { label: 'Roadmap', link: '/roadmap/' },
             { label: 'Project management', link: '/project-management/' },
             { label: 'GitHub setup', link: '/github-setup/' },
             { label: 'CI/CD & Pages', link: '/ci-cd/' },

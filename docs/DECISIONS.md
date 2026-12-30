@@ -1,5 +1,12 @@
 # Decisions (ADRs)
 
+> **Rename note (2026-12-29, #266):** the engine was renamed
+> Lumen → Candela at Brady's direction. ADR text below is historical
+> and is not rewritten; current names are Candela / `@candela/*` /
+> Python `candela` (with a one-release deprecated `lumen` alias).
+> References to Unreal Engine's "Lumen" GI system, where they
+> occur, are about Unreal's system and keep that name.
+
 Decisions are recorded as small ADRs so a future reader (or agent)
 can see *why*, not just *what*. Status: **Proposed** = default
 chosen, awaiting Brady's sign-off; **Accepted** = locked.
