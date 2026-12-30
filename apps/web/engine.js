@@ -1744,6 +1744,7 @@ export class UniformPool {
 
 
 
+/** WebGL2 lane renderer: buffers, texture caches, shadow maps, SSAO pass, and submission for the submission layer. */
 export class WebGL2Renderer {
     backend = "webgl2";
     format = "rgba8unorm";

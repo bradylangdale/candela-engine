@@ -13,19 +13,6 @@
  * generated artifact import-free.
  */
 
-import { generateMipChain, resolveTexture } from "./textures";
-import type { SubmissionTexture } from "./textures";
-import {
-  IDENTITY,
-  modelDeterminantSign,
-  packCSMUniforms,
-  packPBRUniforms,
-  packSubmissionUniforms,
-  resolveAlphaMode,
-} from "./submission-uniforms";
-import { GLSL_FRAG, GLSL_VERT } from "./submission-shaders";
-import type { PoolStats } from "./uniform-pool";
-import { packPointShadowUniforms, shadowPlan } from "./submission";
 import type {
   EngineRenderer,
   SubmissionBackend,
@@ -34,7 +21,21 @@ import type {
   SubmissionSample,
   SubmissionScene,
 } from "./submission";
+import { packPointShadowUniforms, shadowPlan } from "./submission";
+import { GLSL_FRAG, GLSL_VERT } from "./submission-shaders";
+import {
+  IDENTITY,
+  modelDeterminantSign,
+  packCSMUniforms,
+  packPBRUniforms,
+  packSubmissionUniforms,
+  resolveAlphaMode,
+} from "./submission-uniforms";
+import type { SubmissionTexture } from "./textures";
+import { generateMipChain, resolveTexture } from "./textures";
+import type { PoolStats } from "./uniform-pool";
 
+/** WebGL2 lane renderer: buffers, texture caches, shadow maps, SSAO pass, and submission for the submission layer. */
 export class WebGL2Renderer implements EngineRenderer {
   readonly backend: SubmissionBackend = "webgl2";
   readonly format = "rgba8unorm";
