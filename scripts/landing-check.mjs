@@ -104,6 +104,9 @@ try {
     () => window.__candelaLanding?.hero?.giOn === true, { timeout: 10000 });
   check('hero GI toggle on', true);
   check('hero shadows on by default', hero.shadowsOn === true);
+  check('hero lamp arm, no ceiling panel',
+    hero.lamp?.ceilingPanel === false && hero.lamp?.armLength > 0.5,
+    `arm ${hero.lamp?.armLength} from mount ${hero.lamp?.mount}`);
   const heroDrawsOn = hero.drawCalls;
   await page.click('[data-candela-hero] [data-shadow-toggle]');
   await page.waitForFunction(

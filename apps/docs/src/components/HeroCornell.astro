@@ -4,7 +4,8 @@
  * live Cornell-box GI scene in the mockup's pastel palette. The
  * bleeding is real engine GI: createGIProbeGrid raycast-captures
  * this exact room, then relights the cached hits every frame under
- * the orbiting point source; the direct term carries the real
+ * the orbiting point source — a lamp
+ * on a black arm from a ceiling mount; the direct term carries the real
  * point-light cube shadow map (#250), so the blocks cast visible
  * shadows on the floor and back wall. Drag to orbit, pinch/wheel
  * to zoom. Toggle GI or shadows off to compare. Pauses offscreen;
@@ -26,7 +27,7 @@
     <div class="candela-controls">
       <button type="button" data-gi-toggle aria-pressed="true">GI on</button>
       <button type="button" data-shadow-toggle aria-pressed="true">Shadows on</button>
-      <button type="button" data-orbit-toggle aria-pressed="true">Candle orbiting</button>
+      <button type="button" data-orbit-toggle aria-pressed="true">Lamp orbiting</button>
       <span class="candela-hint">drag to orbit · pinch / ctrl+wheel to zoom</span>
       <span class="candela-status" data-status role="status">capturing GI probes…</span>
     </div>
@@ -65,8 +66,9 @@
       { min: [2, 0, -2], max: [2 + T, 3, 2], albedo: [0.52, 0.68, 1.0] },
       { min: [-1.25, 0, -1.1], max: [-0.45, 1.7, -0.3], albedo: PALE },
       { min: [0.45, 0, -0.55], max: [1.25, 0.8, 0.25], albedo: PALE },
-      { min: [-0.55, 2.94, -0.55], max: [0.55, 3, 0.55], albedo: PALE,
-        emissive: [0.98, 0.69, 0.71] },
+      // No ceiling panel: the light is a lamp on a black arm from
+      // a ceiling mount (below), not a glowing square that casts
+      // nothing.
     ];
     const settings = {
       giOn: true,
@@ -74,7 +76,7 @@
       animate: !still,
       lightColor: [1, 0.70, 0.72],
       lightIntensity: 1.7,
-      lightPosition: [0, 2.55, 0.6],
+      lightPosition: [0, 2.4, 0.6],
     };
 
     try {
@@ -93,16 +95,67 @@
       };
       const cube = albedoCube(engine);
       const meshes = BOXES.map((box) => boxMesh(engine, cube, box));
-      const marker = {
-        geometry: cube,
-        castShadow: false,
-        model: engine.multiply(
-          engine.translation(...settings.lightPosition),
-          engine.scale(0.14, 0.14, 0.14)),
-        color: [1, 0.70, 0.72],
-        emissive: settings.lightColor.map((v) => v * 1.4),
+      // Lamp fixture: black ceiling mount + pivoting arm + shade,
+      // bulb at the light position. The arm tracks the orbit, so
+      // the light reads as a lamp swinging from the ceiling.
+      const MOUNT = [0, 3, 0];
+      const BLACK = [0.02, 0.02, 0.03];
+      const lampPart = (color, emissive = [0, 0, 0]) => ({
+        geometry: cube, castShadow: false, color, emissive,
+        model: engine.translation(0, -10, 0),
+      });
+      const mount = lampPart(BLACK);
+      mount.model = engine.multiply(
+        engine.translation(MOUNT[0], MOUNT[1] - 0.03, MOUNT[2]),
+        engine.scale(0.3, 0.06, 0.3));
+      const arm = lampPart(BLACK);
+      const shade = lampPart(BLACK);
+      const shadeRim = lampPart(BLACK);
+      const bulb = lampPart([1, 0.70, 0.72],
+        settings.lightColor.map((v) => v * 1.4));
+      meshes.push(mount, arm, shade, shadeRim, bulb);
+      let armLength = 0;
+      // Column-major basis with +Y along mount -> light, so a unit
+      // cube scaled (thickness, length, thickness) is the arm rod;
+      // the shade reuses the basis, centred just above the bulb.
+      const poseLamp = () => {
+        const p = settings.lightPosition;
+        // Arm ends at the shade top; shade hangs vertical (pendant)
+        // whatever the arm angle, bulb at the light position.
+        const top = [p[0], p[1] + 0.24, p[2]];
+        const d = [top[0] - MOUNT[0], top[1] - MOUNT[1],
+          top[2] - MOUNT[2]];
+        armLength = Math.hypot(...d);
+        const y = d.map((v) => v / armLength);
+        let x = [y[1], -y[0], 0]; // cross([0,0,1], y)
+        const xl = Math.hypot(...x) || 1;
+        x = x.map((v) => v / xl);
+        const z = [
+          x[1] * y[2] - x[2] * y[1],
+          x[2] * y[0] - x[0] * y[2],
+          x[0] * y[1] - x[1] * y[0],
+        ];
+        const basis = (centre, sx, sy, sz) => {
+          const m = new Float32Array(16);
+          m[0] = x[0] * sx; m[1] = x[1] * sx; m[2] = x[2] * sx;
+          m[4] = y[0] * sy; m[5] = y[1] * sy; m[6] = y[2] * sy;
+          m[8] = z[0] * sz; m[9] = z[1] * sz; m[10] = z[2] * sz;
+          m[12] = centre[0]; m[13] = centre[1]; m[14] = centre[2];
+          m[15] = 1;
+          return m;
+        };
+        const mid = MOUNT.map((v, i) => (v + top[i]) / 2);
+        arm.model = basis(mid, 0.035, armLength, 0.035);
+        shade.model = engine.multiply(
+          engine.translation(p[0], p[1] + 0.16, p[2]),
+          engine.scale(0.26, 0.16, 0.26));
+        shadeRim.model = engine.multiply(
+          engine.translation(p[0], p[1] + 0.08, p[2]),
+          engine.scale(0.38, 0.045, 0.38));
+        bulb.model = engine.multiply(
+          engine.translation(...p), engine.scale(0.12, 0.12, 0.12));
       };
-      meshes.push(marker);
+      poseLamp();
 
       const renderer = await engine.createEngineRenderer(canvas, { api: 'webgl2' });
       const cam = dragOrbit(canvas, { yaw: 0, pitch: 0.02, dist: 1 }, 0.7);
@@ -114,7 +167,7 @@
         giToggle.textContent = settings.giOn ? 'GI on' : 'GI off';
         orbitToggle.setAttribute('aria-pressed', String(settings.animate));
         orbitToggle.textContent =
-          settings.animate ? 'Candle orbiting' : 'Candle still';
+          settings.animate ? 'Lamp orbiting' : 'Lamp still';
         shadowToggle.setAttribute(
           'aria-pressed', String(settings.shadowsOn));
         shadowToggle.textContent =
@@ -141,7 +194,7 @@
           phase += dt * 0.55;
           settings.lightPosition = [
             Math.sin(phase) * 1.45,
-            2.55 + Math.sin(phase * 0.7) * 0.25,
+            2.4 + Math.sin(phase * 0.7) * 0.18,
             0.6 * Math.cos(phase),
           ];
         }
@@ -150,9 +203,7 @@
         gi.update(dt);
         giSubmission.version = grid.version;
         giSubmission.intensity = settings.giOn ? 1.3 : 0;
-        marker.model = engine.multiply(
-          engine.translation(...settings.lightPosition),
-          engine.scale(0.14, 0.14, 0.14));
+        poseLamp();
         const { eye, vp } = orbitCamera(
           engine, canvas, [0, 1.35, -0.4], 5.6 * cam.dist,
           cam.yaw, cam.pitch);
@@ -182,6 +233,8 @@
           probesUpdated: gi.stats.probesUpdated,
           giUpdateMs: +gi.stats.updateMs.toFixed(2),
           lightPosition: settings.lightPosition.map((v) => +v.toFixed(3)),
+          lamp: { mount: MOUNT, armLength: +armLength.toFixed(3),
+            ceilingPanel: false },
           error: renderer.error(),
         };
         publishLanding('hero', state);
