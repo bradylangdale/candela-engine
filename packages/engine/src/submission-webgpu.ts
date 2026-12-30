@@ -93,6 +93,7 @@ export class WebGPURenderer implements EngineRenderer {
   private depthTexGroup1Layout: any;
   private shadowTex: any;
   private shadowRes = 0;
+  private depth24 = false; // #304: linear shadow sampling only with the depth24 feature
   // Bumped when shadowTex is recreated (resolution change): pooled
   // bind groups hold a view of the old texture, so the bind key
   // must change or receivers sample stale depth (#250/#257).
@@ -159,7 +160,13 @@ export class WebGPURenderer implements EngineRenderer {
     const r = new WebGPURenderer(canvas);
     r.presentEnabled = present;
     r.deferPresentUntilSample = deferPresentUntilSample;
-    r.device = await adapter.requestDevice();
+    // #304: linear depth sampling needs the depth24 feature; request
+    // it only when the adapter exposes it (else shadow sampler stays
+    // linear only on capable devices — see below).
+    const hasDepth24 = adapter.features?.has?.('depth24') ?? false;
+    r.device = await adapter.requestDevice(
+      hasDepth24 ? { features: ['depth24'] } : undefined);
+    r.depth24 = hasDepth24;
     r.device.addEventListener("uncapturederror", (e: any) => {
       r.lastError = e.error?.message ?? "uncapturederror";
     });
@@ -855,7 +862,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     const shadowView = (
       plan && this.shadowTex ? this.shadowTex : this.dummyShadow
     ).createView({ dimension: "2d-array" });
-    const shadowSampler = this.device.createSampler({});
+    const shadowSampler = this.device.createSampler(
+      this.depth24 ? { magFilter: 'linear', minFilter: 'linear' } : {});
     this.frameAllocations++; // one shared shadow sampler per frame
     const sharedCsmBuffer = (() => {
       let buf = this.uniformPool.get(`csm:${csmHash}`);

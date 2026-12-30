@@ -173,13 +173,23 @@ export interface SubmissionPointShadow {
   /**
    * Depth bias in shadow-map depth units (0..1), subtracted from
    * the receiver depth before comparison. 0.0015 when omitted.
+   * #304: this is a depth-space slack, not a world offset — with
+   * near 0.05/far 30 the depth gradient at light-to-floor 3–4 is
+   * ~0.005/unit, so 0.0015 is ~0.3 world units of slack. Sweeps
+   * over bias 0–0.0015 and normalBias 0–0.02 move no contact
+   * sample in scripts/shadow-contact-check.mjs: contact is
+   * carried by the PCF texel sampling, not by bias. Keep the
+   * default unless a demo's light-to-floor range changes.
    */
   bias?: number;
   /**
    * Normal bias in world units: the receiver position is pushed
    * along its normal before projecting into the shadow map,
    * which kills acne on grazing surfaces without peter-panning
-   * contact shadows. 0.02 when omitted.
+   * contact shadows. 0.02 when omitted. #304: same scene-scale
+   * assumption as `bias` — tuned at light-to-floor 3–4 with a
+   * 512 cube; the contact-adjacency gate in
+   * scripts/shadow-contact-check.mjs is the regression proof.
    */
   normalBias?: number;
   /** Shadow camera near plane; 0.05 when omitted. Keep as large
