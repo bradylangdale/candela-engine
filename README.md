@@ -143,10 +143,12 @@ All live from the docs site. Same pages CI verifies.
 
 | Demo | What it proves |
 |---|---|
+| [Sponza: dynamic GI + physics](apps/web/sponza-demo.html) | Intel Sponza CC-BY derivative: dynamic GI from the shared proxy set + physics crates/joints on the engine submission layer |
 | [Cornell Box GI](apps/web/cornell-box-demo.html) | Real-time GI colour bleeding relit every frame under an orbiting light; GI on/off toggle |
 | [Tumbling Box Playground](apps/web/tumbling-box-demo.html) | Tilted box tumbles and settles on the real engine + Rapier; sliders and joint modes |
 | [Dynamic lighting + Python](apps/web/m5-demo.html) | Editable Python with Run/Re-run: drop physics boxes, orbit the light from Python |
 | [Python bridge](apps/web/python-bridge.html) | Pyodide worker + `candela` module: Python spawns, moves, and rotates a box |
+| [M4 demo gate](apps/web/m4-demo.html) | Physics sandbox + light playground through the Pyodide worker, WebGL2 lane |
 | [Physics](apps/web/physics-demo.html) | Rapier debug draw + physics-driven camera on both lanes |
 | [Combined lighting](apps/web/m2-demo.html) | IBL + probes + CSM + SSAO + offline bake on both lanes |
 | [Image-based lighting](apps/web/m2-ibl-demo.html) | Prefiltered environment mip chain |

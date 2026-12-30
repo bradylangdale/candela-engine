@@ -143,7 +143,9 @@ async function main() {
     // Pyodide demos fetch the interpreter from CDN; they were never
     // actually waited on before S7 (__candelaPwa satisfied the old
     // terminal check instantly), so give them the long budget.
-    const timeout = /pyodide|m4\/|m5\//.test(rel) ? 120000 : 60000;
+    // Sponza likewise: 405 primitives, GI capture + 5 proof renders
+    // exceed the 60s budget under SwiftShader.
+    const timeout = /pyodide|m4\/|m5\/|sponza/.test(rel) ? 120000 : 60000;
     const observe = async () => {
       const state = await page.evaluate(() => ({
         out: document.querySelector('#out')?.textContent || '',
