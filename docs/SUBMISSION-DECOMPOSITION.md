@@ -85,6 +85,10 @@ in the script and the generated banner must name every source.
    lines); shared `shadowPlan`/`packPointShadowUniforms` stay in
    `submission.ts` and are imported by the lane module.
 4. **WebGPU lane** (`WebGPURenderer`) — behaviour-preserving move.
+   Done: extracted verbatim into `submission-webgpu.ts` (submission.ts
+   2,322 -> 1,190 lines); shared `shadowPlan` /
+   `packPointShadowUniforms` / `FALLBACK_TEX_KEY` stay in
+   `submission.ts` and are imported by the lane module.
 5. **Factory / probes cleanup** — only after 1–4, if anything remains
    that is not already the public contract.
 
