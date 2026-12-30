@@ -76,5 +76,5 @@ large engine-owned artifact; its size is dominated by `submission.ts`
 - `node scripts/build-physics-web.mjs --check` → exit 0 (in sync).
 - Mutation: append `// mutation probe` → exit 1; restore → exit 0,
   `git diff -- apps/web/physics.js` empty.
-- `pnpm --filter @lumen/engine test` — see PR body.
+- `pnpm --filter @candela/engine test` — see PR body.
 - `node scripts/build-engine-web.mjs --check` on clean main → exit 0.

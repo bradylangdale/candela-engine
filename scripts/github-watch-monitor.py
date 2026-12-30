@@ -10,7 +10,7 @@ skips the agent.
 import json, subprocess
 from pathlib import Path
 
-REPO = "bradylangdale/lumen-engine"
+REPO = "bradylangdale/candela-engine"
 GH = str(Path.home() / "AppData/Local/hermes/bin/gh.exe")
 
 
@@ -22,10 +22,12 @@ def api(*args):
 
 
 def role_suffix(body):
-    """Dual mention: @bradylangdale-agent @lumen-<role> — role token routes ingestion."""
-    for role in ("lumen-pm", "lumen-reviewer", "lumen-worker"):
-        if f"@{role}" in (body or ""):
-            return f":mention:{role}"
+    """Dual mention: @bradylangdale-agent @candela-<role> — role token
+    routes ingestion. Legacy @lumen-<role> accepted during the #266
+    transition, normalized to the candela token."""
+    for role in ("pm", "reviewer", "worker"):
+        if f"@candela-{role}" in (body or "") or f"@lumen-{role}" in (body or ""):
+            return f":mention:candela-{role}"
     return ""
 
 

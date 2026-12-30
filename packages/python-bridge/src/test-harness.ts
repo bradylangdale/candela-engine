@@ -1,9 +1,9 @@
 // #217 test harness: real Pyodide + real Rapier backend in Node.
-// The prelude delegates to `_lumen_physics_backend`; here that is
+// The prelude delegates to `_candela_physics_backend`; here that is
 // createPhysicsBackend(PhysicsWorld) exactly as the worker builds
 // it — no fake sim anywhere in the test path.
 import { PhysicsWorld } from "../../physics/src/physics";
-import { LUMEN_PYTHON_PRELUDE, PHYSICS_BACKEND_JS } from "./worker-source";
+import { CANDELA_PYTHON_PRELUDE, PHYSICS_BACKEND_JS } from "./worker-source";
 
 // biome-ignore lint/suspicious/noExplicitAny: pyodide has no bundled types here
 type Pyodide = any;
@@ -21,7 +21,7 @@ async function loadPy(): Promise<Pyodide> {
 }
 
 /** Fresh Python namespace with prelude + real physics backend. */
-export async function freshLumen(): Promise<{
+export async function freshCandela(): Promise<{
   run: (code: string) => unknown;
   runJson: <T>(code: string) => T;
 }> {
@@ -31,7 +31,7 @@ export async function freshLumen(): Promise<{
     `${PHYSICS_BACKEND_JS}; createPhysicsBackend`,
   ) as (ctor: typeof PhysicsWorld) => unknown;
   const ns = py.globals.get("dict")();
-  ns.set("_lumen_physics_backend", createPhysicsBackend(PhysicsWorld));
+  ns.set("_candela_physics_backend", createPhysicsBackend(PhysicsWorld));
   let stdout = "";
   py.setStdout({
     batched: (line: string) => {
@@ -39,7 +39,7 @@ export async function freshLumen(): Promise<{
     },
   });
   const run = (code: string): unknown => py.runPython(code, { globals: ns });
-  run(LUMEN_PYTHON_PRELUDE);
+  run(CANDELA_PYTHON_PRELUDE);
   return {
     run,
     runJson: <T>(code: string): T => {

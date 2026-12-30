@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- Cornell Box GI demo (#234 bake, #241 real-time dynamic lights):
-     Brady asked to see Lumen's global illumination show off in the
+     Brady asked to see Candela's global illumination show off in the
      classic Cornell box, then asked for real-time GI with dynamic
      lights. The bleeding is real engine GI, not tinted materials:
      createGIProbeGrid (packages/engine/src/gi.ts) raycast-captures
@@ -15,17 +15,17 @@
      and blocks); dynamic objects receive GI but contribute only
      after refreshCapture; relight is CPU (192 of 384 probes per
      frame here, round-robin) on both WebGL2 and WebGPU lanes.
-     Contract: window.__lumenCornell (+ window.__lumen,
+     Contract: window.__candelaCornell (+ window.__candela,
      CORNELL_JSON line in #out) reports lane, GI state, light
      position/colour, capture/GI-update/frame ms, probe count and
      CPU floor-tint samples; project() maps world points to canvas
-     pixels, __lumenCornellSetLight(x,y,z) pins the light and
-     __lumenCornellSetAnimate(bool) toggles the orbit for the
+     pixels, __candelaCornellSetLight(x,y,z) pins the light and
+     __candelaCornellSetAnimate(bool) toggles the orbit for the
      headless check.
      Headless proof: scripts/cornell-box-check.mjs -->
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lumen — Cornell Box real-time GI (#241)</title>
+<title>Candela — Cornell Box real-time GI (#241)</title>
 <style>
 body{font:14px/1.5 system-ui;margin:0;background:#0d1117;color:#e6edf3}
 main{max-width:960px;margin:0 auto;padding:1rem}
@@ -42,7 +42,7 @@ pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-
 </style></head>
 <body>
 <main>
-<h1>Lumen — Cornell Box real-time GI</h1>
+<h1>Candela — Cornell Box real-time GI</h1>
 <p>Global illumination with a <strong>moving light</strong>: a red wall, a
 green wall, white everything else. The engine raycast-captures this
 scene once from 384 SH2 probes (<code>createGIProbeGrid</code>), then
@@ -50,10 +50,12 @@ scene once from 384 SH2 probes (<code>createGIProbeGrid</code>), then
 watch the pink/green wash on the floor, back wall and blocks track
 it. No re-bake, no tinted textures, no fake gradients. Drag the
 light sliders or pick a colour; toggle GI off to see direct light
-only. Drag the scene to orbit the camera.</p>
+only, or shadows off to see the unshadowed direct term the blocks
+used to leak through (#250). Drag the scene to orbit the camera.</p>
 <canvas id="scene" width="960" height="720"></canvas>
 <div class="controls">
 <button id="gi-toggle" type="button" aria-pressed="true">GI on</button>
+<button id="shadow-toggle" type="button" aria-pressed="true">Shadows on</button>
 <button id="animate-toggle" type="button" aria-pressed="true">Light orbiting</button>
 </div>
 <div class="controls" id="color-presets" aria-label="Light colour">
@@ -103,7 +105,8 @@ const BOXES = [
     emissive: [1.6, 1.6, 1.6] },
 ];
 const settings = {
-  giOn: true, giIntensity: 1, lightIntensity: 1.05,
+  giOn: true, shadowsOn: params.get('shadows') !== '0',
+  giIntensity: 1, lightIntensity: 1.05,
   animate: params.get('animate') !== '0',
   lightColor: [1, 1, 1],
   lightPosition: [0, 2.55, 0.6],
@@ -153,6 +156,7 @@ const meshes = BOXES.map((box) => {
 // Light marker so the moving source is visible (render-only; it is
 // not capture geometry and does not block GI).
 const lightMarker = {
+  castShadow: false, // sits at the light; must not eclipse it (#250)
   geometry: unitCube,
   model: multiply(translation(...settings.lightPosition),
     scale(0.14, 0.14, 0.14)),
@@ -197,6 +201,7 @@ let frameMs = 0;
 function publish(renderer, stats) {
   const state = {
     lane: renderer.backend, giOn: settings.giOn,
+    shadowsOn: settings.shadowsOn,
     giIntensity: settings.giIntensity,
     lightIntensity: settings.lightIntensity,
     lightPosition: settings.lightPosition.map((v) => +v.toFixed(3)),
@@ -214,11 +219,12 @@ function publish(renderer, stats) {
     drawCalls: stats?.drawCalls ?? null,
     ok: renderer.error() === null, glError: renderer.error(),
   };
-  window.__lumenCornell = state;
-  window.__lumen = { ok: state.ok, glError: state.glError, api,
+  window.__candelaCornell = state;
+  window.__candela = { ok: state.ok, glError: state.glError, api,
     drawCalls: state.drawCalls };
   readoutEl.textContent =
-    `GI ${settings.giOn ? 'on' : 'off'} · light ` +
+    `GI ${settings.giOn ? 'on' : 'off'} · shadows ` +
+    `${settings.shadowsOn ? 'on' : 'off'} · light ` +
     `[${state.lightPosition.join(', ')}]${settings.animate ? ' (orbiting)' : ''}` +
     ` · intensity ${settings.lightIntensity.toFixed(2)}\n` +
     `frame ${state.frameMs} ms · GI relight ${state.giUpdateMs} ms ` +
@@ -234,21 +240,27 @@ function publish(renderer, stats) {
 try {
   const renderer = await createEngineRenderer(canvas,
     { api, deferPresentUntilSample: params.has('sample') });
-  window.__lumenSample = () => renderer.sample();
-  window.__lumenCornellProject = (p) => {
+  window.__candelaSample = () => renderer.sample();
+  window.__candelaCornellProject = (p) => {
     const { vp } = camera();
     const clip = [0, 1, 2, 3].map((r) =>
       vp[r] * p[0] + vp[4 + r] * p[1] + vp[8 + r] * p[2] + vp[12 + r]);
     return [((clip[0] / clip[3]) * 0.5 + 0.5) * canvas.width,
       (0.5 - (clip[1] / clip[3]) * 0.5) * canvas.height];
   };
-  window.__lumenCornellSetOrbit = (y, p) => { yaw = y; pitch = p; };
-  window.__lumenCornellSetLight = (x, y, z) => {
+  window.__candelaCornellSetOrbit = (y, p) => { yaw = y; pitch = p; };
+  window.__candelaCornellSetLight = (x, y, z) => {
     settings.animate = false;
     settings.lightPosition = [x, y, z];
     syncControls();
   };
-  window.__lumenCornellSetAnimate = (on) => {
+  window.__candelaCornellSetShadows = (on) => {
+    settings.shadowsOn = !!on;
+    const t = document.querySelector('#shadow-toggle');
+    t.setAttribute('aria-pressed', String(settings.shadowsOn));
+    t.textContent = settings.shadowsOn ? 'Shadows on' : 'Shadows off';
+  };
+  window.__candelaCornellSetAnimate = (on) => {
     settings.animate = !!on;
     syncControls();
   };
@@ -306,7 +318,13 @@ try {
       meshes, viewProj: vp, cameraPosition: eye,
       clearColor: [0.03, 0.03, 0.04, 1], shading: 'gi', ambient: 0.015,
       light: { position: settings.lightPosition,
-        color: settings.lightColor, intensity: settings.lightIntensity },
+        color: settings.lightColor, intensity: settings.lightIntensity,
+        // Cube shadow map (#250): direct term shadowed, GI probe
+        // term unshadowed. far covers the room diagonal.
+        shadow: settings.shadowsOn
+          ? { mapSize: 1024, bias: 0.0015, normalBias: 0.02,
+              near: 0.05, far: 12 }
+          : false },
       gi: giSubmission,
     });
     frameMs = frameMs * 0.9 + (performance.now() - frameStart) * 0.1;
@@ -315,6 +333,10 @@ try {
   };
   requestAnimationFrame(render);
 
+  const shadowToggle = document.querySelector('#shadow-toggle');
+  if (!settings.shadowsOn) window.__candelaCornellSetShadows(false);
+  shadowToggle.addEventListener('click', () =>
+    window.__candelaCornellSetShadows(!settings.shadowsOn));
   const toggle = document.querySelector('#gi-toggle');
   toggle.addEventListener('click', () => {
     settings.giOn = !settings.giOn;
@@ -356,9 +378,9 @@ try {
     });
   });
 } catch (e) {
-  window.__lumen = { ok: false, glError: String(e?.message ?? e), api,
+  window.__candela = { ok: false, glError: String(e?.message ?? e), api,
     initError: true };
-  window.__lumenCornell = { ok: false, glError: String(e?.message ?? e) };
+  window.__candelaCornell = { ok: false, glError: String(e?.message ?? e) };
   out.textContent = 'FAILED: ' + (e?.message ?? e);
 }
 </script>

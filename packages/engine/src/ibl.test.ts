@@ -40,8 +40,8 @@ const caps = (backend: "webgpu" | "webgl2") =>
 describe("M2-1 IBL (#142) — shader pair", () => {
   it("WGSL samples the cube chain by roughness LOD and bakes maxLevel", () => {
     const src = wgslPbrFor({ ldr: false, ibl: true, iblMaxLevel: 3 });
-    expect(src).toContain("const LUMEN_IBL: bool = true;");
-    expect(src).toContain("const LUMEN_IBL_MAX_LEVEL: i32 = 3;");
+    expect(src).toContain("const CANDELA_IBL: bool = true;");
+    expect(src).toContain("const CANDELA_IBL_MAX_LEVEL: i32 = 3;");
     expect(src).toContain("texture_cube<f32>");
     expect(src).toContain("textureSampleLevel");
     expect(src).toContain("fn roughnessToLod");
@@ -51,20 +51,20 @@ describe("M2-1 IBL (#142) — shader pair", () => {
 
   it("GLSL twin samples samplerCube by roughness LOD", () => {
     const src = glslPbrFor({ ldr: false, ibl: true, iblMaxLevel: 3 });
-    expect(src).toContain("#define LUMEN_IBL");
-    expect(src).toContain("#define LUMEN_IBL_MAX_LEVEL 3");
+    expect(src).toContain("#define CANDELA_IBL");
+    expect(src).toContain("#define CANDELA_IBL_MAX_LEVEL 3");
     expect(src).toContain("uniform samplerCube uEnvTex;");
     expect(src).toContain("float roughnessToLod");
     expect(src).toContain("textureLod(uEnvTex");
     expect(src).toContain("vec3 sampleIbl");
-    expect(src).toContain("#ifdef LUMEN_IBL");
+    expect(src).toContain("#ifdef CANDELA_IBL");
   });
 
   it("no IBL define without the flag (defaults stay HDR, ACES)", () => {
     const w = wgslPbrFor({ ldr: false });
-    expect(w).toContain("const LUMEN_IBL: bool = false;");
-    expect(w).toContain("const LUMEN_LDR: bool = false;");
-    expect(glslPbrFor({ ldr: false })).not.toContain("#define LUMEN_IBL\n");
+    expect(w).toContain("const CANDELA_IBL: bool = false;");
+    expect(w).toContain("const CANDELA_LDR: bool = false;");
+    expect(glslPbrFor({ ldr: false })).not.toContain("#define CANDELA_IBL\n");
   });
 });
 
@@ -154,7 +154,9 @@ describe("M2-1 IBL (#142) — renderer plan", () => {
         floatTarget: env.floatTarget,
       });
       expect(plan.shaderSource).toContain(
-        backend === "webgpu" ? "LUMEN_IBL: bool = true" : "#define LUMEN_IBL",
+        backend === "webgpu"
+          ? "CANDELA_IBL: bool = true"
+          : "#define CANDELA_IBL",
       );
       const main = plan.passes.find((p) => p.kind === "main");
       expect(main?.drawCalls.length ?? 0).toBe(1);

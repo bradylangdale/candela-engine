@@ -1,8 +1,8 @@
-# Lumen Engine
+# Candela Engine
 
-[![CI](https://github.com/bradylangdale/lumen-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/bradylangdale/lumen-engine/actions/workflows/ci.yml)
-[![Docs](https://github.com/bradylangdale/lumen-engine/actions/workflows/deploy.yml/badge.svg)](https://github.com/bradylangdale/lumen-engine/actions/workflows/deploy.yml)
-[![Demo check](https://github.com/bradylangdale/lumen-engine/actions/workflows/demo-check.yml/badge.svg)](https://github.com/bradylangdale/lumen-engine/actions/workflows/demo-check.yml)
+[![CI](https://github.com/bradylangdale/candela-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/bradylangdale/candela-engine/actions/workflows/ci.yml)
+[![Docs](https://github.com/bradylangdale/candela-engine/actions/workflows/deploy.yml/badge.svg)](https://github.com/bradylangdale/candela-engine/actions/workflows/deploy.yml)
+[![Demo check](https://github.com/bradylangdale/candela-engine/actions/workflows/demo-check.yml/badge.svg)](https://github.com/bradylangdale/candela-engine/actions/workflows/demo-check.yml)
 
 A cross-platform 3D engine: **WebGPU primary / WebGL2 fallback**, PBR
 rendering with tiered global illumination, rigid-body physics, and a real
@@ -21,7 +21,7 @@ Engine packages (`packages/engine`, `packages/physics`,
 the combined M2 demo (`apps/web/m2-demo.html`), and the M3 physics
 demo (`apps/web/physics-demo.html`) all run with CI,
 visual gate, and docs site green on `main`. Docs site live at
-<https://bradylangdale.github.io/lumen-engine/> — demo pages are
+<https://bradylangdale.github.io/candela-engine/> — demo pages are
 embedded there under `demos/`, API reference under `reference/`.
 Decisions in [`docs/DECISIONS.md`](docs/DECISIONS.md), plan in
 [`docs/ROADMAP.md`](docs/ROADMAP.md), full scope in
@@ -31,24 +31,24 @@ Decisions in [`docs/DECISIONS.md`](docs/DECISIONS.md), plan in
 ## Demos
 
 Every demo below runs live from the docs site — the same pages used for
-product verification. M1/M2 demos publish `window.__lumen*` counters
+product verification. M1/M2 demos publish `window.__candela*` counters
 and a final `DEMO_JSON`/`PERF_JSON` line; M0 spikes publish their
 `*_JSON` contract the same way.
 
 | Demo | What it proves | Issue |
 |---|---|---|
-| [M4 Python bridge demo](https://bradylangdale.github.io/lumen-engine/demos/m4/index.html) | Pyodide worker + `lumen` module: Python spawns, moves, and rotates a box | #176 |
-| [M3 physics demo](https://bradylangdale.github.io/lumen-engine/demos/m3/index.html) | Rapier debug draw + physics-driven camera on both lanes — the M3 gate | #169 |
-| [M2 combined demo](https://bradylangdale.github.io/lumen-engine/demos/m2/index.html) | IBL + light probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page | #154 |
-| [M1 smoke demo](https://bradylangdale.github.io/lumen-engine/demos/smoke/index.html) | PBR box + glTF quad, orbit camera, forward+, HDR env | #46 |
-| [M2 IBL](https://bradylangdale.github.io/lumen-engine/demos/m2/ibl.html) | Image-based lighting, prefiltered mip chain | #142 |
-| [M2 light probes](https://bradylangdale.github.io/lumen-engine/demos/m2/probes.html) | SH2 light probes (manual + baked) | #143 |
-| [M2 SSAO](https://bradylangdale.github.io/lumen-engine/demos/m2/ssao.html) | Tier 1 screen-space ambient occlusion (WebGPU) | #145 |
-| [M2 light bake](https://bradylangdale.github.io/lumen-engine/demos/m2/bake.html) | Offline bake consumed at runtime | #146 |
-| [M0 capabilities](https://bradylangdale.github.io/lumen-engine/demos/m0/capabilities.html) | WebGPU/WebGL2, compute, HDR and MSAA detection | #2 |
-| [M0 triangle](https://bradylangdale.github.io/lumen-engine/demos/m0/triangle.html) | Same triangle via raw WebGPU and raw WebGL2 | #3 |
-| [M0 Pyodide](https://bradylangdale.github.io/lumen-engine/demos/m0/pyodide.html) | Real CPython in a Web Worker — the Python scripting proof | #4 |
-| [M0 frame-time harness](https://bradylangdale.github.io/lumen-engine/demos/m0/perf.html) | fps, p50/p95/max frame time and JS heap | #5 |
+| [M4 Python bridge demo](https://bradylangdale.github.io/candela-engine/demos/m4/index.html) | Pyodide worker + `candela` module: Python spawns, moves, and rotates a box | #176 |
+| [M3 physics demo](https://bradylangdale.github.io/candela-engine/demos/m3/index.html) | Rapier debug draw + physics-driven camera on both lanes — the M3 gate | #169 |
+| [M2 combined demo](https://bradylangdale.github.io/candela-engine/demos/m2/index.html) | IBL + light probes + CSM + SSAO + offline bake on both lanes — the M2 sign-off page | #154 |
+| [M1 smoke demo](https://bradylangdale.github.io/candela-engine/demos/smoke/index.html) | PBR box + glTF quad, orbit camera, forward+, HDR env | #46 |
+| [M2 IBL](https://bradylangdale.github.io/candela-engine/demos/m2/ibl.html) | Image-based lighting, prefiltered mip chain | #142 |
+| [M2 light probes](https://bradylangdale.github.io/candela-engine/demos/m2/probes.html) | SH2 light probes (manual + baked) | #143 |
+| [M2 SSAO](https://bradylangdale.github.io/candela-engine/demos/m2/ssao.html) | Tier 1 screen-space ambient occlusion (WebGPU) | #145 |
+| [M2 light bake](https://bradylangdale.github.io/candela-engine/demos/m2/bake.html) | Offline bake consumed at runtime | #146 |
+| [M0 capabilities](https://bradylangdale.github.io/candela-engine/demos/m0/capabilities.html) | WebGPU/WebGL2, compute, HDR and MSAA detection | #2 |
+| [M0 triangle](https://bradylangdale.github.io/candela-engine/demos/m0/triangle.html) | Same triangle via raw WebGPU and raw WebGL2 | #3 |
+| [M0 Pyodide](https://bradylangdale.github.io/candela-engine/demos/m0/pyodide.html) | Real CPython in a Web Worker — the Python scripting proof | #4 |
+| [M0 frame-time harness](https://bradylangdale.github.io/candela-engine/demos/m0/perf.html) | fps, p50/p95/max frame time and JS heap | #5 |
 
 ## Quick start
 
@@ -69,7 +69,7 @@ python3 scripts/build-docs.py --check
 | Path | What |
 |---|---|
 | `packages/engine` | Renderer, scene graph, math, materials, input |
-| `packages/python-bridge` | Pyodide host + typed `lumen` Python API |
+| `packages/python-bridge` | Pyodide host + typed `candela` Python API |
 | `packages/physics` | Rapier (WASM) wrapper, bodies, joints, queries |
 | `apps/web` | Browser demos / playground |
 | `apps/docs` | Astro Starlight docs site + API reference |

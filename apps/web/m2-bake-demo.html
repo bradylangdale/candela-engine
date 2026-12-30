@@ -3,13 +3,13 @@
      lights the unit cube on both lanes, rendered by the engine
      submission layer (#204); this page contains no lane code.
      ?api=webgpu forces the WebGPU lane; ?face=+Y/-Y views one face.
-     Contract: window.__lumen = { frame, drawCalls: 1, triangles: 12,
-     ok, glError, bake: true, api }; window.__lumenBake =
+     Contract: window.__candela = { frame, drawCalls: 1, triangles: 12,
+     ok, glError, bake: true, api }; window.__candelaBake =
      { version, probeCount, cascadeCount, checksumOk, upIrradiance,
-     downIrradiance }; window.__lumenSample() pixel readback. -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen M2 — light-bake demo (#146)</title></head>
+     downIrradiance }; window.__candelaSample() pixel readback. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Candela M2 — light-bake demo (#146)</title></head>
 <body>
-<h1>Lumen M2 — light probes (SH2, baked)</h1>
+<h1>Candela M2 — light probes (SH2, baked)</h1>
 <p>One cube lit only by a baked SH2 probe at the origin, rendered by the engine. <code>?api=webgpu</code> runs the WebGPU lane; <code>?face=+Y</code> views a single face straight-on.</p>
 <canvas id="gl" width="480" height="480"></canvas>
 <pre id="out">running…</pre>
@@ -26,12 +26,12 @@ try {
   const bake = await loadBake();
   const probeCoeffs = bake.coefficients;
   const upIrr = sampleSH2(probeCoeffs, [0, 1, 0]), downIrr = sampleSH2(probeCoeffs, [0, -1, 0]);
-  window.__lumenBake = { version: bake.manifest.version, probeCount: bake.manifest.probeCount,
+  window.__candelaBake = { version: bake.manifest.version, probeCount: bake.manifest.probeCount,
     cascadeCount: bake.manifest.cascadeCount, checksumOk: true,
     upIrradiance: upIrr.map(v => +v.toFixed(4)), downIrradiance: downIrr.map(v => +v.toFixed(4)) };
-  window.__lumenInit = 'adapter';
+  window.__candelaInit = 'adapter';
   const renderer = await createEngineRenderer(document.querySelector('#gl'), { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
-  window.__lumenInit = 'ready';
+  window.__candelaInit = 'ready';
   const { eye, vp } = fixedCameraMatrices(faceView);
   const scene = { meshes: [{ geometry: cubeGeometry(0.5) }], viewProj: vp,
     cameraPosition: eye, shading: 'sh2', shCoefficients: probeCoeffs };
@@ -39,18 +39,18 @@ try {
   const render = () => {
     const stats = renderer.render(scene);
     frame++;
-    window.__lumenFrame = frame;
-    window.__lumen = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
+    window.__candelaFrame = frame;
+    window.__candela = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
       ok: renderer.error() === null, glError: renderer.error(), bake: true, api };
     requestAnimationFrame(render);
   };
-  window.__lumenSample = () => renderer.sample();
+  window.__candelaSample = () => renderer.sample();
   render();
   log('READY bake up=' + JSON.stringify(upIrr.map(v => +v.toFixed(3))) + ' down=' + JSON.stringify(downIrr.map(v => +v.toFixed(3))));
 } catch (e) {
-  window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
+  window.__candela = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
     glError: String(e?.message ?? e), bake: true, api, initError: true,
-    init: window.__lumenInit ?? 'bake' };
+    init: window.__candelaInit ?? 'bake' };
   log('FAILED: ' + (e?.message ?? e));
 }
 </script>

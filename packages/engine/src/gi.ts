@@ -88,9 +88,9 @@ export interface GIBakeInput {
   envRadiance?: readonly [number, number, number];
 }
 
-/**
- * Inputs for a dynamic (relightable) probe grid.
- * Light optional: set lights later with `setLights`, then call `update` per frame.
+/** Inputs for a dynamic (relightable) probe grid.
+ *  Light optional: set lights later with `setLights`, then call
+ *  `update` per frame.
  */
 export interface GIProbeGridInput {
   /** Capture geometry (static between `refreshCapture` calls). */

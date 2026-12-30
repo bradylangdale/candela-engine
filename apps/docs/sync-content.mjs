@@ -24,7 +24,8 @@ function rewriteLinks(md) {
     if (!p.endsWith('.md')) return `](${target})`;
     // Route URL with the fixed Pages base (Astro does not rewrite .md links here).
     const base = path.basename(p).toLowerCase();
-    const dest = base === 'readme.md' ? '/lumen-engine/' : `/lumen-engine/${base.replace(/\.md$/, '')}/`;
+    // #266: base path follows repo name; keep with astro.config + build-docs BASE.
+    const dest = base === 'readme.md' ? '/candela-engine/' : `/candela-engine/${base.replace(/\.md$/, '')}/`;
     return `](${dest}${frag.length ? '#' + frag.join('#') : ''})`;
   });
 }
@@ -46,7 +47,7 @@ for (const name of fs.readdirSync(docsDir)) {
 let readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
 readme = readme.replace(/^# .*\n+/, '');
 const indexFrontmatter = `---
-title: Lumen Engine
+title: Candela Engine
 template: splash
 hero:
   tagline: >-
@@ -55,10 +56,10 @@ hero:
     for runtime scripting — one codebase for web, desktop, and mobile.
   actions:
     - text: Run the demos
-      link: /lumen-engine/demos/
+      link: /candela-engine/demos/
       icon: right-arrow
     - text: API reference
-      link: /lumen-engine/reference/
+      link: /candela-engine/reference/
       icon: rocket
       variant: secondary
 ---

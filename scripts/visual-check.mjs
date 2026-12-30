@@ -6,12 +6,12 @@
 // made the phone golden drift 0.034641 on CI while desktop stayed 0 —
 // the gate must prove GL pixels, not typography; integration-check #88
 // captures the element on both lanes for the same reason), after
-// __lumenFrame >= 30, and diff each capture against a
+// __candelaFrame >= 30, and diff each capture against a
 // committed golden in tests/visual/golden/ with pixelmatch
 // (threshold 0.1, includeAA: false, pass if diff ratio < 0.1% of pixels).
 // Three-face camera (Brady on PR #131): the gate used to shoot only the
 // default straight-on camera (azimuth 0, equator), so the golden proved
-// one face color. It now sets __lumenSetCamera(azimuth pi/4, polar 1.2)
+// one face color. It now sets __candelaSetCamera(azimuth pi/4, polar 1.2)
 // — camera in the +X/+Z quadrant above the equator — so the capture
 // shows +Z, +X and +Y faces together, and capture() asserts >=3
 // distinct saturated face tones in the PNG before trusting it. The
@@ -131,13 +131,13 @@ async function capture(browser, lane) {
   const pageErrors = collectPageErrors(page);
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForFunction((n) => window.__lumenFrame >= n, { timeout: timeoutMs }, minFrames);
+    await page.waitForFunction((n) => window.__candelaFrame >= n, { timeout: timeoutMs }, minFrames);
     // Move to the three-face view, then wait for frames rendered from
-    // the new camera before capturing or reading __lumen.
-    const frameBefore = await page.evaluate(() => window.__lumenFrame);
-    await page.evaluate((v) => window.__lumenSetCamera(v.azimuth, v.polar, v.distance), THREE_FACE_VIEW);
-    await page.waitForFunction((n) => window.__lumenFrame > n, { timeout: timeoutMs }, frameBefore + 5);
-    entry.lumen = await page.evaluate(() => window.__lumen);
+    // the new camera before capturing or reading __candela.
+    const frameBefore = await page.evaluate(() => window.__candelaFrame);
+    await page.evaluate((v) => window.__candelaSetCamera(v.azimuth, v.polar, v.distance), THREE_FACE_VIEW);
+    await page.waitForFunction((n) => window.__candelaFrame > n, { timeout: timeoutMs }, frameBefore + 5);
+    entry.lumen = await page.evaluate(() => window.__candela);
     const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
     if (!(L.fps > 0)) entry.failures.push(`fps=${L.fps} not >0`);

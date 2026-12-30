@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { freshLumen } from "./test-harness";
+import { freshCandela } from "./test-harness";
 
 // M4-4 (#179) gate proof, headless (python3, same semantics as the
 // Pyodide worker): both example scripts load through the prelude,
@@ -16,7 +16,7 @@ const examplesDir = join(here, "..", "..", "..", "examples");
 // #217: examples run on real Pyodide + Rapier backend (test-harness),
 // same stack as the worker — no fake sim.
 async function runPython(scenario: string): Promise<Record<string, unknown>> {
-  const { runJson } = await freshLumen();
+  const { runJson } = await freshCandela();
   return runJson(scenario);
 }
 
@@ -25,9 +25,9 @@ describe("M4 demo gate examples (#179)", () => {
     const src = readFileSync(join(examplesDir, "physics-sandbox.py"), "utf8");
     const report = (await runPython(
       `exec(${JSON.stringify(src)})
-for _ in range(120): lumen._tick(1/60)
-fired = lumen.input.emit("spawn")
-for _ in range(30): lumen._tick(1/60)
+for _ in range(120): candela._tick(1/60)
+fired = candela.input.emit("spawn")
+for _ in range(30): candela._tick(1/60)
 import json
 print(json.dumps({"report": demo_report(), "spawn_fired": fired}))`,
     )) as { report: Record<string, unknown>; spawn_fired: number };
@@ -61,9 +61,9 @@ print(json.dumps({"report": demo_report(), "spawn_fired": fired}))`,
 with contextlib.redirect_stdout(io.StringIO()):
     exec(${JSON.stringify(src)})
 initial = demo_report()
-for _ in range(10): lumen._tick(1/60)
+for _ in range(10): candela._tick(1/60)
 mid = demo_report()
-lumen.input.emit("toggle")
+candela.input.emit("toggle")
 final = demo_report()
 import json
 print(json.dumps({"initial": initial, "mid": mid, "final": final}))`,
@@ -93,7 +93,7 @@ print(json.dumps({"initial": initial, "mid": mid, "final": final}))`,
       await runPython(
         `import json
 try:
-    lumen.light.set_intensity(99)
+    candela.light.set_intensity(99)
     print(json.dumps({"ok": True}))
 except ValueError:
     print(json.dumps({"ok": False}))`,
@@ -113,19 +113,19 @@ except ValueError:
 with contextlib.redirect_stdout(io.StringIO()):
     exec(${JSON.stringify(src)})
 initial = demo_report()
-for _ in range(30): lumen._tick(1/60)
+for _ in range(30): candela._tick(1/60)
 moved = demo_report()
-for _ in range(150): lumen._tick(1/60)
+for _ in range(150): candela._tick(1/60)
 settled = demo_report()
 # Re-run leg: clear handlers + spawned objects, load again — the
 # scene must hold exactly one box, not the previous run's too.
-lumen._clear_handlers()
-lumen.scene.clear()
-lumen.physics.clear()
+candela._clear_handlers()
+candela.scene.clear()
+candela.physics.clear()
 with contextlib.redirect_stdout(io.StringIO()):
     exec(${JSON.stringify(src)})
 rerun = demo_report()
-for _ in range(5): lumen._tick(1/60)
+for _ in range(5): candela._tick(1/60)
 after = demo_report()
 import json
 print(json.dumps({"initial": initial, "moved": moved,
@@ -175,14 +175,14 @@ print(json.dumps({"initial": initial, "moved": moved,
     const src = readFileSync(join(examplesDir, "physics-sandbox.py"), "utf8");
     const report = (await runPython(
       `exec(${JSON.stringify(src)})
-lumen._tick(1/60)
+candela._tick(1/60)
 before = demo_report()["ticks"]
-lumen._clear_handlers()
+candela._clear_handlers()
 # v2: same example reloaded — handlers rebind once, ticks keep
 # counting from the fresh registry.
 exec(${JSON.stringify(src)})
-for _ in range(5): lumen._tick(1/60)
-fired = lumen.input.emit("spawn")
+for _ in range(5): candela._tick(1/60)
+fired = candela.input.emit("spawn")
 import json
 print(json.dumps({"before": before, "after": demo_report(), "fired": fired}))`,
     )) as { before: number; after: Record<string, unknown>; fired: number };

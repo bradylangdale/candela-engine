@@ -6,13 +6,13 @@
      pass (32-sample Fibonacci kernel from ssao.ts, depth
      reconstruction) modulates colour. WebGL2 lane: same scene flat,
      NO AO pass (Tier 0, unchanged). ?api=webgpu forces WebGPU.
-     Contract: window.__lumen = { frame, drawCalls, triangles, ok,
+     Contract: window.__candela = { frame, drawCalls, triangles, ok,
      glError, ssao: true, api } (drawCalls 2 WebGL2 / 3 WebGPU,
-     triangles 14/15); window.__lumenSSAOProof; __lumenProject;
-     __lumenSample() pixel readback (top-down rows, both lanes). -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen M2 — SSAO Tier 1 demo (#145)</title></head>
+     triangles 14/15); window.__candelaSSAOProof; __candelaProject;
+     __candelaSample() pixel readback (top-down rows, both lanes). -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Candela M2 — SSAO Tier 1 demo (#145)</title></head>
 <body>
-<h1>Lumen M2 — SSAO (Tier 1, WebGPU only)</h1>
+<h1>Candela M2 — SSAO (Tier 1, WebGPU only)</h1>
 <p>Occluder cube on a ground plane, rendered by the engine. <code>?api=webgpu</code> runs the scene + SSAO passes; WebGL2 renders the same scene flat (Tier 0).</p>
 <canvas id="gl" width="480" height="480"></canvas>
 <pre id="out">running…</pre>
@@ -24,15 +24,15 @@ const params = new URLSearchParams(location.search);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 const { eye, view, vp } = fixedCameraMatrices(null);
 const canvas = document.querySelector('#gl');
-window.__lumenProject = (x, y, z) => {
+window.__candelaProject = (x, y, z) => {
   const clip = [vp[0]*x+vp[4]*y+vp[8]*z+vp[12], vp[1]*x+vp[5]*y+vp[9]*z+vp[13], vp[2]*x+vp[6]*y+vp[10]*z+vp[14], vp[3]*x+vp[7]*y+vp[11]*z+vp[15]];
   if (clip[3] <= 0) return null;
   return { x: (clip[0]/clip[3]*0.5+0.5)*canvas.width, y: (1-(clip[1]/clip[3]*0.5+0.5))*canvas.height };
 };
 try {
-  window.__lumenInit = 'adapter';
+  window.__candelaInit = 'adapter';
   const renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
-  window.__lumenInit = 'ready';
+  window.__candelaInit = 'ready';
   const proj = perspective(Math.PI/3, 1, 0.1, 100);
   const upView = [view[4], view[5], view[6]];
   const scene = {
@@ -41,24 +41,24 @@ try {
     ssao: { kernel: ssaoKernel(SSAO_KERNEL_SIZE, upView), invProj: invert(proj),
       proj, upView, radius: SSAO_RADIUS, bias: SSAO_BIAS, intensity: SSAO_INTENSITY },
   };
-  window.__lumenSSAOProof = { api, aoPass: renderer.backend === 'webgpu',
+  window.__candelaSSAOProof = { api, aoPass: renderer.backend === 'webgpu',
     kernelSize: SSAO_KERNEL_SIZE, radius: SSAO_RADIUS, intensity: SSAO_INTENSITY, upView };
-  window.__lumenSample = () => renderer.sample();
+  window.__candelaSample = () => renderer.sample();
   let frame = 0;
   const render = () => {
     const stats = renderer.render(scene);
     frame++;
-    window.__lumenFrame = frame;
-    window.__lumen = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
+    window.__candelaFrame = frame;
+    window.__candela = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
       ok: renderer.error() === null, glError: renderer.error(), ssao: true, api };
     requestAnimationFrame(render);
   };
   render();
   log('READY ssao api=' + api + ' upView=' + JSON.stringify(upView.map(v => +v.toFixed(3))));
 } catch (e) {
-  window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
+  window.__candela = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
     glError: String(e?.message ?? e), ssao: true, api, initError: true,
-    init: window.__lumenInit ?? 'adapter' };
+    init: window.__candelaInit ?? 'adapter' };
   log('FAILED: ' + (e?.message ?? e));
 }
 </script>

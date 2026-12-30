@@ -4,13 +4,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyDemoHtml, parseJsonReports, verdictFor } from './static-demo-check.mjs';
 
-const base = { initError: null, hasLumen: true, ok: true, out: '', pageErrors: [], badRequests: [] };
+const base = { initError: null, hasCandela: true, ok: true, out: '', pageErrors: [], badRequests: [] };
 
-test('verdict: __lumen.ok === true passes', () => {
+test('verdict: __candela.ok === true passes', () => {
   assert.deepEqual(verdictFor(base), []);
 });
 
-test('verdict: absent ok with __lumen present fails (was silent pass)', () => {
+test('verdict: absent ok with __candela present fails (was silent pass)', () => {
   const failures = verdictFor({ ...base, ok: null });
   assert.equal(failures.length, 1);
   assert.match(failures[0], /without ok === true/);
@@ -18,19 +18,19 @@ test('verdict: absent ok with __lumen present fails (was silent pass)', () => {
 
 test('verdict: ok false fails even with a report line', () => {
   const failures = verdictFor({ ...base, ok: false, out: 'M5_JSON: {"ok":true}' });
-  assert.ok(failures.some((f) => /__lumen\.ok is false/.test(f)));
+  assert.ok(failures.some((f) => /__candela\.ok is false/.test(f)));
 });
 
 test('verdict: *_JSON payload with ok:false fails (FAILED-path report)', () => {
-  const failures = verdictFor({ ...base, hasLumen: false, ok: null, out: 'FAILED: x\nM5_JSON: {"ok":false}' });
+  const failures = verdictFor({ ...base, hasCandela: false, ok: null, out: 'FAILED: x\nM5_JSON: {"ok":false}' });
   assert.ok(failures.some((f) => /M5_JSON reports ok:false/.test(f)));
 });
 
-test('verdict: positive *_JSON report without __lumen passes (m0 spikes)', () => {
+test('verdict: positive *_JSON report without __candela passes (m0 spikes)', () => {
   assert.deepEqual(
-    verdictFor({ ...base, hasLumen: false, ok: null, out: 'CAPABILITIES_JSON: {"webgpu":true}' }), []);
+    verdictFor({ ...base, hasCandela: false, ok: null, out: 'CAPABILITIES_JSON: {"webgpu":true}' }), []);
   assert.deepEqual(
-    verdictFor({ ...base, hasLumen: false, ok: null, out: 'READY' }), []);
+    verdictFor({ ...base, hasCandela: false, ok: null, out: 'READY' }), []);
 });
 
 test('verdict: initError / pageerror / bad request all fail', () => {
@@ -40,7 +40,7 @@ test('verdict: initError / pageerror / bad request all fail', () => {
 });
 
 test('verdict: nothing published at all fails', () => {
-  const failures = verdictFor({ ...base, hasLumen: false, ok: null, out: 'running…' });
+  const failures = verdictFor({ ...base, hasCandela: false, ok: null, out: 'running…' });
   assert.equal(failures.length, 1);
 });
 

@@ -82,7 +82,7 @@ describe("M1-8 smoke demo scene", () => {
     }
     expect(plan.hdr).toBe(false);
     expect(plan.colorTargetFormat).toBe("rgba8unorm");
-    expect(plan.shaderSource).toContain("#define LUMEN_LDR");
+    expect(plan.shaderSource).toContain("#define CANDELA_LDR");
     expect(plan.shaderSource).toContain("ACES");
   });
 
@@ -104,11 +104,11 @@ describe("M1-8 smoke demo scene", () => {
 
     const globals: Record<string, unknown> = {};
     renderer.installDebugGlobals(globals);
-    expect(globals.__lumen).toEqual(stats);
-    expect(globals.__lumenFps).toBeCloseTo(1000 / 16.6, 4);
-    expect(globals.__lumenDrawCalls).toBe(2);
-    expect(globals.__lumenFrame).toBe(1);
-    expect(globals.__lumenTriangles).toBe(14);
+    expect(globals.__candela).toEqual(stats);
+    expect(globals.__candelaFps).toBeCloseTo(1000 / 16.6, 4);
+    expect(globals.__candelaDrawCalls).toBe(2);
+    expect(globals.__candelaFrame).toBe(1);
+    expect(globals.__candelaTriangles).toBe(14);
   });
 
   it("frustum culling drops renderables behind the camera", () => {

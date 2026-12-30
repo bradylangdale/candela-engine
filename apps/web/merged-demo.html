@@ -7,9 +7,9 @@
      world-projected floor points per cell, and publishes
      window.__mergedReport. Regenerate engine.js:
      node scripts/build-engine-web.mjs -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen #262 — merged shading</title></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Candela #262 — merged shading</title></head>
 <body>
-<h1>Lumen #262 — merged shading (textured × shadowed direct + GI, ACES)</h1>
+<h1>Candela #262 — merged shading (textured × shadowed direct + GI, ACES)</h1>
 <p>Checker-textured floor, cube caster under a 6-cascade CSM key light, GI probe grid, point light. Toggles: GI, shadow/key, albedo.</p>
 <style>body{margin:0;font:14px/1.5 system-ui}canvas{border:1px solid #30363d}pre{background:#161b22;color:#e6edf3;padding:1rem}</style>
 <canvas id="scene" width="480" height="480"></canvas>
@@ -253,6 +253,6 @@ try {
   log('FAILED', report.error);
 }
 window.__mergedReport = report;
-window.__lumen = { frame: 1, ok: report.ok, api, lane: report.lane };
+window.__candela = { frame: 1, ok: report.ok, api, lane: report.lane };
 </script>
 </body></html>

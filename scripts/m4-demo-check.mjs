@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // M4-4 (#179) demo-gate proof: drives apps/web/m4-demo.html on the
 // WebGL2/SwiftShader launch profile (scripts/harness.mjs) and asserts
-// the __lumenPython contract: Pyodide loaded, physics sandbox bodies
+// the __candelaPython contract: Pyodide loaded, physics sandbox bodies
 // move with real collision/contact-force counts, the light ramps and
 // toggles from Python, a hot reload leaves exactly one handler set,
 // per-tick overhead < 1 ms, warm second load reported, error drain
@@ -56,8 +56,8 @@ try {
     });
   }
   await page.goto(`${base}/apps/web/m4-demo.html`, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-  await page.waitForFunction(() => window.__lumenPython !== undefined, { timeout: timeoutMs });
-  record.report = await page.evaluate(() => window.__lumenPython);
+  await page.waitForFunction(() => window.__candelaPython !== undefined, { timeout: timeoutMs });
+  record.report = await page.evaluate(() => window.__candelaPython);
   const r = record.report ?? {};
   if (r.ok !== true) fail(`ok=${r.ok}`);
   if (!(typeof r.loadMs === 'number' && r.loadMs > 0)) fail(`loadMs=${r.loadMs}`);

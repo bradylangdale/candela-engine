@@ -166,7 +166,7 @@ export function vec3Normalize(v) {
  *     -> `ProbeSet.lookup()` picks the nearest probe and evaluates
  *        `probesSampleSH2()` — view-independent, no per-frame solve.
  *
- * The GPU side mirrors this in `shaders.ts` (`LUMEN_PROBES`,
+ * The GPU side mirrors this in `shaders.ts` (`CANDELA_PROBES`,
  * `probeIrradiance()`): same basis, same coefficient order, same
  * `(1 - metalness) * baseColor / PI * irradiance` diffuse term.
  * Basis order (real SH, Condon–Shortley, standard normalisation):
@@ -540,9 +540,12 @@ function modeOf(scene) {
  * metallicRoughness, 4 normal, 8 emissive, 16 occlusion, 32
  * tangent attribute present), 91 `normalScale`, 103
  * `occlusionStrength`, 104 `alphaMode` (#261: 0 OPAQUE, 1 MASK,
- * 2 BLEND), 105 `alphaCutoff`, 106-107 pad (keeps the block a
- * multiple of 4 vec4 rows). */
-export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4;
+ * 2 BLEND), 105 `alphaCutoff`, 106 `receiveShadow` (#250; was
+ * pad), 107 pad, 108-111 `shadowParams` (enabled, bias,
+ * normalBias, texel), 112-115 `shadowParams2` (near, far, -, -).
+ * Shadow rows append after the #260/#261 tail so texture/alpha
+ * offsets never move. */
+export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8;
 /**
  * Resolve alphaMode/alphaCutoff/doubleSided with glTF defaults.
  * Unknown modes fall back to OPAQUE (never silently treated as MASK).
@@ -588,6 +591,31 @@ export function modelDeterminantSign(model) {
                 m(1, 1) * (m(2, 0) * m(3, 2) - m(2, 2) * m(3, 0)) +
                 m(1, 2) * (m(2, 0) * m(3, 1) - m(2, 1) * m(3, 0)));
     return det < 0 ? -1 : 1;
+}
+/**
+ * Resolve `scene.light.shadow` to concrete options, or null when
+ * shadows are off. Only `lit`/`gi` direct terms are shadowed;
+ * `combined`/`pbr` keep their CSM key (the six depth layers are
+ * shared, so the two systems are mutually exclusive per scene).
+ */
+export function resolvePointShadow(scene) {
+    const mode = modeOf(scene);
+    if (mode !== 0 && mode !== 6)
+        return null;
+    if (scene.csm)
+        return null;
+    const shadow = scene.light?.shadow;
+    if (!shadow)
+        return null;
+    const opts = shadow === true ? {} : shadow;
+    const near = Math.max(0.001, opts.near ?? 0.05);
+    return {
+        mapSize: Math.max(16, Math.floor(opts.mapSize ?? 512)),
+        bias: opts.bias ?? 0.0015,
+        normalBias: opts.normalBias ?? 0.02,
+        near,
+        far: Math.max(near + 0.01, opts.far ?? 30),
+    };
 }
 /** Pack one mesh's uniforms into the shared lane layout. */
 export function packSubmissionUniforms(scene, mesh) {
@@ -660,6 +688,19 @@ export function packSubmissionUniforms(scene, mesh) {
     const alpha = resolveAlphaMode(mat);
     u[104] = alpha.code;
     u[105] = alpha.cutoff;
+    // #250 point-light shadows: receive flag in the old pad slot,
+    // params in the appended rows; all zero when not opted in, so
+    // the shader's enabled check keeps unshadowed scenes exact.
+    u[106] = mesh.receiveShadow === false ? 0 : 1;
+    const shadow = resolvePointShadow(scene);
+    if (shadow) {
+        u[108] = 1; // enabled
+        u[109] = shadow.bias;
+        u[110] = shadow.normalBias;
+        u[111] = 1 / shadow.mapSize; // PCF texel step
+        u[112] = shadow.near;
+        u[113] = shadow.far;
+    }
     return u;
 }
 /** Pack CSM uniforms into the shared lane layout (136 floats). */
@@ -716,7 +757,8 @@ struct Uniforms {
   giOrigin: vec3f, giIntensity: f32,
   giSpacing: vec3f, giPad: f32,
   giDims: vec3f, occlusionStrength: f32,
-  alphaMode: f32, alphaCutoff: f32, pad2: vec2f,
+  alphaMode: f32, alphaCutoff: f32, receiveShadow: f32, pad2: f32,
+  shadowParams: vec4f, shadowParams2: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var envTex: texture_cube<f32>;
@@ -839,6 +881,38 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   }
   return max(irr, vec3f(0.0));
 }
+fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
+  // Cube shadow map (#250): six faces in the CSM depth array,
+  // face picked by dominant axis of (receiver - light); the face
+  // VPs ride in csm.cascadeVP. PCF4 diagonal taps like CSM.
+  // shadowParams = (enabled, bias, normalBias, texel);
+  // shadowParams2 = (near, far, -, -). Face VPs carry the
+  // [0,1] clip-z remap on this lane, so receiver depth is
+  // sClip.z / sClip.w directly; v flips because WebGPU texture
+  // v=0 is the top row while clip y is up.
+  if (u.shadowParams.x < 0.5 || u.receiveShadow < 0.5) { return 1.0; }
+  let pos = worldPos + n * u.shadowParams.z;
+  let dir = pos - u.lightPos;
+  let ad = abs(dir);
+  var face = 0;
+  if (ad.x >= ad.y && ad.x >= ad.z) { face = select(1, 0, dir.x > 0.0); }
+  else if (ad.y >= ad.z) { face = select(3, 2, dir.y > 0.0); }
+  else { face = select(5, 4, dir.z > 0.0); }
+  let sClip = csm.cascadeVP[face] * vec4f(pos, 1.0);
+  if (sClip.w <= 0.0) { return 1.0; }
+  let ndc = sClip.xyz / sClip.w;
+  if (ndc.z <= 0.0 || ndc.z >= 1.0) { return 1.0; }
+  let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let d = ndc.z;
+  let texel = u.shadowParams.w;
+  let bias = u.shadowParams.y;
+  var lit = 0.0;
+  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, -texel), face, 0));
+  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, -texel), face, 0));
+  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, texel), face, 0));
+  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, texel), face, 0));
+  return lit * 0.25;
+}
 @fragment fn fs(in: VertexOut) -> @location(0) vec4f {
   // #261 alpha: MASK discards below cutoff (textured baseColor only);
   // BLEND passes texture alpha through to the framebuffer alpha.
@@ -860,8 +934,9 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     let v = normalize(u.cameraPos - in.worldPos);
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    rgb = base * (u.ambient + u.lightColor * diff * atten)
-        + u.lightColor * spec * atten;
+    let shadow = pointShadow(in.worldPos, n);
+    rgb = base * (u.ambient + u.lightColor * diff * atten * shadow)
+        + u.lightColor * spec * atten * shadow;
   } else if (u.mode > 4.5 && u.mode < 5.5) {
     // Textured material (#260): flags select which slots sample.
     // Factor-only meshes (flags 0) take the exact pre-#260 path.
@@ -1034,9 +1109,11 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     let v = normalize(u.cameraPos - in.worldPos);
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
-    rgb = base * (u.ambient + u.lightColor * diff * atten
+    // Direct term shadowed (#250); GI probe term unshadowed.
+    let shadow = pointShadow(in.worldPos, n);
+    rgb = base * (u.ambient + u.lightColor * diff * atten * shadow
         + u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265)
-        + u.lightColor * spec * atten;
+        + u.lightColor * spec * atten * shadow;
   } else if (u.mode > 1.5 && u.mode < 2.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
@@ -1126,6 +1203,7 @@ uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
 uniform float uLightRadius; uniform vec3 uEnvRadiance;
 uniform vec3 uFillPos; uniform vec3 uFillColor;
 uniform sampler2D uGiTex;
+uniform vec4 uShadowParams; uniform float uReceiveShadow;
 uniform vec3 uGiOrigin; uniform float uGiIntensity;
 uniform vec3 uGiSpacing; uniform vec3 uGiDims;
 out vec4 fragColor;
@@ -1167,6 +1245,44 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
           irr += w * basis[k] * texelFetch(uGiTex, ivec2(k, probe), 0).rgb;
       }
   return max(irr, vec3(0.0));
+}
+float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias);
+float pointShadow(vec3 worldPos, vec3 n) {
+  // Cube shadow map (#250), GLSL mirror of the WGSL pointShadow:
+  // six faces in the CSM shadow-map units, face by dominant axis,
+  // face VPs in uShadowVPs. GL clip space, so receiver depth is
+  // ndc.z * 0.5 + 0.5 and v needs no flip.
+  // uShadowParams = (enabled, bias, normalBias, texel).
+  if (uShadowParams.x < 0.5 || uReceiveShadow < 0.5) return 1.0;
+  vec3 pos = worldPos + n * uShadowParams.z;
+  vec3 dir = pos - uLightPos;
+  vec3 ad = abs(dir);
+  int face = 0;
+  if (ad.x >= ad.y && ad.x >= ad.z) face = dir.x > 0.0 ? 0 : 1;
+  else if (ad.y >= ad.z) face = dir.y > 0.0 ? 2 : 3;
+  else face = dir.z > 0.0 ? 4 : 5;
+  vec4 sClip = vec4(0.0);
+  if (face == 0) sClip = uShadowVPs[0] * vec4(pos, 1.0);
+  if (face == 1) sClip = uShadowVPs[1] * vec4(pos, 1.0);
+  if (face == 2) sClip = uShadowVPs[2] * vec4(pos, 1.0);
+  if (face == 3) sClip = uShadowVPs[3] * vec4(pos, 1.0);
+  if (face == 4) sClip = uShadowVPs[4] * vec4(pos, 1.0);
+  if (face == 5) sClip = uShadowVPs[5] * vec4(pos, 1.0);
+  if (sClip.w <= 0.0) return 1.0;
+  vec3 ndc = sClip.xyz / sClip.w;
+  if (ndc.z <= -1.0 || ndc.z >= 1.0) return 1.0;
+  vec2 suv = ndc.xy * 0.5 + 0.5;
+  float d = ndc.z * 0.5 + 0.5;
+  float texel = uShadowParams.w;
+  float bias = uShadowParams.y;
+  float lit = 0.0;
+  if (face == 0) lit = pcf4(uShadowMaps[0], suv, d, texel, bias) * 4.0;
+  if (face == 1) lit = pcf4(uShadowMaps[1], suv, d, texel, bias) * 4.0;
+  if (face == 2) lit = pcf4(uShadowMaps[2], suv, d, texel, bias) * 4.0;
+  if (face == 3) lit = pcf4(uShadowMaps[3], suv, d, texel, bias) * 4.0;
+  if (face == 4) lit = pcf4(uShadowMaps[4], suv, d, texel, bias) * 4.0;
+  if (face == 5) lit = pcf4(uShadowMaps[5], suv, d, texel, bias) * 4.0;
+  return lit * 0.25;
 }
 float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
   float lit = 0.0;
@@ -1212,8 +1328,9 @@ void main() {
     vec3 v = normalize(uCameraPos - vWorld);
     vec3 h = normalize(l + v);
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    rgb = base * (uAmbient + uLightColor * diff * atten)
-        + uLightColor * spec * atten;
+    float shadow = pointShadow(vWorld, n);
+    rgb = base * (uAmbient + uLightColor * diff * atten * shadow)
+        + uLightColor * spec * atten * shadow;
   } else if (uMode > 3.5 && uMode < 4.5) {
     vec3 n = normalize(vNormal);
     vec3 viewDir = normalize(vWorld - uCameraPos);
@@ -1392,9 +1509,10 @@ void main() {
     vec3 v = normalize(uCameraPos - vWorld);
     vec3 h = normalize(l + v);
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
-    rgb = base * (uAmbient + uLightColor * diff * atten
+    float shadow = pointShadow(vWorld, n);
+    rgb = base * (uAmbient + uLightColor * diff * atten * shadow
         + uGiIntensity * giIrradiance(vWorld, n) / 3.14159265)
-        + uLightColor * spec * atten;
+        + uLightColor * spec * atten * shadow;
   } else if (uMode > 1.5 && uMode < 2.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
@@ -1637,6 +1755,81 @@ export class UniformPool {
 /** Sentinel key for the shared 1x1 fallback texture in WebGPU caches. */
 const FALLBACK_TEX_KEY = { fallback: true };
 
+/** Cube face forward/up axes, index order +X,-X,+Y,-Y,+Z,-Z. The
+ *  fragment shaders pick the face by dominant axis of
+ *  (receiver - light), which must match this order. */
+export const POINT_SHADOW_FACES = [
+    { dir: [1, 0, 0], up: [0, 1, 0] },
+    { dir: [-1, 0, 0], up: [0, 1, 0] },
+    { dir: [0, 1, 0], up: [0, 0, -1] },
+    { dir: [0, -1, 0], up: [0, 0, 1] },
+    { dir: [0, 0, 1], up: [0, 1, 0] },
+    { dir: [0, 0, -1], up: [0, 1, 0] },
+];
+/**
+ * Six 90-degree perspective view-projections from the light, one
+ * per cube face (#250). `remapDepth` bakes the GL [-1,1] -> [0,1]
+ * clip-z remap into the matrix for the WebGPU lane (whose clip
+ * z is [0,w] and whose depth texture stores z/w directly); the
+ * WebGL2 lane keeps GL clip space and its shader remaps. Either
+ * way the stored depth and the shader's receiver depth agree,
+ * and receivers closer than `near` / beyond `far` compare lit.
+ */
+export function pointShadowFaceVPs(position, near, far, remapDepth) {
+    const proj = matPerspective(Math.PI / 2, 1, near, far);
+    if (remapDepth) {
+        // z' = 0.5*z + 0.5*w (row 2 of the projection).
+        proj[10] = proj[10] * 0.5 + proj[11] * 0.5;
+        proj[14] = proj[14] * 0.5 + proj[15] * 0.5;
+    }
+    return POINT_SHADOW_FACES.map(({ dir, up }) => matMul(proj, matLookAt([position[0], position[1], position[2]], [position[0] + dir[0], position[1] + dir[1], position[2] + dir[2]], [up[0], up[1], up[2]])));
+}
+/**
+ * Pack point-shadow face VPs into the CSM uniform layout (136
+ * floats): the fragment shaders read `cascadeVP[face]` exactly
+ * like a cascade, so no new binding is needed on either lane.
+ */
+export function packPointShadowUniforms(scene, remapDepth) {
+    const u = new Float32Array(136);
+    const shadow = resolvePointShadow(scene);
+    if (!shadow || !scene.light)
+        return u;
+    const vps = pointShadowFaceVPs(scene.light.position, shadow.near, shadow.far, remapDepth);
+    for (let i = 0; i < 6; i++)
+        u.set(vps[i].subarray(0, 16), 16 + i * 16);
+    u[131] = 1 / shadow.mapSize;
+    return u;
+}
+/** Meshes that cast into a shadow map (CSM and point, #250).
+ *  Triangles by default, lines never, BLEND never (writes no
+ *  depth, #261), opt-out per mesh.
+ */
+export function shadowCasters(scene) {
+    return scene.meshes.filter((m) => !m.lines && m.castShadow !== false && !resolveAlphaMode(m.material).blend);
+}
+/**
+ * The six depth passes a scene needs this frame, whichever shadow
+ * system owns the layers: CSM cascades (`combined`/`pbr`) or
+ * point-light cube faces (`lit`/`gi`, #250). Null = no shadow
+ * passes. Recomputed per frame, so a moving light's shadow map
+ * tracks it with no invalidation bookkeeping.
+ */
+export function shadowPlan(scene, remapDepth) {
+    if (scene.csm)
+        return {
+            vps: scene.csm.cascadeVPs,
+            resolution: scene.csm.resolution ?? 512,
+            casters: shadowCasters(scene),
+        };
+    const shadow = resolvePointShadow(scene);
+    if (!shadow || !scene.light)
+        return null;
+    return {
+        vps: pointShadowFaceVPs(scene.light.position, shadow.near, shadow.far, remapDepth),
+        resolution: shadow.mapSize,
+        casters: shadowCasters(scene),
+    };
+}
 class WebGL2Renderer {
     backend = "webgl2";
     format = "rgba8unorm";
@@ -1787,6 +1980,8 @@ class WebGL2Renderer {
             "uOcclusionStrength",
             "uAlphaMode",
             "uAlphaCutoff",
+            "uShadowParams",
+            "uReceiveShadow",
         ])
             this.uniforms.set(name, gl.getUniformLocation(prog, name));
         for (let i = 0; i < 6; i++) {
@@ -1966,8 +2161,9 @@ void main() {
         const gl = this.gl;
         const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
         let shadowTriangles = 0;
-        if (scene.csm) {
-            const res = scene.csm.resolution ?? 512;
+        const plan = shadowPlan(scene, false);
+        if (plan) {
+            const res = plan.resolution;
             this.ensureShadowMaps(res);
             gl.useProgram(this.depthProgram);
             gl.enable(gl.DEPTH_TEST);
@@ -1975,15 +2171,11 @@ void main() {
             for (let ci = 0; ci < 6; ci++) {
                 gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowMaps[ci].fbo);
                 gl.clear(gl.DEPTH_BUFFER_BIT);
-                gl.uniformMatrix4fv(this.depthUniforms.get("uShadowVP"), false, scene.csm.cascadeVPs[ci]);
-                for (const mesh of scene.meshes) {
-                    if (mesh.lines)
-                        continue;
-                    // #261: BLEND writes no depth; MASK uses the same cull
-                    // state as the main pass.
+                gl.uniformMatrix4fv(this.depthUniforms.get("uShadowVP"), false, plan.vps[ci]);
+                for (const mesh of plan.casters) {
+                    // #261: MASK uses the same cull state as the main pass
+                    // (BLEND/lines/castShadow:false already out via casters).
                     const alpha = resolveAlphaMode(mesh.material);
-                    if (alpha.blend)
-                        continue;
                     if (alpha.cull === "none")
                         gl.disable(gl.CULL_FACE);
                     else {
@@ -2031,7 +2223,13 @@ void main() {
         // immediate, so there are no buffers to pool — this only avoids
         // redundant packing).
         const framePbr = scene.pbr ? packPBRUniforms(scene.pbr) : null;
-        const frameCsm = scene.csm ? packCSMUniforms(scene.csm) : null;
+        // CSM cascades or point-shadow cube faces (#250) share the
+        // six layers and this uniform block; pack whichever owns them.
+        const frameShadow = plan
+            ? scene.csm
+                ? packCSMUniforms(scene.csm)
+                : packPointShadowUniforms(scene, false)
+            : null;
         let triangles = 0;
         // #261: opaque/MASK first, BLEND second (no depth write, alpha
         // blend) — stable scene order within each pass.
@@ -2072,6 +2270,8 @@ void main() {
             gl.uniform3fv(loc("uEmissive"), u.subarray(48, 51));
             gl.uniform1f(loc("uMetalness"), u[88]);
             gl.uniform1f(loc("uUseFace"), u[89]);
+            gl.uniform4fv(loc("uShadowParams"), u.subarray(108, 112));
+            gl.uniform1f(loc("uReceiveShadow"), u[106]);
             if (scene.pbr && framePbr) {
                 const pb = framePbr;
                 for (let i = 0; i < 8; i++) {
@@ -2105,8 +2305,8 @@ void main() {
             // same unit -> GL_INVALID_OPERATION on every draw. Always assign.
             for (let i = 0; i < 6; i++)
                 gl.uniform1i(loc(`uShadowMaps[${i}]`), 1 + i);
-            if (scene.csm && frameCsm) {
-                const c = frameCsm;
+            if (plan && frameShadow) {
+                const c = frameShadow;
                 gl.uniformMatrix4fv(loc("uShadowView"), false, c.subarray(0, 16));
                 for (let i = 0; i < 6; i++) {
                     gl.uniformMatrix4fv(loc(`uShadowVPs[${i}]`), false, c.subarray(16 + i * 16, 32 + i * 16));
@@ -2202,7 +2402,7 @@ void main() {
         this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
         this.presentCount++;
         return {
-            drawCalls: scene.meshes.length + (scene.csm ? 6 : 0),
+            drawCalls: scene.meshes.length + (plan ? 6 : 0),
             triangles: triangles + shadowTriangles,
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles,
@@ -2292,6 +2492,10 @@ class WebGPURenderer {
     depthTexGroup1Layout;
     shadowTex;
     shadowRes = 0;
+    // Bumped when shadowTex is recreated (resolution change): pooled
+    // bind groups hold a view of the old texture, so the bind key
+    // must change or receivers sample stale depth (#250/#257).
+    shadowTexGen = 0;
     dummyShadow;
     aoLayout;
     buffers = new WeakMap();
@@ -2854,10 +3058,12 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
         const encoder = this.device.createCommandEncoder();
         let shadowTriangles = 0;
-        if (scene.csm) {
-            const res = scene.csm.resolution ?? 512;
+        const plan = shadowPlan(scene, true);
+        if (plan) {
+            const res = plan.resolution;
             if (this.shadowRes !== res || !this.shadowTex) {
                 this.shadowRes = res;
+                this.shadowTexGen++;
                 this.shadowTex = this.device.createTexture({
                     size: [res, res, 6],
                     format: "depth24plus",
@@ -2879,18 +3085,17 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                     },
                 });
                 pass.setPipeline(this.depthPipeline);
-                for (const mesh of scene.meshes) {
-                    if (mesh.lines)
-                        continue;
-                    // #261: BLEND writes no depth; MASK with UVs uses the tex
-                    // depth pipeline (discard below cutoff).
+                for (const mesh of plan.casters) {
+                    // #261: MASK with UVs uses the tex depth pipeline
+                    // (discard below cutoff); BLEND/lines/castShadow:false
+                    // are already out via casters. plan.vps is CSM cascades
+                    // or point-shadow cube faces (#250), whichever owns the
+                    // layers — scene.csm is undefined in the point case.
                     const alpha = resolveAlphaMode(mesh.material);
-                    if (alpha.blend)
-                        continue;
                     const { vbo, ibo, uvb } = this.bufferFor(mesh.geometry, mesh.dynamic);
                     const useTex = !!(uvb && mesh.material?.textures?.baseColor);
                     const data = new Float32Array(36);
-                    data.set(scene.csm.cascadeVPs[ci].subarray(0, 16), 0);
+                    data.set(plan.vps[ci].subarray(0, 16), 0);
                     data.set((mesh.model ?? IDENTITY).subarray(0, 16), 16);
                     data[32] = alpha.mode === "MASK" ? 1 : 0;
                     data[33] = alpha.cutoff;
@@ -2958,7 +3163,12 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         // Scene-level resources are computed once per frame, not per
         // draw (#257): CSM/PBR blocks are identical for every mesh, and
         // env/GI/shadow views + the shadow sampler are frame constants.
-        const csmData = packCSMUniforms(scene.csm);
+        // Binding 3 carries CSM cascades or point-shadow cube faces
+        // (#250) in the same 136-float layout; hashing the packed
+        // block keys the pool, so a moving point light re-keys it.
+        const csmData = scene.csm
+            ? packCSMUniforms(scene.csm)
+            : packPointShadowUniforms(scene, true);
         const pbrData = packPBRUniforms(scene.pbr);
         const csmHash = csmData ? hashFloats(csmData) : "none";
         const pbrHash = pbrData ? hashFloats(pbrData) : "none";
@@ -2966,7 +3176,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             dimension: "cube",
         });
         const giView = this.giTexture(scene.gi).createView();
-        const shadowView = (scene.csm && this.shadowTex ? this.shadowTex : this.dummyShadow).createView({ dimension: "2d-array" });
+        const shadowView = (plan && this.shadowTex ? this.shadowTex : this.dummyShadow).createView({ dimension: "2d-array" });
         const shadowSampler = this.device.createSampler({});
         this.frameAllocations++; // one shared shadow sampler per frame
         const sharedCsmBuffer = (() => {
@@ -2996,7 +3206,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         for (const mesh of orderedMeshes) {
             const uniforms = packSubmissionUniforms(scene, mesh);
             const mainHash = hashFloats(uniforms);
-            const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}`;
+            const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|${this.shadowTexGen}`;
             let bindGroup = this.bindGroupPool.get(bindKey);
             if (!bindGroup) {
                 let uniformBuffer = this.uniformPool.get(`main:${mainHash}`);
@@ -3097,7 +3307,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             aoPass.end();
             triangles += 1;
         }
-        return { encoder, triangles: triangles + shadowTriangles };
+        return { encoder, triangles: triangles + shadowTriangles, plan };
     }
     render(scene) {
         this.lastScene = scene;
@@ -3156,7 +3366,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 this.lastError = String(e instanceof Error ? e.message : e);
             }
         }
-        const { encoder, triangles } = this.draw(scene, presentTarget ?? this.frameTex);
+        const { encoder, triangles, plan } = this.draw(scene, presentTarget ?? this.frameTex);
         // Capture validation errors without overlapping scopes: push/pop
         // are fire-and-forget, and a second push while a previous pop is
         // still pending makes Dawn report "Instance dropped in
@@ -3183,13 +3393,13 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         if (presentTarget)
             this.presentCount++;
         return {
-            drawCalls: scene.meshes.length + (scene.csm ? 6 : 0) + (scene.ssao ? 1 : 0),
+            drawCalls: scene.meshes.length + (plan ? 6 : 0) + (scene.ssao ? 1 : 0),
             triangles,
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles -
                 (scene.ssao ? 1 : 0) -
-                (scene.csm
-                    ? scene.meshes.reduce((a, m) => a + (m.lines ? 0 : m.geometry.indices.length / 3), 0) * 6
+                (plan
+                    ? plan.casters.reduce((a, m) => a + m.geometry.indices.length / 3, 0) * 6
                     : 0),
             presented: presentTarget !== null,
         };

@@ -2,8 +2,8 @@ name: Capacitor Android gate
 # #196 (M5-3): one apps/web build wrapped in Capacitor 9 for Android
 # (ADR-006). Per-PR proof: stage the exact www tree, generate/sync the
 # Android project, build a debug APK, run the phone-lane headless
-# proof (scripts/capacitor-check.mjs — 390x844 DPR 2 touch, __lumen
-# counters + touch + __lumenPython), then boot an emulator, install
+# proof (scripts/capacitor-check.mjs — 390x844 DPR 2 touch, __candela
+# counters + touch + __candelaPython), then boot an emulator, install
 # the APK, and assert frames via gfxinfo. Emulator is availability +
 # regression (SwiftShader), not a perf gate — same stance as
 # android-nightly.yml.

@@ -47,7 +47,7 @@ export function checkDemo(rel, text) {
   if (!/from\s+['"]\.\/engine\.js['"]/.test(text)) {
     failures.push(`${rel} does not import ./engine.js`);
   }
-  if (text.includes('_LumenPhysics') &&
+  if (text.includes('_CandelaPhysics') &&
       !text.includes('createPhysicsBackend')) {
     failures.push(`${rel} embeds Python prelude without Rapier backend (#217)`);
   }

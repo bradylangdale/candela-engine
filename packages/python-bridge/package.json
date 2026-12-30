@@ -1,5 +1,5 @@
 {
-  "name": "@lumen/python-bridge",
+  "name": "@candela/python-bridge",
   "version": "0.0.0",
   "private": true,
   "type": "module",

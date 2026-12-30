@@ -7,7 +7,7 @@ import {
   type OverlayElement,
   parsePythonError,
 } from "./reload";
-import { buildWorkerSource, LUMEN_PYTHON_PRELUDE } from "./worker-source";
+import { buildWorkerSource, CANDELA_PYTHON_PRELUDE } from "./worker-source";
 
 // Two script versions run in sequence headless (python3, same semantics
 // as the Pyodide worker). V1 registers an animate handler + input
@@ -15,34 +15,34 @@ import { buildWorkerSource, LUMEN_PYTHON_PRELUDE } from "./worker-source";
 // reload only V2's handler may fire — no duplicates.
 const V1 = `
 fired = []
-lumen.animate(lambda dt: fired.append("v1"))
-lumen.input.on("ping", lambda p: fired.append("v1-input"))
+candela.animate(lambda dt: fired.append("v1"))
+candela.input.on("ping", lambda p: fired.append("v1-input"))
 `;
 const V2 = `
 fired2 = []
-lumen.animate(lambda dt: fired2.append("v2"))
-lumen.input.on("ping", lambda p: fired2.append("v2-input"))
+candela.animate(lambda dt: fired2.append("v2"))
+candela.input.on("ping", lambda p: fired2.append("v2-input"))
 `;
 const SCENARIO = `
 import json
 report = {}
 exec(V1)
-lumen._tick(1/60)
+candela._tick(1/60)
 report["after_v1_tick"] = list(fired)
-report["v1_input"] = lumen.input.emit("ping")
-lumen._clear_handlers()
+report["v1_input"] = candela.input.emit("ping")
+candela._clear_handlers()
 exec(V2)
-lumen._tick(1/60)
+candela._tick(1/60)
 report["after_v2_tick"] = list(fired2)
 report["v1_still_firing"] = list(fired)
-report["v2_input"] = lumen.input.emit("ping")
+report["v2_input"] = candela.input.emit("ping")
 report["v1_input_after"] = list(fired)
 print(json.dumps(report))
 `;
 
 describe("hot reload (#178)", () => {
   it("prelude exposes _clear_handlers and worker handles clear-handlers", () => {
-    expect(LUMEN_PYTHON_PRELUDE).toContain("_clear_handlers");
+    expect(CANDELA_PYTHON_PRELUDE).toContain("_clear_handlers");
     expect(buildWorkerSource()).toContain("clear-handlers");
   });
 
@@ -52,7 +52,7 @@ describe("hot reload (#178)", () => {
       [
         "-c",
         `V1=${JSON.stringify(V1)}\nV2=${JSON.stringify(V2)}\n` +
-          LUMEN_PYTHON_PRELUDE +
+          CANDELA_PYTHON_PRELUDE +
           SCENARIO,
       ],
       { encoding: "utf8" },

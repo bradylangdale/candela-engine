@@ -13,16 +13,16 @@
      as a GPUTexture aspect:'cube' with textureSampleLevel by
      roughness) and ?face=+X/-X/+Y/-Y/+Z/-Z (straight-on single-face
      view for the 6-face colour check).
-     Debug contract: window.__lumen = { frame, drawCalls: 1,
+     Debug contract: window.__candela = { frame, drawCalls: 1,
      triangles: 12, ok, glError, roughness, mipLevels } after each
-     frame; window.__lumenFrame increments per frame;
-     window.__lumenSample() returns { w, h, px } pixel readback of the
+     frame; window.__candelaFrame increments per frame;
+     window.__candelaSample() returns { w, h, px } pixel readback of the
      current view (WebGL2 readPixels / WebGPU copyTextureToBuffer). -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lumen M2 — IBL cube demo (#142)</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Candela M2 — IBL cube demo (#142)</title>
 <style>body{font:14px/1.5 system-ui;margin:2rem;background:#0d1117;color:#e6edf3}pre{background:#161b22;color:#e6edf3;padding:1rem;border-radius:8px;white-space:pre-wrap;word-break:break-word}canvas{display:block;background:#000}.site-header,.site-footer{border:1px solid #30363d;border-radius:8px;padding:.6rem 1rem;margin:1rem 0;background:#161b22}.site-header a,.site-footer a{color:#58a6ff}</style></head>
 <body>
-<header class="site-header"><a href="https://bradylangdale.github.io/lumen-engine/">Lumen Engine</a> &middot; <a href="https://bradylangdale.github.io/lumen-engine/demos/">Demos</a></header>
-<h1>Lumen M2 — IBL cube (prefiltered mip chain)</h1>
+<header class="site-header"><a href="https://bradylangdale.github.io/candela-engine/">Candela Engine</a> &middot; <a href="https://bradylangdale.github.io/candela-engine/demos/">Demos</a></header>
+<h1>Candela M2 — IBL cube (prefiltered mip chain)</h1>
 <p>One cube, per-face colors, lit only by the in-page prefiltered cube
 texture. Try <code>?rough=0.05</code> (glossy, sharp mip) vs
 <code>?rough=0.9</code> (rough, blurred mip). <code>?api=webgpu</code>
@@ -40,9 +40,9 @@ const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 const faceParam = params.get('face');
 const faceView = FACE_NORMALS[faceParam] ? faceParam : null;
 try {
-  window.__lumenInit = 'adapter';
+  window.__candelaInit = 'adapter';
   const renderer = await createEngineRenderer(document.querySelector('#gl'), { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
-  window.__lumenInit = 'ready';
+  window.__candelaInit = 'ready';
   const { eye, vp } = fixedCameraMatrices(faceView);
   const scene = { meshes: [{ geometry: cubeGeometry(0.5) }], viewProj: vp,
     cameraPosition: eye, shading: 'ibl', envChain: buildEnvChain(), roughness };
@@ -50,20 +50,20 @@ try {
   const render = () => {
     const stats = renderer.render(scene);
     frame++;
-    window.__lumenFrame = frame;
-    window.__lumen = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
+    window.__candelaFrame = frame;
+    window.__candela = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
       presented: stats.presented, presentCount: renderer.presentCount,
       ok: renderer.error() === null, glError: renderer.error(), roughness,
       mipLevels: LEVELS.length, api };
     requestAnimationFrame(render);
   };
-  window.__lumenSample = () => renderer.sample();
+  window.__candelaSample = () => renderer.sample();
   render();
   log('READY ibl roughness=' + roughness + ' mipLevels=' + LEVELS.length);
 } catch (e) {
-  window.__lumen = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
+  window.__candela = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
     glError: String(e?.message ?? e), roughness, mipLevels: 0, api,
-    initError: true, init: window.__lumenInit ?? 'adapter' };
+    initError: true, init: window.__candelaInit ?? 'adapter' };
   log('FAILED: ' + (e?.message ?? e));
 }
 </script>
