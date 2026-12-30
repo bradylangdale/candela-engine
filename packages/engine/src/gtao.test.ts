@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  bilateralWeight,
   GTAO_BIAS,
   GTAO_DIRECTIONS,
   GTAO_INTENSITY,
   GTAO_RADIUS,
   GTAO_RINGS,
-  bilateralWeight,
   gtaoAmbient,
   gtaoCurve,
   gtaoDirections,
@@ -81,22 +81,25 @@ describe("#314 GTAO — horizon integration reference", () => {
 
   it("bilateral weight is a depth x luminance Gaussian", () => {
     expect(bilateralWeight(0, 0, 0.01, 0.1)).toBe(1);
-    expect(bilateralWeight(0.01, 0, 0.01, 0.1)).toBeCloseTo(
-      Math.exp(-0.5),
-      6,
-    );
-    expect(bilateralWeight(0, 0.1, 0.01, 0.1)).toBeCloseTo(
-      Math.exp(-0.5),
-      6,
-    );
+    expect(bilateralWeight(0.01, 0, 0.01, 0.1)).toBeCloseTo(Math.exp(-0.5), 6);
+    expect(bilateralWeight(0, 0.1, 0.01, 0.1)).toBeCloseTo(Math.exp(-0.5), 6);
     expect(bilateralWeight(1, 1, 0.01, 0.1)).toBeLessThan(1e-10);
     expect(() => bilateralWeight(0, 0, 0, 0.1)).toThrow("sigmas must be > 0");
   });
 
   it("half-res scale halves each axis, full-res is identity", () => {
-    expect(gtaoHalfResScale(480, 480, true)).toEqual({ width: 240, height: 240 });
-    expect(gtaoHalfResScale(481, 333, true)).toEqual({ width: 240, height: 166 });
-    expect(gtaoHalfResScale(480, 480, false)).toEqual({ width: 480, height: 480 });
+    expect(gtaoHalfResScale(480, 480, true)).toEqual({
+      width: 240,
+      height: 240,
+    });
+    expect(gtaoHalfResScale(481, 333, true)).toEqual({
+      width: 240,
+      height: 166,
+    });
+    expect(gtaoHalfResScale(480, 480, false)).toEqual({
+      width: 480,
+      height: 480,
+    });
     expect(gtaoHalfResScale(1, 1, true)).toEqual({ width: 1, height: 1 });
     expect(() => gtaoHalfResScale(0, 10, true)).toThrow("must be > 0");
   });

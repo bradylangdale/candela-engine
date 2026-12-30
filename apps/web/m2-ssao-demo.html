@@ -38,8 +38,11 @@ try {
     meshes: [{ geometry: cubeGeometry(0.5) }, { geometry: groundGeometry() }],
     viewProj: vp, cameraPosition: eye, shading: 'unlit',
     // #314: GTAO horizon integration, both lanes (WebGL2 FBO pass).
+    // multiBounce off here: on the white ground (albedo 1) the bounce
+    // term returns ambient to ~1 and erases contact darkening; the
+    // bounce curve itself is unit-tested in gtao.test.ts.
     gtao: { invProj: invert(proj), proj,
-      radius: GTAO_RADIUS, bias: GTAO_BIAS, intensity: GTAO_INTENSITY },
+      radius: GTAO_RADIUS, bias: GTAO_BIAS, intensity: GTAO_INTENSITY, multiBounce: false },
   };
   window.__candelaGTAOProof = { api, aoPass: true, directions: GTAO_DIRECTIONS,
     radius: GTAO_RADIUS, intensity: GTAO_INTENSITY };

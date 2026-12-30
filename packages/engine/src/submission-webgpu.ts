@@ -1024,13 +1024,21 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             {
               view: target.createView(),
               loadOp: "clear",
-              clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+              clearValue: {
+                r: clear[0],
+                g: clear[1],
+                b: clear[2],
+                a: clear[3],
+              },
               storeOp: "store",
             },
           ],
         });
         aoPass.setPipeline(this.aoPipeline);
-        aoPass.setBindGroup(0, aoBind(this.canvas.width, this.canvas.height, 0));
+        aoPass.setBindGroup(
+          0,
+          aoBind(this.canvas.width, this.canvas.height, 0),
+        );
         aoPass.draw(3);
         aoPass.end();
         triangles += 1;
@@ -1063,7 +1071,12 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             {
               view: target.createView(),
               loadOp: "clear",
-              clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+              clearValue: {
+                r: clear[0],
+                g: clear[1],
+                b: clear[2],
+                a: clear[3],
+              },
               storeOp: "store",
             },
           ],
@@ -1192,9 +1205,12 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       this.device.queue.submit([encoder.finish()]);
     }
     if (presentTarget) this.presentCount++;
-    const aoDraws = (scene.gtao ?? scene.ssao)
-      ? (scene.gtao ?? scene.ssao)!.halfRes ? 2 : 1
-      : 0;
+    const aoDraws =
+      (scene.gtao ?? scene.ssao)
+        ? (scene.gtao ?? scene.ssao)!.halfRes
+          ? 2
+          : 1
+        : 0;
     return {
       drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
       triangles,

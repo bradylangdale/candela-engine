@@ -1324,12 +1324,15 @@ fn reconstruct(uv: vec2f) -> vec3f {
       var suv = vec2(clip.xy / clip.w * 0.5 + 0.5);
       suv.y = 1.0 - suv.y;
       if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
+      let expected = clip.z / clip.w * 0.5 + 0.5;
       let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
-      if (sampled < depth - ao.bias) {
+      if (sampled < expected - ao.bias) {
         let sampleView = reconstruct(suv);
-        let ratio = (sampleView.z - samplePos.z) / dist;
+        let ratio = length(sampleView - samplePos) / dist;
         maxRatio = max(maxRatio, ratio); } }
-    let horizon = atan(maxRatio, 1.0);
+    // Scale the horizon: depth differences at this scene scale are small,
+  // so a wall hit must read as steep to darken a contact point.
+  let horizon = clamp(atan(maxRatio) * 4.0, 0.0, 3.14159265 / 2.0);
     ambient += cos(clamp(horizon, 0.0, 3.14159265 / 2.0)); }
   ambient /= 16.0;
   // Multi-bounce: bounce albedo from colour luminance.
@@ -1756,7 +1759,7 @@ uniform sampler2D uDepthTex; uniform sampler2D uColorTex;
 out vec4 fragColor;
 vec3 reconstruct(vec2 uv) {
   float depth = texture(uDepthTex, uv).r;
-  vec3 ndc = vec3(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0), depth * 2.0 - 1.0);
+  vec3 ndc = vec3(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0, depth * 2.0 - 1.0);
   vec4 vp = uInvVP * vec4(ndc, 1.0);
   return vp.xyz / vp.w; }
 void main() {
@@ -1784,11 +1787,12 @@ void main() {
       if (clip.w <= 0.0001) continue;
       vec2 suv = clip.xy / clip.w * 0.5 + 0.5; // WebGL UV origin is bottom-left: no flip
       if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
+      float expected = clip.z / clip.w * 0.5 + 0.5;
       float sampled = texture(uDepthTex, suv).r;
-      if (sampled < depth - uBias) {
+      if (sampled < expected - uBias) {
         vec3 sampleView = reconstruct(suv);
-        maxRatio = max(maxRatio, (sampleView.z - samplePos.z) / dist); } }
-    ambient += cos(clamp(atan(maxRatio), 0.0, 3.14159265 / 2.0)); }
+        maxRatio = max(maxRatio, length(sampleView - samplePos) / dist); } }
+    ambient += cos(clamp(atan(maxRatio) * 4.0, 0.0, 3.14159265 / 2.0)); } // horizon scaled x4: see WGSL
   ambient /= 16.0;
   float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
   if (uMultiBounce > 0.5) {
@@ -1796,11 +1800,10 @@ void main() {
   ambient = clamp(ambient, 0.0, 1.0);
   float factor = 1.0 - (1.0 - ambient * ambient) * uIntensity;
   if (uMode > 0.5) { fragColor = vec4(factor, 0.0, 0.0, 1.0); return; }
-  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
-    vec2(0.06711056, 0.00583715))));
-  fragColor = vec4(vec3(ambient), 1.0); }`;
+  fragColor = vec4(color * factor, 1.0); }`;
 /** WebGL2 half-res bilateral upsample (GLSL, #314): mirror of
- *  UPSAMPLE_WGSL. */
+ *  UPSAMPLE_WGSL.
+ */
 export const UPSAMPLE_FRAG = `#version 300 es
 precision highp float;
 uniform vec2 uResolution; uniform vec2 uHalfTexel;
@@ -2295,7 +2298,6 @@ void main() {
         const depthTex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, depthTex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
-        console.log('depth texImage err', gl.getError(), 'tex', !!depthTex);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -2304,7 +2306,6 @@ void main() {
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
-        console.log('sceneFBO status', gl.checkFramebufferStatus(gl.FRAMEBUFFER), 'depthTex', !!depthTex);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         this.sceneFBO = { tex, depthTex, fbo, w, h };
         return this.sceneFBO;
@@ -2712,13 +2713,6 @@ void main() {
         gl.disable(gl.BLEND);
         gl.depthMask(true);
         gl.disable(gl.CULL_FACE);
-        if (fbo) {
-            const px = new Uint8Array(4);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fbo);
-            gl.readPixels(240, 240, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-            console.log('colour readPixels centre', px[0], px[1], px[2], px[3], 'err', gl.getError());
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        }
         let aoDraws = 0;
         if (gtao && fbo) {
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -3740,7 +3734,12 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                         {
                             view: target.createView(),
                             loadOp: "clear",
-                            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+                            clearValue: {
+                                r: clear[0],
+                                g: clear[1],
+                                b: clear[2],
+                                a: clear[3],
+                            },
                             storeOp: "store",
                         },
                     ],
@@ -3780,7 +3779,12 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                         {
                             view: target.createView(),
                             loadOp: "clear",
-                            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+                            clearValue: {
+                                r: clear[0],
+                                g: clear[1],
+                                b: clear[2],
+                                a: clear[3],
+                            },
                             storeOp: "store",
                         },
                     ],
@@ -3903,7 +3907,9 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         if (presentTarget)
             this.presentCount++;
         const aoDraws = (scene.gtao ?? scene.ssao)
-            ? (scene.gtao ?? scene.ssao).halfRes ? 2 : 1
+            ? (scene.gtao ?? scene.ssao).halfRes
+                ? 2
+                : 1
             : 0;
         return {
             drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
