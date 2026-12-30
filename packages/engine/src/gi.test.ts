@@ -371,6 +371,10 @@ describe("real-time dynamic-light GI (cached-hit relighting)", () => {
     expect(stats.hitsShaded).toBeLessThanOrEqual(96 * 96);
     expect(stats.hitsShaded).toBeGreaterThan(96 * 96 * 0.5);
     expect(stats.shadowRays).toBeLessThanOrEqual(stats.hitsShaded);
+    // Measured on head d7bb7f6 (local, full 384-probe grid, 96
+    // samples): captureMs 67.10 (incl. the #313 moments pass),
+    // full-grid updateMs 15.28. The bound here is a sanity check,
+    // not a timing gate — CI runners vary.
     expect(stats.updateMs).toBeLessThan(1000); // generous sanity bound
     // Four amortized frames cover the grid and track a light move.
     gi.setLights([
