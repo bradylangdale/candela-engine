@@ -4682,9 +4682,7 @@ export function createGIProbeGrid(input) {
             binSumSq.fill(0);
             for (let s = 0; s < samples; s++) {
                 const hit = probe * samples + s;
-                const dist = hitBox[hit] < 0
-                    ? horizon
-                    : Math.min(hitDist[hit], horizon);
+                const dist = hitBox[hit] < 0 ? horizon : Math.min(hitDist[hit], horizon);
                 for (let axis = 0; axis < 3; axis++) {
                     const c = dirs[s * 3 + axis];
                     const bin = axis * 2 + (c > 0 ? 1 : 0);
@@ -4701,9 +4699,7 @@ export function createGIProbeGrid(input) {
                     const bin = axis * 2 + sign;
                     const weight = binWeight[bin];
                     const mean = weight > 0 ? binSum[bin] / weight : horizon;
-                    const variance = weight > 0
-                        ? Math.max(0, binSumSq[bin] / weight - mean * mean)
-                        : 0;
+                    const variance = weight > 0 ? Math.max(0, binSumSq[bin] / weight - mean * mean) : 0;
                     visibility[probe * 9 + bin] = mean;
                     pairVariance += variance / 2;
                 }

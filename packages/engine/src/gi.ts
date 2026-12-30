@@ -634,9 +634,8 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
       binSumSq.fill(0);
       for (let s = 0; s < samples; s++) {
         const hit = probe * samples + s;
-        const dist = hitBox[hit]! < 0
-          ? horizon
-          : Math.min(hitDist[hit]!, horizon);
+        const dist =
+          hitBox[hit]! < 0 ? horizon : Math.min(hitDist[hit]!, horizon);
         for (let axis = 0; axis < 3; axis++) {
           const c = dirs[s * 3 + axis]!;
           const bin = axis * 2 + (c > 0 ? 1 : 0);
@@ -653,9 +652,8 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
           const bin = axis * 2 + sign;
           const weight = binWeight[bin]!;
           const mean = weight > 0 ? binSum[bin]! / weight : horizon;
-          const variance = weight > 0
-            ? Math.max(0, binSumSq[bin]! / weight - mean * mean)
-            : 0;
+          const variance =
+            weight > 0 ? Math.max(0, binSumSq[bin]! / weight - mean * mean) : 0;
           visibility[probe * 9 + bin] = mean;
           pairVariance += variance / 2;
         }
@@ -702,8 +700,7 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
         sum += w;
       }
       if (sum > 1e-9)
-        for (let c = 0; c < 8; c++)
-          hitCornerW[hit * 8 + c] = folded[c]! / sum;
+        for (let c = 0; c < 8; c++) hitCornerW[hit * 8 + c] = folded[c]! / sum;
     }
     stats.solidHits = solid;
     stats.captureMs = giNow() - t0;
@@ -1199,9 +1196,10 @@ export function sampleGIProbeGrid(
   for (let c = 0; c < 8; c++) {
     // Renormalize visibility weights; every corner occluded
     // (sum ~ 0) falls back to plain trilinear, never black.
-    const w = weightSum > 1e-9
-      ? (cornerWeights[c] ?? 0) / weightSum
-      : (rawWeights[c] ?? 0);
+    const w =
+      weightSum > 1e-9
+        ? (cornerWeights[c] ?? 0) / weightSum
+        : (rawWeights[c] ?? 0);
     if (w === 0) continue;
     const index = cornerIndex[c] ?? 0;
     for (let i = 0; i < 27; i++)
