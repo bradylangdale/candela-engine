@@ -21,7 +21,8 @@ struct Uniforms {
   giOrigin: vec3f, giIntensity: f32,
   giSpacing: vec3f, giPad: f32,
   giDims: vec3f, occlusionStrength: f32,
-  alphaMode: f32, alphaCutoff: f32, pad2: vec2f,
+  alphaMode: f32, alphaCutoff: f32, receiveShadow: f32, pad2: f32,
+  shadowParams: vec4f, shadowParams2: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var envTex: texture_cube<f32>;
@@ -144,6 +145,38 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   }
   return max(irr, vec3f(0.0));
 }
+fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
+  // Cube shadow map (#250): six faces in the CSM depth array,
+  // face picked by dominant axis of (receiver - light); the face
+  // VPs ride in csm.cascadeVP. PCF4 diagonal taps like CSM.
+  // shadowParams = (enabled, bias, normalBias, texel);
+  // shadowParams2 = (near, far, -, -). Face VPs carry the
+  // [0,1] clip-z remap on this lane, so receiver depth is
+  // sClip.z / sClip.w directly; v flips because WebGPU texture
+  // v=0 is the top row while clip y is up.
+  if (u.shadowParams.x < 0.5 || u.receiveShadow < 0.5) { return 1.0; }
+  let pos = worldPos + n * u.shadowParams.z;
+  let dir = pos - u.lightPos;
+  let ad = abs(dir);
+  var face = 0;
+  if (ad.x >= ad.y && ad.x >= ad.z) { face = select(1, 0, dir.x > 0.0); }
+  else if (ad.y >= ad.z) { face = select(3, 2, dir.y > 0.0); }
+  else { face = select(5, 4, dir.z > 0.0); }
+  let sClip = csm.cascadeVP[face] * vec4f(pos, 1.0);
+  if (sClip.w <= 0.0) { return 1.0; }
+  let ndc = sClip.xyz / sClip.w;
+  if (ndc.z <= 0.0 || ndc.z >= 1.0) { return 1.0; }
+  let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let d = ndc.z;
+  let texel = u.shadowParams.w;
+  let bias = u.shadowParams.y;
+  var lit = 0.0;
+  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, -texel), face, 0));
+  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, -texel), face, 0));
+  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(-texel, texel), face, 0));
+  lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, texel), face, 0));
+  return lit * 0.25;
+}
 @fragment fn fs(in: VertexOut) -> @location(0) vec4f {
   // #261 alpha: MASK discards below cutoff (textured baseColor only);
   // BLEND passes texture alpha through to the framebuffer alpha.
@@ -165,8 +198,9 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     let v = normalize(u.cameraPos - in.worldPos);
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    rgb = base * (u.ambient + u.lightColor * diff * atten)
-        + u.lightColor * spec * atten;
+    let shadow = pointShadow(in.worldPos, n);
+    rgb = base * (u.ambient + u.lightColor * diff * atten * shadow)
+        + u.lightColor * spec * atten * shadow;
   } else if (u.mode > 4.5 && u.mode < 5.5) {
     // Textured material (#260): flags select which slots sample.
     // Factor-only meshes (flags 0) take the exact pre-#260 path.
@@ -339,9 +373,11 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     let v = normalize(u.cameraPos - in.worldPos);
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
-    rgb = base * (u.ambient + u.lightColor * diff * atten
+    // Direct term shadowed (#250); GI probe term unshadowed.
+    let shadow = pointShadow(in.worldPos, n);
+    rgb = base * (u.ambient + u.lightColor * diff * atten * shadow
         + u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265)
-        + u.lightColor * spec * atten;
+        + u.lightColor * spec * atten * shadow;
   } else if (u.mode > 1.5 && u.mode < 2.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
@@ -434,6 +470,7 @@ uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
 uniform float uLightRadius; uniform vec3 uEnvRadiance;
 uniform vec3 uFillPos; uniform vec3 uFillColor;
 uniform sampler2D uGiTex;
+uniform vec4 uShadowParams; uniform float uReceiveShadow;
 uniform vec3 uGiOrigin; uniform float uGiIntensity;
 uniform vec3 uGiSpacing; uniform vec3 uGiDims;
 out vec4 fragColor;
@@ -475,6 +512,44 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
           irr += w * basis[k] * texelFetch(uGiTex, ivec2(k, probe), 0).rgb;
       }
   return max(irr, vec3(0.0));
+}
+float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias);
+float pointShadow(vec3 worldPos, vec3 n) {
+  // Cube shadow map (#250), GLSL mirror of the WGSL pointShadow:
+  // six faces in the CSM shadow-map units, face by dominant axis,
+  // face VPs in uShadowVPs. GL clip space, so receiver depth is
+  // ndc.z * 0.5 + 0.5 and v needs no flip.
+  // uShadowParams = (enabled, bias, normalBias, texel).
+  if (uShadowParams.x < 0.5 || uReceiveShadow < 0.5) return 1.0;
+  vec3 pos = worldPos + n * uShadowParams.z;
+  vec3 dir = pos - uLightPos;
+  vec3 ad = abs(dir);
+  int face = 0;
+  if (ad.x >= ad.y && ad.x >= ad.z) face = dir.x > 0.0 ? 0 : 1;
+  else if (ad.y >= ad.z) face = dir.y > 0.0 ? 2 : 3;
+  else face = dir.z > 0.0 ? 4 : 5;
+  vec4 sClip = vec4(0.0);
+  if (face == 0) sClip = uShadowVPs[0] * vec4(pos, 1.0);
+  if (face == 1) sClip = uShadowVPs[1] * vec4(pos, 1.0);
+  if (face == 2) sClip = uShadowVPs[2] * vec4(pos, 1.0);
+  if (face == 3) sClip = uShadowVPs[3] * vec4(pos, 1.0);
+  if (face == 4) sClip = uShadowVPs[4] * vec4(pos, 1.0);
+  if (face == 5) sClip = uShadowVPs[5] * vec4(pos, 1.0);
+  if (sClip.w <= 0.0) return 1.0;
+  vec3 ndc = sClip.xyz / sClip.w;
+  if (ndc.z <= -1.0 || ndc.z >= 1.0) return 1.0;
+  vec2 suv = ndc.xy * 0.5 + 0.5;
+  float d = ndc.z * 0.5 + 0.5;
+  float texel = uShadowParams.w;
+  float bias = uShadowParams.y;
+  float lit = 0.0;
+  if (face == 0) lit = pcf4(uShadowMaps[0], suv, d, texel, bias) * 4.0;
+  if (face == 1) lit = pcf4(uShadowMaps[1], suv, d, texel, bias) * 4.0;
+  if (face == 2) lit = pcf4(uShadowMaps[2], suv, d, texel, bias) * 4.0;
+  if (face == 3) lit = pcf4(uShadowMaps[3], suv, d, texel, bias) * 4.0;
+  if (face == 4) lit = pcf4(uShadowMaps[4], suv, d, texel, bias) * 4.0;
+  if (face == 5) lit = pcf4(uShadowMaps[5], suv, d, texel, bias) * 4.0;
+  return lit * 0.25;
 }
 float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
   float lit = 0.0;
@@ -520,8 +595,9 @@ void main() {
     vec3 v = normalize(uCameraPos - vWorld);
     vec3 h = normalize(l + v);
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    rgb = base * (uAmbient + uLightColor * diff * atten)
-        + uLightColor * spec * atten;
+    float shadow = pointShadow(vWorld, n);
+    rgb = base * (uAmbient + uLightColor * diff * atten * shadow)
+        + uLightColor * spec * atten * shadow;
   } else if (uMode > 3.5 && uMode < 4.5) {
     vec3 n = normalize(vNormal);
     vec3 viewDir = normalize(vWorld - uCameraPos);
@@ -700,9 +776,10 @@ void main() {
     vec3 v = normalize(uCameraPos - vWorld);
     vec3 h = normalize(l + v);
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
-    rgb = base * (uAmbient + uLightColor * diff * atten
+    float shadow = pointShadow(vWorld, n);
+    rgb = base * (uAmbient + uLightColor * diff * atten * shadow
         + uGiIntensity * giIrradiance(vWorld, n) / 3.14159265)
-        + uLightColor * spec * atten;
+        + uLightColor * spec * atten * shadow;
   } else if (uMode > 1.5 && uMode < 2.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
