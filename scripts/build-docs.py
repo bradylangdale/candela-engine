@@ -101,6 +101,10 @@ DEMOS = [
      "M5 dynamic lighting + Python demo",
      "Editable Python script + Run/Re-run: spawn boxes and orbit the light from Python (#202).",
      "#202"),
+    ("apps/web/sponza-demo.html", "demos/sponza/index.html",
+     "Sponza: dynamic GI + physics",
+     "Intel Sponza CC-BY derivative rendered by the engine submission layer: dynamic GI from the shared proxy set, physics crates + joint contraption, staged loading (#265). Asset staged from the pinned sponza-derivative-v1 release at build time (#302).",
+     "#265"),
 ]
 
 EXPORT_RE = re.compile(
@@ -240,6 +244,72 @@ def copy_landing_assets(out):
     return problems
 
 
+def stage_sponza_asset():
+    """#302: stage the pinned sponza-derivative-v1 release into
+    apps/web/sponza/ (gitignored, 135 MB) so theme_demos() can copy it
+    next to the themed Sponza page. Idempotent — skip when already
+    staged (same staging as scripts/sponza-check.mjs). Deploy and CI
+    both run build-docs, so staging here delivers the asset on Pages
+    without a runtime fetch. Returns problem strings."""
+    import urllib.request
+    import zipfile
+
+    dst = ROOT / "apps" / "web" / "sponza"
+    if (dst / "sponza-derivative.gltf").exists():
+        return []
+    url = ("https://github.com/bradylangdale/candela-engine/releases/"
+           "download/sponza-derivative-v1/sponza-derivative.zip")
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        tmp = dst / "_download.zip"
+        urllib.request.urlretrieve(url, tmp)
+        with zipfile.ZipFile(tmp) as z:
+            z.extractall(dst)
+        tmp.unlink()
+        inner = dst / "sponza"
+        if inner.is_dir():
+            for p in inner.iterdir():
+                p.replace(dst / p.name)
+            inner.rmdir()
+    except Exception as e:
+        return [f"sponza asset staging failed: {e}"]
+    if not (dst / "sponza-derivative.gltf").exists():
+        return ["sponza asset staging: sponza-derivative.gltf missing after extract"]
+    return []
+
+
+def check_demo_registration():
+    """#302: a merged demo is not shipped until it is registered AND
+    listed. Every DEMOS entry must appear in apps/docs/demos.md (by
+    dest) and README.md (by source), and every demo link in either
+    listing must map back to a DEMOS entry — an unregistered or
+    unlisted demo fails --check instead of silently missing Pages."""
+    problems = []
+    demos_md = ROOT / "apps" / "docs" / "demos.md"
+    readme = ROOT / "README.md"
+    if not demos_md.exists():
+        return [f"demo listing missing: {demos_md.relative_to(ROOT)}"]
+    if not readme.exists():
+        return ["demo listing missing: README.md"]
+    md_text = demos_md.read_text()
+    readme_text = readme.read_text()
+    dests = {dest for _s, dest, _t, _d, _i in DEMOS}
+    srcs = {src for src, _d, _t, _desc, _i in DEMOS}
+    for src, dest, _t, _d, _i in DEMOS:
+        if dest not in md_text:
+            problems.append(f"demo unlisted in apps/docs/demos.md: {dest} ({src})")
+        if src not in readme_text:
+            problems.append(f"demo unlisted in README.md: {src} ({dest})")
+    for link in re.findall(r"\]\((\.\./demos/[^)]+)\)", md_text):
+        dest = link[len("../"):]
+        if dest not in dests:
+            problems.append(f"apps/docs/demos.md links unregistered demo: {dest}")
+    for link in re.findall(r"\]\(((?:apps/web|spikes)/[^)]+)\)", readme_text):
+        if link not in srcs:
+            problems.append(f"README.md links unregistered demo: {link}")
+    return problems
+
+
 def theme_demos(out):
     """Copy demo sources verbatim but themed: shared docs CSS + dark default."""
     problems = []
@@ -326,6 +396,18 @@ def theme_demos(out):
         # demo.html fetches suzanne.gltf (sibling fallback) when served
         # from the themed copy — copy the fixture next to it so the
         # loader resolves there too, not only from the repo root.
+        if src == "apps/web/sponza-demo.html":
+            # Sponza fetches 'sponza/sponza-derivative.gltf' relative to
+            # its own dir — copy the staged release tree alongside the
+            # themed copy (stage_sponza_asset() runs first in main()).
+            staged = ROOT / "apps" / "web" / "sponza"
+            if (staged / "sponza-derivative.gltf").exists():
+                shutil.copytree(staged, dpath.parent / "sponza",
+                                dirs_exist_ok=True)
+            else:
+                problems.append("sponza asset not staged: "
+                                 "apps/web/sponza/sponza-derivative.gltf "
+                                 "missing (run stage_sponza_asset)")
         if src == "apps/web/demo.html":
             for fixture_name in ("suzanne.gltf", "Suzanne.bin"):
                 src_fixture = ROOT / "packages/engine/fixtures" / fixture_name
@@ -475,9 +557,11 @@ def main(argv=None):
         return 1
 
     problems = []
+    problems += stage_sponza_asset()
     problems += copy_landing_assets(out)
     problems += theme_demos(out)
     problems += validate_site(out)
+    problems += check_demo_registration()
     problems += api_jsdoc_gaps()
 
     pages = len(list(out.rglob("*.html")))
