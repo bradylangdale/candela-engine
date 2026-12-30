@@ -96,9 +96,11 @@
       };
       const cube = albedoCube(engine);
       const meshes = BOXES.map((box) => boxMesh(engine, cube, box));
-      // Lamp fixture: vertical black rod straight from the shade
-      // top to the ceiling, directly above the light, moving with
-      // the orbit; ceiling plate rides at the rod's top. Mount,
+      // Lamp fixture, sized to the bulb (0.12 across): shade,
+      // rim, plate and rod are all bulb-scale, not oversized.
+      // Vertical black rod straight from the shade top to the
+      // ceiling, directly above the light, moving with the
+      // orbit; ceiling plate rides at the rod's top. Mount,
       // rod, shade and rim cast shadows (Brady: the fixture must
       // shadow like everything else — the shade darkens the
       // ceiling above it); only the bulb opts out, since it
@@ -123,21 +125,21 @@
         const p = settings.lightPosition;
         // Rod: shade top -> ceiling, plumb vertical at the
         // light's x/z. No fixed mount, no diagonal pivot.
-        const topY = p[1] + 0.24;
+        const topY = p[1] + 0.13;
         armLength = CEILING_Y - topY;
         armTop = [p[0], CEILING_Y, p[2]];
         arm.model = engine.multiply(
           engine.translation(p[0], (topY + CEILING_Y) / 2, p[2]),
-          engine.scale(0.035, armLength, 0.035));
+          engine.scale(0.018, armLength, 0.018));
         mount.model = engine.multiply(
-          engine.translation(p[0], CEILING_Y - 0.03, p[2]),
-          engine.scale(0.3, 0.06, 0.3));
+          engine.translation(p[0], CEILING_Y - 0.015, p[2]),
+          engine.scale(0.12, 0.03, 0.12));
         shade.model = engine.multiply(
-          engine.translation(p[0], p[1] + 0.16, p[2]),
-          engine.scale(0.26, 0.16, 0.26));
+          engine.translation(p[0], p[1] + 0.09, p[2]),
+          engine.scale(0.14, 0.08, 0.14));
         shadeRim.model = engine.multiply(
-          engine.translation(p[0], p[1] + 0.08, p[2]),
-          engine.scale(0.38, 0.045, 0.38));
+          engine.translation(p[0], p[1] + 0.05, p[2]),
+          engine.scale(0.17, 0.025, 0.17));
         bulb.model = engine.multiply(
           engine.translation(...p), engine.scale(0.12, 0.12, 0.12));
       };
@@ -221,7 +223,8 @@
           lightPosition: settings.lightPosition.map((v) => +v.toFixed(3)),
           lamp: { arm: 'vertical', armTop,
             armLength: +armLength.toFixed(3), castShadow: true,
-            ceilingPanel: false },
+            ceilingPanel: false, bulbSize: 0.12, shadeWidth: 0.14,
+            rimWidth: 0.17 },
           error: renderer.error(),
         };
         publishLanding('hero', state);

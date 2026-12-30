@@ -112,9 +112,13 @@ try {
       hero.lamp?.armLength > 0.1 &&
       hero.lamp?.armTop?.[1] === 3 &&
       Math.abs(hero.lamp.armTop[0] - hero.lightPosition[0]) < 0.01 &&
-      Math.abs(hero.lamp.armTop[2] - hero.lightPosition[2]) < 0.01,
+      Math.abs(hero.lamp.armTop[2] - hero.lightPosition[2]) < 0.01 &&
+      // Fixture sized to the bulb, not oversized (Brady).
+      hero.lamp?.shadeWidth <= hero.lamp?.bulbSize * 1.5 &&
+      hero.lamp?.rimWidth <= hero.lamp?.bulbSize * 1.5,
     `rod ${hero.lamp?.armLength} to ${hero.lamp?.armTop} ` +
-      `above light ${hero.lightPosition}`);
+      `above light ${hero.lightPosition}, shade ` +
+      `${hero.lamp?.shadeWidth} vs bulb ${hero.lamp?.bulbSize}`);
   const heroDrawsOn = hero.drawCalls;
   await page.click('[data-candela-hero] [data-shadow-toggle]');
   await page.waitForFunction(
