@@ -787,7 +787,9 @@ function legacyReadIndices(doc: any, buffers: any, idx: any) {
 }
 function parseGltfMesh(doc: any, buffers: any) {
   if (doc.asset?.version !== "2.0")
-    legacyGltfFail(`unsupported glTF version ${doc.asset?.version ?? "(missing)"}`);
+    legacyGltfFail(
+      `unsupported glTF version ${doc.asset?.version ?? "(missing)"}`,
+    );
   const scene = doc.scenes?.[doc.scene ?? 0];
   const roots =
     scene?.nodes ??

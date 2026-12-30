@@ -4659,7 +4659,10 @@ function decodeBase64Uri(uri) {
     const match = /^data:[^,]*;base64,(.*)$/.exec(uri);
     if (!match)
         fail(`buffer uri is not a base64 data URI: ${uri}`);
-    const binary = globalThis.atob(match[1]);
+    const group = match[1];
+    if (group === undefined)
+        fail(`buffer uri is not a base64 data URI: ${uri}`);
+    const binary = globalThis.atob(group);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++)
         bytes[i] = binary.charCodeAt(i);
