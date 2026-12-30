@@ -48,9 +48,14 @@ large engine-owned artifact; its size is dominated by `submission.ts`
 ## Deletion list (ordered, separate PRs)
 
 1. **physics.js sync gate** (this PR): CI step only, 0 LOC removed.
-2. scene-helpers delegation: replace mirrored bodies with delegation to
-   typed modules, keeping the facade exports; parity tests retargeted,
-   not deleted. LOC removed per export, measured at slice head.
+2. scene-helpers delegation: DONE — `multiply`/`perspective`/`translation`/
+   `rotationX`/`rotationY`/`rotationZ`/`scale` delegate to math.ts,
+   `sh2Basis`/`sampleSH2`/`fibonacci`/`fromHalfFloat` to probes.ts, SSAO
+   constants + `ssaoKernel` to ssao.ts; facade exports unchanged (914 ->
+   830 lines). Parity tests untouched — they now compare delegation
+   against the typed originals. Build concatenates math/probes/ssao
+   before scene-helpers and renames typed originals to avoid duplicate
+   `export` declarations.
 3. `shared.js` retirement: only if a demo still imports it (none do —
    `demo-engine-gate` forbids it); keep as the M2 historical helper.
 4. `m2-bake.json` `--check` mode, if bake changes recur.
