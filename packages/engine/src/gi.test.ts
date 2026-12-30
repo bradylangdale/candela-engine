@@ -169,11 +169,7 @@ describe("scene-capture GI probe grid (#234)", () => {
     ];
     const grid = bakeGIProbeGrid({
       boxes,
-      light: {
-        position: [-1, 2.5, -0.5],
-        color: [1, 1, 1],
-        intensity: 3,
-      },
+      light: { position: [-1, 2.5, -0.5], color: [1, 1, 1], intensity: 3 },
       origin: [-1.75, 0.25, -1.75],
       spacing: [0.5, 0.5, 0.5],
       dims: [8, 6, 8],
