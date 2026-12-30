@@ -851,9 +851,13 @@ fn shIrradiance(nIn: vec3f) -> vec3f {
   return irr;
 }
 fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
-  // Trilinear SH2 probe-grid interpolation (#234); mirrors
-  // sampleGIProbeGrid in gi.ts. Texture: width 9 (coefficient),
-  // height probeCount, x-fastest probe order.
+  // Trilinear SH2 probe-grid interpolation (#234) with per-corner
+  // Chebyshev visibility weighting, renormalized (#252 L1);
+  // mirrors sampleGIProbeGrid in gi.ts. Texture: width 9
+  // (coefficient), height probeCount, x-fastest probe order;
+  // alpha texel k = visibility moment k (0..5 axis-bin mean
+  // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
+  // alpha < 0 = no visibility data, weight 1.
   let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
     vec3f(0.0), u.giDims - vec3f(1.0));
   let base = min(floor(g), u.giDims - vec3f(2.0));
@@ -862,13 +866,56 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
     0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
     2.31765*n.z*n.x, 2.31765*n.y*n.z, 0.15769568*(3.0*n.z*n.z - 1.0));
-  var irr = vec3f(0.0);
+  var rawWeights = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  var weights = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  var weightSum = 0.0;
+  var corner = 0;
   for (var cz = 0; cz < 2; cz = cz + 1) {
     for (var cy = 0; cy < 2; cy = cy + 1) {
       for (var cx = 0; cx < 2; cx = cx + 1) {
-        let w = select(1.0 - frac.x, frac.x, cx == 1)
+        let tri = select(1.0 - frac.x, frac.x, cx == 1)
           * select(1.0 - frac.y, frac.y, cy == 1)
           * select(1.0 - frac.z, frac.z, cz == 1);
+        let probe = i32(base.x) + cx
+          + i32(u.giDims.x) * (i32(base.y) + cy
+            + i32(u.giDims.y) * (i32(base.z) + cz));
+        let probePos = u.giOrigin
+          + (base + vec3f(f32(cx), f32(cy), f32(cz))) * u.giSpacing;
+        let toPoint = worldPos - probePos;
+        let dist = length(toPoint);
+        let dir = toPoint / max(dist, 0.0001);
+        let ad = abs(dir);
+        var axis = 0;
+        var sign = select(0, 1, dir.x > 0.0);
+        if (ad.y >= ad.x && ad.y >= ad.z) {
+          axis = 1; sign = select(0, 1, dir.y > 0.0);
+        } else if (ad.z >= ad.x && ad.z >= ad.y) {
+          axis = 2; sign = select(0, 1, dir.z > 0.0);
+        }
+        let mean = textureLoad(giTex, vec2i(axis * 2 + sign, probe), 0).a;
+        let variance = textureLoad(giTex, vec2i(6 + axis, probe), 0).a;
+        var vis = 1.0;
+        if (mean >= 0.0 && dist > mean) {
+          let diff = dist - mean;
+          let cheb = variance / (variance + diff * diff);
+          vis = cheb * cheb;
+        }
+        rawWeights[corner] = tri;
+        weights[corner] = tri * vis;
+        weightSum += tri * vis;
+        corner = corner + 1;
+      }
+    }
+  }
+  var irr = vec3f(0.0);
+  corner = 0;
+  for (var cz = 0; cz < 2; cz = cz + 1) {
+    for (var cy = 0; cy < 2; cy = cy + 1) {
+      for (var cx = 0; cx < 2; cx = cx + 1) {
+        // Renormalize; every corner occluded falls back to plain
+        // trilinear, never black.
+        var w = rawWeights[corner];
+        if (weightSum > 0.000000001) { w = weights[corner] / weightSum; }
         let probe = i32(base.x) + cx
           + i32(u.giDims.x) * (i32(base.y) + cy
             + i32(u.giDims.y) * (i32(base.z) + cz));
@@ -876,6 +923,7 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
           irr += w * basis[k]
             * textureLoad(giTex, vec2i(k, probe), 0).rgb;
         }
+        corner = corner + 1;
       }
     }
   }
@@ -1219,8 +1267,12 @@ vec3 shIrradiance(vec3 nIn) {
   return irr;
 }
 vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
-  // Trilinear SH2 probe-grid interpolation (#234), GLSL mirror of
-  // the WGSL giIrradiance / gi.ts sampleGIProbeGrid.
+  // Trilinear SH2 probe-grid interpolation (#234) with per-corner
+  // Chebyshev visibility weighting, renormalized (#252 L1), GLSL
+  // mirror of the WGSL giIrradiance / gi.ts sampleGIProbeGrid.
+  // Alpha texel k = visibility moment k (0..5 axis-bin mean
+  // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
+  // alpha < 0 = no visibility data, weight 1.
   vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
     vec3(0.0), uGiDims - vec3(1.0));
   vec3 base = min(floor(g), uGiDims - vec3(2.0));
@@ -1231,18 +1283,60 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   basis[3] = 0.48860252*n.x; basis[4] = 1.158825*(n.x*n.x - n.y*n.y);
   basis[5] = 2.31765*n.x*n.y; basis[6] = 2.31765*n.z*n.x;
   basis[7] = 2.31765*n.y*n.z; basis[8] = 0.15769568*(3.0*n.z*n.z - 1.0);
-  vec3 irr = vec3(0.0);
+  float rawWeights[8];
+  float weights[8];
+  float weightSum = 0.0;
+  int corner = 0;
   for (int cz = 0; cz < 2; cz++)
     for (int cy = 0; cy < 2; cy++)
       for (int cx = 0; cx < 2; cx++) {
-        float w = (cx == 1 ? frac.x : 1.0 - frac.x)
+        float tri = (cx == 1 ? frac.x : 1.0 - frac.x)
           * (cy == 1 ? frac.y : 1.0 - frac.y)
           * (cz == 1 ? frac.z : 1.0 - frac.z);
         int probe = int(base.x) + cx
           + int(uGiDims.x) * (int(base.y) + cy
             + int(uGiDims.y) * (int(base.z) + cz));
+        vec3 probePos = uGiOrigin
+          + (base + vec3(float(cx), float(cy), float(cz))) * uGiSpacing;
+        vec3 toPoint = worldPos - probePos;
+        float dist = length(toPoint);
+        vec3 dir = toPoint / max(dist, 0.0001);
+        vec3 ad = abs(dir);
+        int axis = 0;
+        int sign = dir.x > 0.0 ? 1 : 0;
+        if (ad.y >= ad.x && ad.y >= ad.z) {
+          axis = 1; sign = dir.y > 0.0 ? 1 : 0;
+        } else if (ad.z >= ad.x && ad.z >= ad.y) {
+          axis = 2; sign = dir.z > 0.0 ? 1 : 0;
+        }
+        float mean = texelFetch(uGiTex, ivec2(axis * 2 + sign, probe), 0).a;
+        float variance = texelFetch(uGiTex, ivec2(6 + axis, probe), 0).a;
+        float vis = 1.0;
+        if (mean >= 0.0 && dist > mean) {
+          float diff = dist - mean;
+          float cheb = variance / (variance + diff * diff);
+          vis = cheb * cheb;
+        }
+        rawWeights[corner] = tri;
+        weights[corner] = tri * vis;
+        weightSum += tri * vis;
+        corner++;
+      }
+  vec3 irr = vec3(0.0);
+  corner = 0;
+  for (int cz = 0; cz < 2; cz++)
+    for (int cy = 0; cy < 2; cy++)
+      for (int cx = 0; cx < 2; cx++) {
+        // Renormalize; every corner occluded falls back to plain
+        // trilinear, never black.
+        float w = rawWeights[corner];
+        if (weightSum > 0.000000001) w = weights[corner] / weightSum;
+        int probe = int(base.x) + cx
+          + int(uGiDims.x) * (int(base.y) + cy
+            + int(uGiDims.y) * (int(base.z) + cz));
         for (int k = 0; k < 9; k++)
           irr += w * basis[k] * texelFetch(uGiTex, ivec2(k, probe), 0).rgb;
+        corner++;
       }
   return max(irr, vec3(0.0));
 }
@@ -1818,7 +1912,9 @@ export class WebGL2Renderer {
                 data[dst] = gi.coefficients[probe * 27 + k * 3] ?? 0;
                 data[dst + 1] = gi.coefficients[probe * 27 + k * 3 + 1] ?? 0;
                 data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
-                data[dst + 3] = 1;
+                // Alpha = visibility moment k (#252 L1); -1 sentinel
+                // when absent (shaders then weight corners by 1).
+                data[dst + 3] = gi.visibility?.[probe * 9 + k] ?? -1;
             }
         if (!tex)
             tex = gl.createTexture();
@@ -2972,7 +3068,9 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 data[dst] = gi.coefficients[probe * 27 + k * 3] ?? 0;
                 data[dst + 1] = gi.coefficients[probe * 27 + k * 3 + 1] ?? 0;
                 data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
-                data[dst + 3] = 1;
+                // Alpha = visibility moment k (#252 L1); -1 sentinel
+                // when absent (shaders then weight corners by 1).
+                data[dst + 3] = gi.visibility?.[probe * 9 + k] ?? -1;
             }
         if (!tex)
             tex = this.device.createTexture({
@@ -4159,8 +4257,14 @@ export async function webgpuShadowProof() {
  * contribute until `refreshCapture(boxes)` re-raycasts (cost in
  * `stats.captureMs`); point lights only in the relight (the
  * submission direct term is still one point light); SH2 angular
- * blur; no probe visibility term (light can leak through thin
- * occluders at grid resolution); CPU relight on both lanes (no
+ * blur; probe visibility is a reduced DDGI form (#252 L1): 6
+ * soft axis-bin depth moments per probe (mean distance per bin,
+ * variance per axis pair, distances clamped to a 2-spacing
+ * visibility horizon, env miss = horizon) with a squared
+ * Chebyshev weight per trilinear corner, renormalized, in
+ * `sampleGIProbeGrid`, both shader mirrors, and folded into the
+ * capture hit-corner weights so relight pays nothing per frame;
+ * CPU relight on both lanes (no
  * lane fork) — Tier 2 compute GI remains the post-v1 path
  * (ADR-003). This is ADR-003 Tier 1 "dynamic probes", CPU edition.
  *
@@ -4207,6 +4311,42 @@ function giInsideBox(px, py, pz, box) {
         py < box.max[1] &&
         pz > box.min[2] &&
         pz < box.max[2]);
+}
+/**
+ * Chebyshev visibility weight (#252 L1, DDGI reduced form):
+ * 1 when the shading point is no farther than the probe's mean
+ * capture distance toward it, else var / (var + diff^2), squared
+ * to sharpen the coarse 6-bin moment (DDGI's octahedral depth
+ * texture needs no sharpening; 6 bins do). Negative mean is the
+ * absent-visibility sentinel packed in the texture alpha.
+ */
+function giVisibilityWeight(mean, variance, dist) {
+    if (mean < 0 || dist <= mean)
+        return 1;
+    const diff = dist - mean;
+    const cheb = variance / (variance + diff * diff);
+    return cheb * cheb;
+}
+/** Visibility weight of `probe` for a point at probe + (tx,ty,tz):
+ *  dominant-axis bin mean + that axis pair's variance. Mirrored
+ *  in the WGSL/GLSL `giIrradiance` shader functions. */
+function giVisibilityFor(visibility, probe, tx, ty, tz, dist) {
+    const ax = Math.abs(tx);
+    const ay = Math.abs(ty);
+    const az = Math.abs(tz);
+    let axis = 0;
+    let sign = tx > 0 ? 1 : 0;
+    if (ay >= ax && ay >= az) {
+        axis = 1;
+        sign = ty > 0 ? 1 : 0;
+    }
+    else if (az >= ax && az >= ay) {
+        axis = 2;
+        sign = tz > 0 ? 1 : 0;
+    }
+    const mean = visibility[probe * 9 + axis * 2 + sign] ?? -1;
+    const variance = visibility[probe * 9 + 6 + axis] ?? 0;
+    return giVisibilityWeight(mean, variance, dist);
 }
 /**
  * Create a dynamic GI probe grid: raycast-capture the box scene
@@ -4283,6 +4423,7 @@ export function createGIProbeGrid(input) {
         spacing,
         dims: [dx, dy, dz],
         coefficients: new Float32Array(probeCount * 27),
+        visibility: new Float32Array(probeCount * 9),
         bounces,
         version: 0,
     };
@@ -4521,6 +4662,94 @@ export function createGIProbeGrid(input) {
                     }
                     fillCount[probe] = n;
                 }
+        // Probe visibility moments (#252 L1) from the capture hit
+        // distances: soft axis bins (weight = |dir.axis|^4, so a bin
+        // is dominated by rays near its axis, not the whole
+        // hemisphere), distances clamped to the visibility horizon
+        // (2 spacings: a trilinear corner is never farther than
+        // ~1.73 spacings, so farther geometry cannot occlude it);
+        // env miss = horizon.
+        const visibility = grid.visibility;
+        const horizon = 2 * Math.max(spacing[0], spacing[1], spacing[2]);
+        const binWeight = new Float64Array(6);
+        const binSum = new Float64Array(6);
+        const binSumSq = new Float64Array(6);
+        for (let probe = 0; probe < probeCount; probe++) {
+            if (inside[probe])
+                continue;
+            binWeight.fill(0);
+            binSum.fill(0);
+            binSumSq.fill(0);
+            for (let s = 0; s < samples; s++) {
+                const hit = probe * samples + s;
+                const dist = hitBox[hit] < 0 ? horizon : Math.min(hitDist[hit], horizon);
+                for (let axis = 0; axis < 3; axis++) {
+                    const c = dirs[s * 3 + axis];
+                    const bin = axis * 2 + (c > 0 ? 1 : 0);
+                    const a = Math.abs(c);
+                    const w = a * a * a * a;
+                    binWeight[bin] = binWeight[bin] + w;
+                    binSum[bin] = binSum[bin] + w * dist;
+                    binSumSq[bin] = binSumSq[bin] + w * dist * dist;
+                }
+            }
+            for (let axis = 0; axis < 3; axis++) {
+                let pairVariance = 0;
+                for (let sign = 0; sign < 2; sign++) {
+                    const bin = axis * 2 + sign;
+                    const weight = binWeight[bin];
+                    const mean = weight > 0 ? binSum[bin] / weight : horizon;
+                    const variance = weight > 0 ? Math.max(0, binSumSq[bin] / weight - mean * mean) : 0;
+                    visibility[probe * 9 + bin] = mean;
+                    pairVariance += variance / 2;
+                }
+                visibility[probe * 9 + 6 + axis] = Math.max(1e-6, pairVariance);
+            }
+        }
+        // Inside-geometry probes inherit neighbour moments, same
+        // fill as their coefficients after every relight.
+        for (let probe = 0; probe < probeCount; probe++) {
+            const n = fillCount[probe];
+            if (n === 0)
+                continue;
+            for (let k = 0; k < 9; k++) {
+                let sum = 0;
+                for (let j = 0; j < n; j++)
+                    sum += visibility[fillNeighbours[probe * 6 + j] * 9 + k];
+                visibility[probe * 9 + k] = sum / n;
+            }
+        }
+        // Fold visibility into the hit-corner weights once, at
+        // capture: the relight indirect-feedback blend then pays
+        // zero per-frame cost for occlusion-aware corners.
+        // Renormalized so each hit still sums to 1; if every corner
+        // is occluded the plain trilinear weights stand.
+        const folded = new Float64Array(8);
+        for (let hit = 0; hit < hitCount; hit++) {
+            if (hitBox[hit] < 0)
+                continue;
+            const hx = hitPos[hit * 3];
+            const hy = hitPos[hit * 3 + 1];
+            const hz = hitPos[hit * 3 + 2];
+            let sum = 0;
+            for (let c = 0; c < 8; c++) {
+                const corner = hitCorners[hit * 8 + c];
+                const cx = corner % dx;
+                const cy = Math.floor(corner / dx) % dy;
+                const cz = Math.floor(corner / (dx * dy));
+                const tx = hx - (origin[0] + cx * spacing[0]);
+                const ty = hy - (origin[1] + cy * spacing[1]);
+                const tz = hz - (origin[2] + cz * spacing[2]);
+                const dist = Math.hypot(tx, ty, tz);
+                const w = hitCornerW[hit * 8 + c] *
+                    giVisibilityFor(visibility, corner, tx, ty, tz, dist);
+                folded[c] = w;
+                sum += w;
+            }
+            if (sum > 1e-9)
+                for (let c = 0; c < 8; c++)
+                    hitCornerW[hit * 8 + c] = folded[c] / sum;
+        }
         stats.solidHits = solid;
         stats.captureMs = giNow() - t0;
         stats.captureBytes =
@@ -4538,6 +4767,7 @@ export function createGIProbeGrid(input) {
                 fillCount.byteLength +
                 probeIrr.byteLength +
                 grid.coefficients.byteLength +
+                (grid.visibility?.byteLength ?? 0) +
                 boxFlat.byteLength +
                 basisW.byteLength +
                 dirs.byteLength;
@@ -4884,9 +5114,12 @@ export function bakeGIProbeGrid(input) {
     }).grid;
 }
 /**
- * Trilinear probe-grid irradiance for a surface point + normal.
+ * Trilinear probe-grid irradiance for a surface point + normal,
+ * with per-corner Chebyshev visibility weighting renormalized
+ * (#252 L1; absent `grid.visibility` = plain trilinear).
  * Mirrors the submission `gi` shader exactly (same clamp, same
- * interpolation), so CPU checks predict GPU pixels.
+ * interpolation, same visibility), so CPU checks predict GPU
+ * pixels.
  */
 export function sampleGIProbeGrid(grid, position, normal) {
     const [dx, dy] = grid.dims;
@@ -4897,22 +5130,54 @@ export function sampleGIProbeGrid(grid, position, normal) {
     });
     const base = g.map((v, i) => Math.min(Math.floor(v), (grid.dims[i] ?? 2) - 2));
     const frac = g.map((v, i) => v - (base[i] ?? 0));
-    const coeffs = new Float64Array(27);
+    const visibility = grid.visibility;
+    const rawWeights = new Float64Array(8);
+    const cornerWeights = new Float64Array(8);
+    const cornerIndex = new Int32Array(8);
+    let weightSum = 0;
+    let corner = 0;
     for (let cz = 0; cz < 2; cz++)
         for (let cy = 0; cy < 2; cy++)
             for (let cx = 0; cx < 2; cx++) {
                 const w = (cx ? (frac[0] ?? 0) : 1 - (frac[0] ?? 0)) *
                     (cy ? (frac[1] ?? 0) : 1 - (frac[1] ?? 0)) *
                     (cz ? (frac[2] ?? 0) : 1 - (frac[2] ?? 0));
-                if (w === 0)
-                    continue;
                 const index = (base[0] ?? 0) +
                     cx +
                     dx * ((base[1] ?? 0) + cy + dy * ((base[2] ?? 0) + cz));
-                for (let i = 0; i < 27; i++)
-                    coeffs[i] =
-                        (coeffs[i] ?? 0) + w * (grid.coefficients[index * 27 + i] ?? 0);
+                let vis = 1;
+                if (visibility && w > 0) {
+                    const tx = (position[0] ?? 0) -
+                        ((grid.origin[0] ?? 0) +
+                            ((base[0] ?? 0) + cx) * (grid.spacing[0] ?? 1));
+                    const ty = (position[1] ?? 0) -
+                        ((grid.origin[1] ?? 0) +
+                            ((base[1] ?? 0) + cy) * (grid.spacing[1] ?? 1));
+                    const tz = (position[2] ?? 0) -
+                        ((grid.origin[2] ?? 0) +
+                            ((base[2] ?? 0) + cz) * (grid.spacing[2] ?? 1));
+                    vis = giVisibilityFor(visibility, index, tx, ty, tz, Math.hypot(tx, ty, tz));
+                }
+                rawWeights[corner] = w;
+                cornerWeights[corner] = w * vis;
+                cornerIndex[corner] = index;
+                weightSum += w * vis;
+                corner++;
             }
+    const coeffs = new Float64Array(27);
+    for (let c = 0; c < 8; c++) {
+        // Renormalize visibility weights; every corner occluded
+        // (sum ~ 0) falls back to plain trilinear, never black.
+        const w = weightSum > 1e-9
+            ? (cornerWeights[c] ?? 0) / weightSum
+            : (rawWeights[c] ?? 0);
+        if (w === 0)
+            continue;
+        const index = cornerIndex[c] ?? 0;
+        for (let i = 0; i < 27; i++)
+            coeffs[i] =
+                (coeffs[i] ?? 0) + w * (grid.coefficients[index * 27 + i] ?? 0);
+    }
     const len = Math.hypot(normal[0], normal[1], normal[2]) || 1;
     const basis = new Float32Array(9);
     giBasis(normal[0] / len, normal[1] / len, normal[2] / len, basis);
@@ -4925,6 +5190,10 @@ export function sampleGIProbeGrid(grid, position, normal) {
 /**
  * Pack grid coefficients for the submission data texture:
  * width 9 (SH coefficient), height probeCount, RGBA float32.
+ * Alpha carries the visibility moments (#252 L1): texel k alpha
+ * = visibility[probe * 9 + k] (k 0..5 axis-bin mean distance,
+ * k 6..8 axis-pair variance); absent visibility packs -1, the
+ * no-weighting sentinel the shaders check.
  */
 export function packGIProbeTexture(grid) {
     const probeCount = grid.dims[0] * grid.dims[1] * grid.dims[2];
@@ -4935,7 +5204,7 @@ export function packGIProbeTexture(grid) {
             data[dst] = grid.coefficients[p * 27 + k * 3] ?? 0;
             data[dst + 1] = grid.coefficients[p * 27 + k * 3 + 1] ?? 0;
             data[dst + 2] = grid.coefficients[p * 27 + k * 3 + 2] ?? 0;
-            data[dst + 3] = 1;
+            data[dst + 3] = grid.visibility?.[p * 9 + k] ?? -1;
         }
     return data;
 }

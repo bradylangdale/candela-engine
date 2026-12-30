@@ -36,8 +36,14 @@
  * contribute until `refreshCapture(boxes)` re-raycasts (cost in
  * `stats.captureMs`); point lights only in the relight (the
  * submission direct term is still one point light); SH2 angular
- * blur; no probe visibility term (light can leak through thin
- * occluders at grid resolution); CPU relight on both lanes (no
+ * blur; probe visibility is a reduced DDGI form (#252 L1): 6
+ * soft axis-bin depth moments per probe (mean distance per bin,
+ * variance per axis pair, distances clamped to a 2-spacing
+ * visibility horizon, env miss = horizon) with a squared
+ * Chebyshev weight per trilinear corner, renormalized, in
+ * `sampleGIProbeGrid`, both shader mirrors, and folded into the
+ * capture hit-corner weights so relight pays nothing per frame;
+ * CPU relight on both lanes (no
  * lane fork) — Tier 2 compute GI remains the post-v1 path
  * (ADR-003). This is ADR-003 Tier 1 "dynamic probes", CPU edition.
  *
@@ -133,6 +139,14 @@ export interface GIProbeGrid {
   /** dims.x*dims.y*dims.z probes x 27 floats (9 SH2 x RGB).
    *  Dynamic grids mutate this in place on every update. */
   coefficients: Float32Array;
+  /** Probe visibility moments (#252 L1), probes x 9 floats:
+   *  [0..5] mean capture distance per axis bin in
+   *  [-x, +x, -y, +y, -z, +z] order, [6..8] variance per axis
+   *  pair (x, y, z). Rides the GI data texture alpha channels
+   *  (texel k alpha = visibility[k]); absent on hand-built grids
+   *  = no visibility weighting (weight 1, back-compat). Static
+   *  per capture; refreshed by `refreshCapture`. */
+  visibility?: Float32Array;
   /** Bounce iterations in the synchronous solve. */
   bounces: number;
   /** Incremented whenever coefficients change in place. The
@@ -238,6 +252,53 @@ function giInsideBox(px: number, py: number, pz: number, box: GIBox): boolean {
 }
 
 /**
+ * Chebyshev visibility weight (#252 L1, DDGI reduced form):
+ * 1 when the shading point is no farther than the probe's mean
+ * capture distance toward it, else var / (var + diff^2), squared
+ * to sharpen the coarse 6-bin moment (DDGI's octahedral depth
+ * texture needs no sharpening; 6 bins do). Negative mean is the
+ * absent-visibility sentinel packed in the texture alpha.
+ */
+function giVisibilityWeight(
+  mean: number,
+  variance: number,
+  dist: number,
+): number {
+  if (mean < 0 || dist <= mean) return 1;
+  const diff = dist - mean;
+  const cheb = variance / (variance + diff * diff);
+  return cheb * cheb;
+}
+
+/** Visibility weight of `probe` for a point at probe + (tx,ty,tz):
+ *  dominant-axis bin mean + that axis pair's variance. Mirrored
+ *  in the WGSL/GLSL `giIrradiance` shader functions. */
+function giVisibilityFor(
+  visibility: Float32Array,
+  probe: number,
+  tx: number,
+  ty: number,
+  tz: number,
+  dist: number,
+): number {
+  const ax = Math.abs(tx);
+  const ay = Math.abs(ty);
+  const az = Math.abs(tz);
+  let axis = 0;
+  let sign = tx > 0 ? 1 : 0;
+  if (ay >= ax && ay >= az) {
+    axis = 1;
+    sign = ty > 0 ? 1 : 0;
+  } else if (az >= ax && az >= ay) {
+    axis = 2;
+    sign = tz > 0 ? 1 : 0;
+  }
+  const mean = visibility[probe * 9 + axis * 2 + sign] ?? -1;
+  const variance = visibility[probe * 9 + 6 + axis] ?? 0;
+  return giVisibilityWeight(mean, variance, dist);
+}
+
+/**
  * Create a dynamic GI probe grid: raycast-capture the box scene
  * once, solve synchronously under the initial lights, then relight
  * per frame as lights move. See module header for limits.
@@ -317,6 +378,7 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
     spacing,
     dims: [dx, dy, dz],
     coefficients: new Float32Array(probeCount * 27),
+    visibility: new Float32Array(probeCount * 9),
     bounces,
     version: 0,
   };
@@ -553,6 +615,93 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
           }
           fillCount[probe] = n;
         }
+    // Probe visibility moments (#252 L1) from the capture hit
+    // distances: soft axis bins (weight = |dir.axis|^4, so a bin
+    // is dominated by rays near its axis, not the whole
+    // hemisphere), distances clamped to the visibility horizon
+    // (2 spacings: a trilinear corner is never farther than
+    // ~1.73 spacings, so farther geometry cannot occlude it);
+    // env miss = horizon.
+    const visibility = grid.visibility as Float32Array;
+    const horizon = 2 * Math.max(spacing[0], spacing[1], spacing[2]);
+    const binWeight = new Float64Array(6);
+    const binSum = new Float64Array(6);
+    const binSumSq = new Float64Array(6);
+    for (let probe = 0; probe < probeCount; probe++) {
+      if (inside[probe]!) continue;
+      binWeight.fill(0);
+      binSum.fill(0);
+      binSumSq.fill(0);
+      for (let s = 0; s < samples; s++) {
+        const hit = probe * samples + s;
+        const dist =
+          hitBox[hit]! < 0 ? horizon : Math.min(hitDist[hit]!, horizon);
+        for (let axis = 0; axis < 3; axis++) {
+          const c = dirs[s * 3 + axis]!;
+          const bin = axis * 2 + (c > 0 ? 1 : 0);
+          const a = Math.abs(c);
+          const w = a * a * a * a;
+          binWeight[bin] = binWeight[bin]! + w;
+          binSum[bin] = binSum[bin]! + w * dist;
+          binSumSq[bin] = binSumSq[bin]! + w * dist * dist;
+        }
+      }
+      for (let axis = 0; axis < 3; axis++) {
+        let pairVariance = 0;
+        for (let sign = 0; sign < 2; sign++) {
+          const bin = axis * 2 + sign;
+          const weight = binWeight[bin]!;
+          const mean = weight > 0 ? binSum[bin]! / weight : horizon;
+          const variance =
+            weight > 0 ? Math.max(0, binSumSq[bin]! / weight - mean * mean) : 0;
+          visibility[probe * 9 + bin] = mean;
+          pairVariance += variance / 2;
+        }
+        visibility[probe * 9 + 6 + axis] = Math.max(1e-6, pairVariance);
+      }
+    }
+    // Inside-geometry probes inherit neighbour moments, same
+    // fill as their coefficients after every relight.
+    for (let probe = 0; probe < probeCount; probe++) {
+      const n = fillCount[probe]!;
+      if (n === 0) continue;
+      for (let k = 0; k < 9; k++) {
+        let sum = 0;
+        for (let j = 0; j < n; j++)
+          sum += visibility[fillNeighbours[probe * 6 + j]! * 9 + k]!;
+        visibility[probe * 9 + k] = sum / n;
+      }
+    }
+    // Fold visibility into the hit-corner weights once, at
+    // capture: the relight indirect-feedback blend then pays
+    // zero per-frame cost for occlusion-aware corners.
+    // Renormalized so each hit still sums to 1; if every corner
+    // is occluded the plain trilinear weights stand.
+    const folded = new Float64Array(8);
+    for (let hit = 0; hit < hitCount; hit++) {
+      if (hitBox[hit]! < 0) continue;
+      const hx = hitPos[hit * 3]!;
+      const hy = hitPos[hit * 3 + 1]!;
+      const hz = hitPos[hit * 3 + 2]!;
+      let sum = 0;
+      for (let c = 0; c < 8; c++) {
+        const corner = hitCorners[hit * 8 + c]!;
+        const cx = corner % dx;
+        const cy = Math.floor(corner / dx) % dy;
+        const cz = Math.floor(corner / (dx * dy));
+        const tx = hx - (origin[0] + cx * spacing[0]);
+        const ty = hy - (origin[1] + cy * spacing[1]);
+        const tz = hz - (origin[2] + cz * spacing[2]);
+        const dist = Math.hypot(tx, ty, tz);
+        const w =
+          hitCornerW[hit * 8 + c]! *
+          giVisibilityFor(visibility, corner, tx, ty, tz, dist);
+        folded[c] = w;
+        sum += w;
+      }
+      if (sum > 1e-9)
+        for (let c = 0; c < 8; c++) hitCornerW[hit * 8 + c] = folded[c]! / sum;
+    }
     stats.solidHits = solid;
     stats.captureMs = giNow() - t0;
     stats.captureBytes =
@@ -570,6 +719,7 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
       fillCount.byteLength +
       probeIrr.byteLength +
       grid.coefficients.byteLength +
+      (grid.visibility?.byteLength ?? 0) +
       boxFlat.byteLength +
       basisW.byteLength +
       dirs.byteLength;
@@ -973,9 +1123,12 @@ export function bakeGIProbeGrid(input: GIBakeInput): GIProbeGrid {
 }
 
 /**
- * Trilinear probe-grid irradiance for a surface point + normal.
+ * Trilinear probe-grid irradiance for a surface point + normal,
+ * with per-corner Chebyshev visibility weighting renormalized
+ * (#252 L1; absent `grid.visibility` = plain trilinear).
  * Mirrors the submission `gi` shader exactly (same clamp, same
- * interpolation), so CPU checks predict GPU pixels.
+ * interpolation, same visibility), so CPU checks predict GPU
+ * pixels.
  */
 export function sampleGIProbeGrid(
   grid: GIProbeGrid,
@@ -993,7 +1146,12 @@ export function sampleGIProbeGrid(
     Math.min(Math.floor(v), (grid.dims[i] ?? 2) - 2),
   );
   const frac = g.map((v, i) => v - (base[i] ?? 0));
-  const coeffs = new Float64Array(27);
+  const visibility = grid.visibility;
+  const rawWeights = new Float64Array(8);
+  const cornerWeights = new Float64Array(8);
+  const cornerIndex = new Int32Array(8);
+  let weightSum = 0;
+  let corner = 0;
   for (let cz = 0; cz < 2; cz++)
     for (let cy = 0; cy < 2; cy++)
       for (let cx = 0; cx < 2; cx++) {
@@ -1001,15 +1159,53 @@ export function sampleGIProbeGrid(
           (cx ? (frac[0] ?? 0) : 1 - (frac[0] ?? 0)) *
           (cy ? (frac[1] ?? 0) : 1 - (frac[1] ?? 0)) *
           (cz ? (frac[2] ?? 0) : 1 - (frac[2] ?? 0));
-        if (w === 0) continue;
         const index =
           (base[0] ?? 0) +
           cx +
           dx * ((base[1] ?? 0) + cy + dy * ((base[2] ?? 0) + cz));
-        for (let i = 0; i < 27; i++)
-          coeffs[i] =
-            (coeffs[i] ?? 0) + w * (grid.coefficients[index * 27 + i] ?? 0);
+        let vis = 1;
+        if (visibility && w > 0) {
+          const tx =
+            (position[0] ?? 0) -
+            ((grid.origin[0] ?? 0) +
+              ((base[0] ?? 0) + cx) * (grid.spacing[0] ?? 1));
+          const ty =
+            (position[1] ?? 0) -
+            ((grid.origin[1] ?? 0) +
+              ((base[1] ?? 0) + cy) * (grid.spacing[1] ?? 1));
+          const tz =
+            (position[2] ?? 0) -
+            ((grid.origin[2] ?? 0) +
+              ((base[2] ?? 0) + cz) * (grid.spacing[2] ?? 1));
+          vis = giVisibilityFor(
+            visibility,
+            index,
+            tx,
+            ty,
+            tz,
+            Math.hypot(tx, ty, tz),
+          );
+        }
+        rawWeights[corner] = w;
+        cornerWeights[corner] = w * vis;
+        cornerIndex[corner] = index;
+        weightSum += w * vis;
+        corner++;
       }
+  const coeffs = new Float64Array(27);
+  for (let c = 0; c < 8; c++) {
+    // Renormalize visibility weights; every corner occluded
+    // (sum ~ 0) falls back to plain trilinear, never black.
+    const w =
+      weightSum > 1e-9
+        ? (cornerWeights[c] ?? 0) / weightSum
+        : (rawWeights[c] ?? 0);
+    if (w === 0) continue;
+    const index = cornerIndex[c] ?? 0;
+    for (let i = 0; i < 27; i++)
+      coeffs[i] =
+        (coeffs[i] ?? 0) + w * (grid.coefficients[index * 27 + i] ?? 0);
+  }
   const len = Math.hypot(normal[0], normal[1], normal[2]) || 1;
   const basis = new Float32Array(9);
   giBasis(normal[0] / len, normal[1] / len, normal[2] / len, basis);
@@ -1023,6 +1219,10 @@ export function sampleGIProbeGrid(
 /**
  * Pack grid coefficients for the submission data texture:
  * width 9 (SH coefficient), height probeCount, RGBA float32.
+ * Alpha carries the visibility moments (#252 L1): texel k alpha
+ * = visibility[probe * 9 + k] (k 0..5 axis-bin mean distance,
+ * k 6..8 axis-pair variance); absent visibility packs -1, the
+ * no-weighting sentinel the shaders check.
  */
 export function packGIProbeTexture(grid: GIProbeGrid): Float32Array {
   const probeCount = grid.dims[0] * grid.dims[1] * grid.dims[2];
@@ -1033,7 +1233,7 @@ export function packGIProbeTexture(grid: GIProbeGrid): Float32Array {
       data[dst] = grid.coefficients[p * 27 + k * 3] ?? 0;
       data[dst + 1] = grid.coefficients[p * 27 + k * 3 + 1] ?? 0;
       data[dst + 2] = grid.coefficients[p * 27 + k * 3 + 2] ?? 0;
-      data[dst + 3] = 1;
+      data[dst + 3] = grid.visibility?.[p * 9 + k] ?? -1;
     }
   return data;
 }
