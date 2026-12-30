@@ -190,7 +190,8 @@ describe("scene-capture GI probe grid (#234)", () => {
     // leak materially more. Disabling visibility weighting in
     // sampleGIProbeGrid makes ratio == ratioBefore and fails
     // both assertions below — that is the mutation check.
-    const stripped = { ...grid, visibility: undefined };
+    const stripped = { ...grid };
+    delete stripped.visibility;
     const darkBefore = total(
       sampleGIProbeGrid(stripped, [0.15, 0.02, -1], [0, 1, 0]),
     );
