@@ -115,26 +115,45 @@ try {
         if (drop > 60) { shadowPx++; cx += x; cy += y; }
       }
     return { shadowPx, drawCallsOn, drawCallsOff,
-      centroid: shadowPx ? [cx / shadowPx, cy / shadowPx] : null };
+      centroid: shadowPx ? [cx / shadowPx, cy / shadowPx] : null,
+      // Light position at the end of this pair — the position the
+      // centroid actually sampled, not the one before the pair
+      // started. A pair takes several frames; on a slow SwiftShader
+      // runner the light swings during it, so a wait anchored to a
+      // pre-pair position can already be satisfied by the time the
+      // centroid is measured (#309: main CI moved only 23px).
+      light: window.__candelaTumbling?.light?.position ?? null };
   });
-  const light0 = (await state()).light.position;
   const shadow1 = await shadowPair();
   // State wait (#244 S6), not a fixed sleep: the light orbits on
   // wall-clock time (0.9 rad/s, radius 3.2), so wait until it has
-  // swung to roughly the opposite side (horizontal displacement
-  // > 5.8 of the 6.4 diameter, ~2.6s) before the second pair.
-  try {
-    // Also require the light's height to be back near light0's
-    // (it oscillates independently at 1.7 rad/s): at different
-    // heights the footprint size dominates the centroid shift,
-    // masking the angular move the leg is asserting.
-    await page.waitForFunction(([x0, y0, z0]) => {
-      const p = window.__candelaTumbling?.light?.position;
-      return p && Math.hypot(p[0] - x0, p[2] - z0) > 5.8
-        && Math.abs(p[1] - y0) < 0.35;
-    }, { timeout: 30000, polling: 100 }, [light0[0], light0[1], light0[2]]);
-  } catch { /* centroid assertion below reports observed values */ }
-  const shadow2 = await shadowPair();
+  // swung to roughly the opposite side of shadow1's measured light
+  // (horizontal displacement > 5.8 of the 6.4 diameter) before the
+  // second pair. Height must be back near shadow1's too (it
+  // oscillates independently at 1.7 rad/s): at different heights
+  // the footprint size dominates the centroid shift, masking the
+  // angular move the leg is asserting.
+  const waitOpposite = async (ref) => {
+    try {
+      await page.waitForFunction(([x0, y0, z0]) => {
+        const p = window.__candelaTumbling?.light?.position;
+        return p && Math.hypot(p[0] - x0, p[2] - z0) > 5.8
+          && Math.abs(p[1] - y0) < 0.35;
+      }, { timeout: 30000, polling: 100 }, [ref[0], ref[1], ref[2]]);
+    } catch { /* assertion below reports observed values */ }
+  };
+  const lightDisp = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[2] - b[2]) : 0);
+  await (shadow1.light ? waitOpposite(shadow1.light) : Promise.resolve());
+  let shadow2 = await shadowPair();
+  // A pair itself takes frames, so shadow2 may still be close to
+  // shadow1's measured light even after the wait above. Re-wait
+  // relative to shadow2's own measured light and re-capture, up to
+  // 3 attempts, before asserting.
+  for (let attempt = 0; attempt < 2
+    && lightDisp(shadow1.light, shadow2.light) <= 5.8; attempt++) {
+    await waitOpposite(shadow2.light);
+    shadow2 = await shadowPair();
+  }
   record.legs.pointShadow = { first: shadow1, second: shadow2 };
   if (!(shadow1.shadowPx > 2000 && shadow2.shadowPx > 2000))
     fail(`shadow footprint too small: ${shadow1.shadowPx}/${shadow2.shadowPx}px`);
