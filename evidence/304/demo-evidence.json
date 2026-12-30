@@ -10,7 +10,7 @@
           0
         ],
         "shadowsOn": false,
-        "medianFrameMs": 117.79999995231628,
+        "medianFrameMs": 115.39999985694885,
         "presented": {
           "width": 770,
           "height": 578,
@@ -38,14 +38,14 @@
             1
           ],
           "animate": false,
-          "captureMs": 92,
+          "captureMs": 97,
           "captureBytes": 7398336,
-          "giUpdateMs": 1.9,
-          "frameMs": 2.35,
+          "giUpdateMs": 2.1,
+          "frameMs": 2.45,
           "probesUpdated": 192,
           "probeCount": 384,
           "bounces": 3,
-          "version": 81,
+          "version": 80,
           "floorNearRed": [
             0.894,
             0.562,
@@ -73,7 +73,7 @@
           0
         ],
         "shadowsOn": true,
-        "medianFrameMs": 119.59999990463257,
+        "medianFrameMs": 131.79999995231628,
         "presented": {
           "width": 770,
           "height": 578,
@@ -101,14 +101,14 @@
             1
           ],
           "animate": false,
-          "captureMs": 92,
+          "captureMs": 97,
           "captureBytes": 7398336,
-          "giUpdateMs": 2.1,
-          "frameMs": 2.53,
+          "giUpdateMs": 2,
+          "frameMs": 2.61,
           "probesUpdated": 192,
           "probeCount": 384,
           "bounces": 3,
-          "version": 140,
+          "version": 139,
           "floorNearRed": [
             0.894,
             0.562,
@@ -136,16 +136,16 @@
           0
         ],
         "shadowsOn": false,
-        "medianFrameMs": 112.79999995231628,
+        "medianFrameMs": 117.20000004768372,
         "presented": {
           "width": 770,
           "height": 578,
           "total": 445060,
           "nonBg": 417245,
           "nonBgRatio": 0.9375028086100751,
-          "distinct": 18133,
+          "distinct": 18132,
           "tones": 58,
-          "meanLum": 80.97048738594694
+          "meanLum": 80.97050963687943
         },
         "state": {
           "lane": "webgl2",
@@ -164,14 +164,14 @@
             1
           ],
           "animate": false,
-          "captureMs": 92,
+          "captureMs": 97,
           "captureBytes": 7398336,
-          "giUpdateMs": 2.1,
-          "frameMs": 2.32,
+          "giUpdateMs": 2,
+          "frameMs": 2.35,
           "probesUpdated": 192,
           "probeCount": 384,
           "bounces": 3,
-          "version": 198,
+          "version": 199,
           "floorNearRed": [
             0.907,
             0.535,
@@ -199,7 +199,7 @@
           0
         ],
         "shadowsOn": true,
-        "medianFrameMs": 117.90000009536743,
+        "medianFrameMs": 128.39999985694885,
         "presented": {
           "width": 770,
           "height": 578,
@@ -227,14 +227,14 @@
             1
           ],
           "animate": false,
-          "captureMs": 92,
+          "captureMs": 97,
           "captureBytes": 7398336,
-          "giUpdateMs": 1.8,
-          "frameMs": 2.52,
+          "giUpdateMs": 2.2,
+          "frameMs": 2.55,
           "probesUpdated": 192,
           "probeCount": 384,
           "bounces": 3,
-          "version": 257,
+          "version": 258,
           "floorNearRed": [
             0.907,
             0.535,
@@ -257,42 +257,48 @@
       }
     },
     "pageErrors": [],
-    "medianFrameMsShadowsOn": 119.59999990463257,
-    "medianFrameMsShadowsOff": 117.79999995231628
+    "medianFrameMsShadowsOn": 131.79999995231628,
+    "medianFrameMsShadowsOff": 115.39999985694885
   },
   "tumbling": {
     "lane": "webgl2",
     "light": [
-      0.2810486815682433,
-      2.574961057363055,
-      -3.1876341757781357
+      3.2,
+      2.4,
+      0
     ],
     "beforeLight": [
-      -3.18876334392366,
-      2.3052144500201894,
-      -0.2679334552623062
+      3.2,
+      2.4,
+      0
     ],
+    "pinnedLight": [
+      3.2,
+      2.4,
+      0
+    ],
+    "sameLight": true,
     "shadowPair": {
-      "shadowPx": 3819,
+      "shadowPx": 7626,
       "drawCallsOn": 9,
       "drawCallsOff": 3,
       "centroid": [
-        496.82979837653835,
-        329.67766431002883
+        347.109756097561,
+        349.29517440335695
       ]
     },
     "timingNote": "medianFrameMs* = median of 30 rAF deltas in-page; state.frameMs = demo render-loop EMA",
-    "medianFrameMsShadowsOn": 29.899999856948853,
-    "medianFrameMsShadowsOff": 23.90000009536743,
+    "medianFrameMsShadowsOn": 29.5,
+    "medianFrameMsShadowsOff": 23.800000190734863,
     "presented": {
       "width": 770,
       "height": 434,
       "total": 334180,
       "nonBg": 334180,
       "nonBgRatio": 1,
-      "distinct": 1498,
-      "tones": 33,
-      "meanLum": 29.646125106208196
+      "distinct": 1863,
+      "tones": 58,
+      "meanLum": 38.91383681843008
     },
     "beforePresented": {
       "width": 770,
@@ -300,9 +306,9 @@
       "total": 334180,
       "nonBg": 334180,
       "nonBgRatio": 1,
-      "distinct": 2084,
-      "tones": 49,
-      "meanLum": 31.44304918304151
+      "distinct": 1865,
+      "tones": 58,
+      "meanLum": 39.41406925902865
     },
     "pageErrors": [],
     "main": {

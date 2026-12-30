@@ -8,8 +8,8 @@
 // [1.8, 1.0, 0] (inside the room). SetLight changes the direct term
 // only; the GI probe grid was baked with the page's initial light, so
 // low/high pairs differ in direct shadow only. Tumbling light orbits
-// on a time loop and is not pinnable; its before/after pair records
-// the live light position for each shot.
+// on a time loop; the evidence pins it via __candelaTumblingSetLightPin
+// so the before/after presented shots share one light (and height).
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -90,6 +90,13 @@ const out = {};
     { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForFunction(() => window.__candelaTumbling?.proof?.settled === true,
     { timeout: 30000, polling: 100 });
+  // Pin the orbiting light for the whole section: shadowPair and both
+  // presented shots then share one light position/height instead of
+  // the orbit swinging between captures (#304 reviewer blocked: the
+  // unpinned pair differed by [-3.19,2.31,-0.27] vs [0.28,2.57,-3.19]).
+  const pinnedLight = [3.2, 2.4, 0];
+  await page.evaluate((p) => window.__candelaTumblingSetLightPin(p), pinnedLight);
+  await waitForFrames(page, 8);
   const shadowPair = await page.evaluate(async () => {
     const wait2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     window.__candelaTumblingSetShadows(true); await wait2();
@@ -124,7 +131,11 @@ const out = {};
   const png = await page.screenshot();
   writeFileSync(join(REPO_ROOT, 'evidence/304/tumbling-after.png'), png);
   const st = await page.evaluate(() => window.__candelaTumbling);
-  out.tumbling = { lane: st.lane, light: st.light?.position, beforeLight,
+  const lightSame = (a, b) => a && b && a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
+  if (!lightSame(beforeLight, pinnedLight) || !lightSame(st.light?.position, pinnedLight))
+    throw new Error(`tumbling pair not same-light: before=${JSON.stringify(beforeLight)} after=${JSON.stringify(st.light?.position)} pinned=${JSON.stringify(pinnedLight)}`);
+  await page.evaluate(() => window.__candelaTumblingSetLightPin(null));
+  out.tumbling = { lane: st.lane, light: st.light?.position, beforeLight, pinnedLight, sameLight: true,
     shadowPair, timingNote: TIMING_NOTE,
     medianFrameMsShadowsOn: median(timingOn),
     medianFrameMsShadowsOff: median(timingOff),

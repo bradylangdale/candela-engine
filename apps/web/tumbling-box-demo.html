@@ -78,6 +78,8 @@ const canvas = document.querySelector('#scene');
 const params = new URLSearchParams(location.search);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 let shadowsOn = params.get('shadows') !== '0'; // #250, check hook below
+let lightPin = null; // #304: evidence checks pin the orbiting light so
+// before/after presented shots share one light; null restores orbit
 
 const settings = { angle: 25, spin: 2.0, gravity: 9.81, restitution: 0.25, friction: 0.6 };
 let jointMode = 'none';
@@ -292,7 +294,7 @@ function publish() {
 
 function render(now) {
   const t = now / 1000;
-  const lightPos = [3.2 * Math.cos(t * 0.9), 2.4 + 0.5 * Math.sin(t * 1.7),
+  const lightPos = lightPin ?? [3.2 * Math.cos(t * 0.9), 2.4 + 0.5 * Math.sin(t * 1.7),
     3.2 * Math.sin(t * 0.9)];
   const eye = [
     distance * Math.sin(polar) * Math.sin(azimuth),
@@ -402,6 +404,7 @@ for (const btn of document.querySelectorAll('[data-joint]')) {
 }
 
 window.__candelaTumblingSetShadows = (on) => { shadowsOn = !!on; };
+window.__candelaTumblingSetLightPin = (p) => { lightPin = p ? [Number(p[0]), Number(p[1]), Number(p[2])] : null; };
 drop();
 publish();
 requestAnimationFrame(loop);
