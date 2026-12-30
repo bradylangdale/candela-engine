@@ -58,7 +58,11 @@ try {
     && (report.shadowDelta ?? 0) > 0.25 && report.frameMs != null
     && (report.settle?.finalSpeed ?? 999) < 0.5
     && (report.jointRange ?? 0) > 0
-    && (report.drawCalls ?? 0) >= 405;
+    && (report.drawCalls ?? 0) >= 405
+    // #265 deferred legs: mesh alignment + proxy coverage + GI relight
+    && report.meshBounds != null && report.alignment != null
+    && report.coverage?.count === 23 && report.coverage.uncoveredFraction >= 0
+    && report.relightMs != null && (report.probesRelit ?? 0) > 0;
 } catch (e) {
   record.errors.push(String(e?.message ?? e));
 } finally {
