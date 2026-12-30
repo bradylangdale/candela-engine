@@ -16,6 +16,31 @@
 // second triangle wound +Y — fixed to mirror primitives.ts) and
 // sampleSH2 takes a unit vector (probes copy re-normalised redundantly).
 
+// #258 slice 2: delegated exports re-use the typed modules below;
+// the remaining bodies are demo-facing helpers with no typed original.
+// build-engine-web.mjs concatenates math/probes/ssao before this file
+// and strips these imports, keeping engine.js import-free.
+import {
+  mat4Multiply,
+  mat4Perspective,
+  mat4Rotation,
+  mat4Scale,
+  mat4Translation,
+} from "./math";
+import {
+  fibonacciDirections,
+  fromHalfFloat as probesFromHalfFloat,
+  sampleSH2 as probesSampleSH2,
+  sh2Basis as probesSh2Basis,
+} from "./probes";
+import {
+  SSAO_BIAS as SSAO_BIAS_TYPED,
+  SSAO_INTENSITY as SSAO_INTENSITY_TYPED,
+  SSAO_KERNEL_SIZE as SSAO_KERNEL_SIZE_TYPED,
+  SSAO_RADIUS as SSAO_RADIUS_TYPED,
+  ssaoKernel as typedSsaoKernel,
+} from "./ssao";
+
 /** Per-face debug colours for the unit cube. */
 export const FACE_COLORS = {
   "+Z": [1, 0, 0],
@@ -74,28 +99,14 @@ export function lookAt(eye, target, up) {
   return m;
 }
 
-/** Perspective projection matrix. */
+/** Perspective projection matrix (GL clip; delegates to math.ts). */
 export function perspective(fovY, aspect, near, far) {
-  const f = 1 / Math.tan(fovY / 2),
-    m = new Float32Array(16);
-  m[0] = f / aspect;
-  m[5] = f;
-  m[10] = (far + near) / (near - far);
-  m[11] = -1;
-  m[14] = (2 * far * near) / (near - far);
-  return m;
+  return mat4Perspective(fovY, aspect, near, far);
 }
 
-/** Column-major 4x4 matrix multiply. */
+/** Column-major 4x4 matrix multiply (delegates to math.ts). */
 export function multiply(a, b) {
-  const o = new Float32Array(16);
-  for (let c = 0; c < 4; c++)
-    for (let r = 0; r < 4; r++) {
-      let s = 0;
-      for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
-      o[c * 4 + r] = s;
-    }
-  return o;
+  return mat4Multiply(a, b);
 }
 
 /** Interleaved unit-cube geometry with face colours. */
@@ -354,50 +365,26 @@ export function envRadiance(dir) {
   return c.map((v, i) => Math.min(2.2, v + spot * spot * [1.8, 1.4, 0.8][i]));
 }
 
-/** SH2 basis functions for a unit normal. */
+/** SH2 basis functions for a unit normal (delegates to probes.ts). */
 export function sh2Basis(n) {
-  const [x, y, z] = n;
-  return [
-    0.28209479,
-    0.48860252 * y,
-    0.48860252 * z,
-    0.48860252 * x,
-    1.158825 * (x * x - y * y),
-    2.31765 * x * y,
-    2.31765 * z * x,
-    2.31765 * y * z,
-    0.15769568 * (3 * z * z - 1),
-  ];
+  return Array.from(probesSh2Basis(n));
 }
 
-/** Fibonacci-sphere sample directions. */
+/** Fibonacci-sphere sample directions (delegates to probes.ts). */
 export function fibonacci(count) {
-  const out = [],
-    golden = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < count; i++) {
-    const y = 1 - (i / (count - 1)) * 2,
-      r = Math.sqrt(Math.max(0, 1 - y * y));
-    out.push([r * Math.cos(golden * i), y, r * Math.sin(golden * i)]);
-  }
-  return out;
+  return fibonacciDirections(count);
 }
 
-/** Evaluate SH2 coefficients for a normal. */
+/** Evaluate SH2 coefficients for a normal (delegates to probes.ts). */
 export function sampleSH2(coeffs, n) {
-  const basis = sh2Basis(n),
-    out = [0, 0, 0];
-  for (let i = 0; i < 9; i++)
-    for (let c = 0; c < 3; c++) out[c] += coeffs[i * 3 + c] * basis[i];
-  return out;
+  return probesSampleSH2(coeffs, n);
 }
 
-// ssao.ts reference constants — keep in sync.
-
-/** SSAO kernel size (mirrors ssao.ts). */
-export const SSAO_KERNEL_SIZE = 32,
-  SSAO_RADIUS = 0.6,
-  SSAO_BIAS = 0.002,
-  SSAO_INTENSITY = 0.85;
+// SSAO constants delegate to ssao.ts (single source of truth).
+export const SSAO_KERNEL_SIZE = SSAO_KERNEL_SIZE_TYPED,
+  SSAO_RADIUS = SSAO_RADIUS_TYPED,
+  SSAO_BIAS = SSAO_BIAS_TYPED,
+  SSAO_INTENSITY = SSAO_INTENSITY_TYPED;
 
 /** Invert a column-major 4x4 matrix. */
 export function invert(m) {
@@ -429,35 +416,9 @@ export function invert(m) {
   return out;
 }
 
-/** Hemisphere SSAO kernel oriented to a normal. */
+/** Hemisphere SSAO kernel oriented to a normal (delegates to ssao.ts). */
 export function ssaoKernel(count, up) {
-  const ul = Math.hypot(...up);
-  const u = up.map((v) => v / ul);
-  const ref = Math.abs(u[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-  const t = [
-    u[1] * ref[2] - u[2] * ref[1],
-    u[2] * ref[0] - u[0] * ref[2],
-    u[0] * ref[1] - u[1] * ref[0],
-  ];
-  const tl = Math.hypot(...t);
-  const t1 = t.map((v) => v / tl);
-  const t2 = [
-    u[1] * t1[2] - u[2] * t1[1],
-    u[2] * t1[0] - u[0] * t1[2],
-    u[0] * t1[1] - u[1] * t1[0],
-  ];
-  const out = new Float32Array(count * 3);
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < count; i++) {
-    const y = 1 - (i + 0.5) / count;
-    const r = Math.sqrt(Math.max(0, 1 - y * y));
-    const theta = golden * i;
-    const local = [r * Math.cos(theta), y, r * Math.sin(theta)];
-    out[i * 3] = t1[0] * local[0] + u[0] * local[1] + t2[0] * local[2];
-    out[i * 3 + 1] = t1[1] * local[0] + u[1] * local[1] + t2[1] * local[2];
-    out[i * 3 + 2] = t1[2] * local[0] + u[2] * local[1] + t2[2] * local[2];
-  }
-  return out;
+  return typedSsaoKernel(count, up);
 }
 // #158 residual dedupe: ortho / half-float / FNV-1a / bake decode /
 // fixed camera, previously copy-pasted across the M2 demos.
@@ -473,14 +434,9 @@ export function ortho(left, right, bottom, top, near, far) {
   m[15] = 1;
   return m;
 }
-/** Decode an IEEE half float. */
+/** Decode an IEEE half float (delegates to probes.ts). */
 export function fromHalfFloat(half) {
-  const sign = half & 0x8000 ? -1 : 1,
-    exp = (half >> 10) & 0x1f,
-    frac = half & 0x3ff;
-  if (exp === 0) return sign * 2 ** -14 * (frac / 1024);
-  if (exp === 31) return sign * (frac ? NaN : Infinity);
-  return sign * 2 ** (exp - 15) * (1 + frac / 1024);
+  return probesFromHalfFloat(half);
 }
 /** FNV-1a 32-bit hash. */
 export function fnv1a(bytes) {
@@ -608,59 +564,24 @@ export function bakeProbe(samples = 256, evals = 128) {
   return coeffs;
 }
 
-/** Column-major translation matrix. */
+/** Column-major translation matrix (delegates to math.ts). */
 export function translation(x: any, y: any, z: any) {
-  const m = new Float32Array(16);
-  m[0] = 1;
-  m[5] = 1;
-  m[10] = 1;
-  m[15] = 1;
-  m[12] = x;
-  m[13] = y;
-  m[14] = z;
-  return m;
+  return mat4Translation([x, y, z]);
 }
 
-/** Column-major rotation about Y (radians). */
+/** Column-major rotation about Y (radians; delegates to math.ts). */
 export function rotationY(angle: any) {
-  const c = Math.cos(angle),
-    s = Math.sin(angle);
-  const m = new Float32Array(16);
-  m[0] = c;
-  m[2] = -s;
-  m[5] = 1;
-  m[8] = s;
-  m[10] = c;
-  m[15] = 1;
-  return m;
+  return mat4Rotation([0, angle, 0]);
 }
 
-/** Column-major rotation about X (radians). */
+/** Column-major rotation about X (radians; delegates to math.ts). */
 export function rotationX(angle: any) {
-  const c = Math.cos(angle),
-    s = Math.sin(angle);
-  const m = new Float32Array(16);
-  m[0] = 1;
-  m[5] = c;
-  m[6] = s;
-  m[9] = -s;
-  m[10] = c;
-  m[15] = 1;
-  return m;
+  return mat4Rotation([angle, 0, 0]);
 }
 
-/** Column-major rotation about Z (radians). */
+/** Column-major rotation about Z (radians; delegates to math.ts). */
 export function rotationZ(angle: any) {
-  const c = Math.cos(angle),
-    s = Math.sin(angle);
-  const m = new Float32Array(16);
-  m[0] = c;
-  m[1] = s;
-  m[4] = -s;
-  m[5] = c;
-  m[10] = 1;
-  m[15] = 1;
-  return m;
+  return mat4Rotation([0, 0, angle]);
 }
 
 /** Column-major rotation matrix from quaternion [x, y, z, w] (#217). */
@@ -691,14 +612,9 @@ export function modelMatrixQuat(position: any, quat: any, scaleVec: any) {
   );
 }
 
-/** Column-major scale matrix. */
+/** Column-major scale matrix (delegates to math.ts). */
 export function scale(x: any, y: any, z: any) {
-  const m = new Float32Array(16);
-  m[0] = x;
-  m[5] = y;
-  m[10] = z;
-  m[15] = 1;
-  return m;
+  return mat4Scale([x, y, z]);
 }
 
 /**
