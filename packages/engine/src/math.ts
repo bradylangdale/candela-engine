@@ -60,7 +60,7 @@ export function mat4Scale(scale: Vec3): Mat4 {
   return m;
 }
 
-function rotationX(angle: number): Mat4 {
+function mat4RotationX(angle: number): Mat4 {
   const m = mat4Identity();
   const c = Math.cos(angle);
   const s = Math.sin(angle);
@@ -71,7 +71,7 @@ function rotationX(angle: number): Mat4 {
   return m;
 }
 
-function rotationY(angle: number): Mat4 {
+function mat4RotationY(angle: number): Mat4 {
   const m = mat4Identity();
   const c = Math.cos(angle);
   const s = Math.sin(angle);
@@ -82,7 +82,7 @@ function rotationY(angle: number): Mat4 {
   return m;
 }
 
-function rotationZ(angle: number): Mat4 {
+function mat4RotationZ(angle: number): Mat4 {
   const m = mat4Identity();
   const c = Math.cos(angle);
   const s = Math.sin(angle);
@@ -96,8 +96,8 @@ function rotationZ(angle: number): Mat4 {
 /** Rotation from Euler angles (radians, x/y/z). Result is Rz * Ry * Rx. */
 export function mat4Rotation(euler: Euler): Mat4 {
   return mat4Multiply(
-    rotationZ(euler[2]),
-    mat4Multiply(rotationY(euler[1]), rotationX(euler[0])),
+    mat4RotationZ(euler[2]),
+    mat4Multiply(mat4RotationY(euler[1]), mat4RotationX(euler[0])),
   );
 }
 
