@@ -4973,7 +4973,7 @@ export function fibonacci(count) {
 export function sampleSH2(coeffs, n) {
     return probesSampleSH2(coeffs, n);
 }
-// SSAO constants delegate to ssao.ts (single source of truth).
+/** SSAO constants delegating to ssao.ts (single source of truth). */
 export const SSAO_KERNEL_SIZE = SSAO_KERNEL_SIZE_TYPED, SSAO_RADIUS = SSAO_RADIUS_TYPED, SSAO_BIAS = SSAO_BIAS_TYPED, SSAO_INTENSITY = SSAO_INTENSITY_TYPED;
 /** Invert a column-major 4x4 matrix. */
 export function invert(m) {
