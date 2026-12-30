@@ -2430,7 +2430,6 @@ export class WebGPURenderer {
     depthTexGroup1Layout;
     shadowTex;
     shadowRes = 0;
-    depth24 = false; // #304: linear shadow sampling only with the depth24 feature
     // Bumped when shadowTex is recreated (resolution change): pooled
     // bind groups hold a view of the old texture, so the bind key
     // must change or receivers sample stale depth (#250/#257).
@@ -2493,12 +2492,9 @@ export class WebGPURenderer {
         const r = new WebGPURenderer(canvas);
         r.presentEnabled = present;
         r.deferPresentUntilSample = deferPresentUntilSample;
-        // #304: linear depth sampling needs the depth24 feature; request
-        // it only when the adapter exposes it (else shadow sampler stays
-        // linear only on capable devices — see below).
-        const hasDepth24 = adapter.features?.has?.('depth24') ?? false;
-        r.device = await adapter.requestDevice(hasDepth24 ? { features: ['depth24'] } : undefined);
-        r.depth24 = hasDepth24;
+        // #304: depth24plus is a core texture format, so the shadow
+        // sampler needs no feature gate — requestDevice takes none.
+        r.device = await adapter.requestDevice();
         r.device.addEventListener("uncapturederror", (e) => {
             r.lastError = e.error?.message ?? "uncapturederror";
         });
@@ -2541,6 +2537,11 @@ export class WebGPURenderer {
                 {
                     binding: 5,
                     visibility: 0x2, // FRAGMENT
+                    // #304: non-filtering — Dawn rejects a filtering sampler
+                    // on a depth texture sampled with textureSampleLevel,
+                    // and textureSampleCompare needs a uniform array_index
+                    // (face/ci is data-dependent), so the 4-tap PCF below
+                    // is the filter; no feature gate (depth24plus is core).
                     sampler: { type: "non-filtering" },
                 },
                 {
@@ -3121,7 +3122,9 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         });
         const giView = this.giTexture(scene.gi).createView();
         const shadowView = (plan && this.shadowTex ? this.shadowTex : this.dummyShadow).createView({ dimension: "2d-array" });
-        const shadowSampler = this.device.createSampler(this.depth24 ? { magFilter: 'linear', minFilter: 'linear' } : {});
+        // #304: nearest sampler + 4-tap PCF (see layout note above);
+        // depth24plus is core, no feature gate needed.
+        const shadowSampler = this.device.createSampler({});
         this.frameAllocations++; // one shared shadow sampler per frame
         const sharedCsmBuffer = (() => {
             let buf = this.uniformPool.get(`csm:${csmHash}`);
