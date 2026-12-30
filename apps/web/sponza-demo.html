@@ -11,7 +11,7 @@
 <body>
 <h1>Candela #265 — Sponza (dynamic GI + physics playground)</h1>
 <p id="lane">Loading…</p>
-<p id="assetNote">Asset: the 135 MB CC-BY derivative is gitignored (GitHub release <code>sponza-derivative-v1</code>, not bundled with the site). Stage it with <code>node scripts/sponza-check.mjs</code> — it downloads and unzips the release into <code>apps/web/sponza/</code> — then reload. Without staging, this page shows a visible error, never a blank canvas.</p>
+<p id="assetNote">Asset: the 135 MB CC-BY derivative is gitignored (GitHub release <code>sponza-derivative-v1</code>). On the docs site it is staged from that pinned release at build time (#302); locally, stage it with <code>node scripts/sponza-check.mjs</code> — it downloads and unzips the release into <code>apps/web/sponza/</code> — then reload. Without staging, this page shows a visible error, never a blank canvas.</p>
 <p id="degraded" role="status"></p>
 <div id="status" role="status">Stage: asset fetch</div>
 <progress id="bar" max="100" value="0"></progress>
@@ -70,6 +70,8 @@ function showError(msg) {
   statusEl.appendChild(document.createTextNode(' '));
   statusEl.appendChild(btn);
   window.__sponzaReport = { ok: false, lane: api, error: msg };
+  window.__candela = { ok: false, frame: 0, api, lane: api, error: msg };
+  log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
 }
 
 async function decodeTexture(doc, texRef, assetBase) {
@@ -397,12 +399,16 @@ async function main() {
       error: null,
     };
     log(`sponza report: ${JSON.stringify(window.__sponzaReport)}`);
+    log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
+    window.__candela = { ok: window.__sponzaReport.ok, frame: 1, api, lane: window.__sponzaReport.lane, primitives: window.__sponzaReport.primitives };
   } catch (e) {
     giEl.checked = wasGi; shadowEl.checked = wasShadow;
     // Reset the present gate: a failed proof must still leave a
     // presenting interactive canvas, not a blank one under "Ready".
     renderer.releasePresentGate();
     window.__sponzaReport = { ok: false, lane: api, error: String(e?.message ?? e), primitives: scene.meshes.length, captureMs };
+    log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
+    window.__candela = { ok: false, frame: 0, api, lane: api, error: String(e?.message ?? e) };
     statusEl.textContent = `Proof failed: ${String(e?.message ?? e)} — interactive demo still running`;
   }
   frame();
