@@ -101,10 +101,12 @@ try {
     await wait2();
     const on = await window.__candelaSample();
     const drawCallsOn = window.__candelaTumbling.drawCalls;
+    const lightOn = window.__candelaTumbling?.light?.position ?? null;
     window.__candelaTumblingSetShadows(false);
     await wait2();
     const off = await window.__candelaSample();
     const drawCallsOff = window.__candelaTumbling.drawCalls;
+    const lightOff = window.__candelaTumbling?.light?.position ?? null;
     window.__candelaTumblingSetShadows(true);
     let shadowPx = 0, cx = 0, cy = 0;
     for (let y = 0; y < on.h; y++)
@@ -122,9 +124,30 @@ try {
       // runner the light swings during it, so a wait anchored to a
       // pre-pair position can already be satisfied by the time the
       // centroid is measured (#309: main CI moved only 23px).
-      light: window.__candelaTumbling?.light?.position ?? null };
+      light: lightOff,
+      // Horizontal light travel between the on and off samples.
+      // If the light moved appreciably during the pair, the diff
+      // mixes shadow darkening with pure light-motion shading,
+      // which shrinks/grows the footprint for non-shadow reasons
+      // (#310 CI head 9acbdde: second pair 1863px vs 16945px,
+      // both at the same light height).
+      pairDisp: (lightOn && lightOff)
+        ? Math.hypot(lightOff[0] - lightOn[0], lightOff[2] - lightOn[2])
+        : null };
   });
-  const shadow1 = await shadowPair();
+  // Re-capture a pair whose on/off samples straddled a light move
+  // (up to 3 attempts, keep the least-drifting pair). pairDisp is
+  // horizontal-only: height oscillation is handled by waitOpposite.
+  const stablePair = async () => {
+    let best = await shadowPair();
+    for (let attempt = 0; attempt < 2
+      && best.pairDisp != null && best.pairDisp > 1.2; attempt++) {
+      const next = await shadowPair();
+      if (next.pairDisp != null && next.pairDisp < best.pairDisp) best = next;
+    }
+    return best;
+  };
+  const shadow1 = await stablePair();
   // State wait (#244 S6), not a fixed sleep: the light orbits on
   // wall-clock time (0.9 rad/s, radius 3.2), so wait until it has
   // swung to roughly the opposite side of shadow1's measured light
@@ -144,7 +167,7 @@ try {
   };
   const lightDisp = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[2] - b[2]) : 0);
   await (shadow1.light ? waitOpposite(shadow1.light) : Promise.resolve());
-  let shadow2 = await shadowPair();
+  let shadow2 = await stablePair();
   // A pair itself takes frames, so shadow2 may still be close to
   // shadow1's measured light even after the wait above. Re-wait
   // relative to shadow2's own measured light and re-capture, up to
@@ -152,7 +175,7 @@ try {
   for (let attempt = 0; attempt < 2
     && lightDisp(shadow1.light, shadow2.light) <= 5.8; attempt++) {
     await waitOpposite(shadow2.light);
-    shadow2 = await shadowPair();
+    shadow2 = await stablePair();
   }
   record.legs.pointShadow = { first: shadow1, second: shadow2 };
   if (!(shadow1.shadowPx > 2000 && shadow2.shadowPx > 2000))
