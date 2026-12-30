@@ -5,8 +5,9 @@
  * bleeding is real engine GI: createGIProbeGrid raycast-captures
  * this exact room, then relights the cached hits every frame under
  * the orbiting point source — a lamp
- * hanging from a vertical black rod straight to the ceiling, fixture
- * included in the shadow casters; the direct term carries the real
+ * hanging from a vertical black rod straight to the ceiling; the
+ * fixture itself does not cast (Brady: its ceiling shadow looked
+ * ugly), the direct term carries the real
  * point-light cube shadow map (#250), so the blocks cast visible
  * shadows on the floor and back wall. Drag to orbit, pinch/wheel
  * to zoom. Toggle GI or shadows off to compare. Pauses offscreen;
@@ -100,15 +101,14 @@
       // rim, plate and rod are all bulb-scale, not oversized.
       // Vertical black rod straight from the shade top to the
       // ceiling, directly above the light, moving with the
-      // orbit; ceiling plate rides at the rod's top. Mount,
-      // rod, shade and rim cast shadows (Brady: the fixture must
-      // shadow like everything else — the shade darkens the
-      // ceiling above it); only the bulb opts out, since it
-      // contains the point light itself.
+      // orbit; ceiling plate rides at the rod's top. The fixture
+      // does NOT cast shadows (Brady: the shade's ceiling shadow
+      // looked ugly) — mount, rod, shade, rim and bulb all opt
+      // out; the blocks still shadow the floor/back wall.
       const CEILING_Y = 3;
       const BLACK = [0.02, 0.02, 0.03];
       const lampPart = (color, emissive = [0, 0, 0],
-        castShadow = true) => ({
+        castShadow = false) => ({
         geometry: cube, castShadow, color, emissive,
         model: engine.translation(0, -10, 0),
       });
@@ -222,7 +222,7 @@
           giUpdateMs: +gi.stats.updateMs.toFixed(2),
           lightPosition: settings.lightPosition.map((v) => +v.toFixed(3)),
           lamp: { arm: 'vertical', armTop,
-            armLength: +armLength.toFixed(3), castShadow: true,
+            armLength: +armLength.toFixed(3), castShadow: false,
             ceilingPanel: false, bulbSize: 0.12, shadeWidth: 0.14,
             rimWidth: 0.17 },
           error: renderer.error(),

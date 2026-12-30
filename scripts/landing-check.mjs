@@ -104,11 +104,11 @@ try {
     () => window.__candelaLanding?.hero?.giOn === true, { timeout: 10000 });
   check('hero GI toggle on', true);
   check('hero shadows on by default', hero.shadowsOn === true);
-  check('hero lamp vertical rod to ceiling, casts shadow, ' +
+  check('hero lamp vertical rod to ceiling, fixture does not cast, ' +
     'no ceiling panel',
     hero.lamp?.ceilingPanel === false &&
       hero.lamp?.arm === 'vertical' &&
-      hero.lamp?.castShadow === true &&
+      hero.lamp?.castShadow === false &&
       hero.lamp?.armLength > 0.1 &&
       hero.lamp?.armTop?.[1] === 3 &&
       Math.abs(hero.lamp.armTop[0] - hero.lightPosition[0]) < 0.01 &&
