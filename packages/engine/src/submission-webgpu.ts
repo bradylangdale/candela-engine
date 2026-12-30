@@ -17,8 +17,8 @@
 import type {
   EngineRenderer,
   SubmissionBackend,
-  SubmissionGI,
   SubmissionGeometry,
+  SubmissionGI,
   SubmissionMesh,
   SubmissionSample,
   SubmissionScene,
