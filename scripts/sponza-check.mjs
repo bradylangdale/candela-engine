@@ -24,7 +24,7 @@ const staged = join(root, "apps/web/sponza/sponza-derivative.gltf");
 if (!existsSync(staged)) {
   execFileSync("python3", ["-c", `
 import urllib.request, zipfile, pathlib, shutil
-url = "https://github.com/bradylangdale/lumen-engine/releases/download/sponza-derivative-v1/sponza-derivative.zip"
+url = "https://github.com/bradylangdale/candela-engine/releases/download/sponza-derivative-v1/sponza-derivative.zip"
 dst = pathlib.Path("apps/web/sponza")
 dst.mkdir(parents=True, exist_ok=True)
 tmp = pathlib.Path("apps/web/sponza/_download.zip")
