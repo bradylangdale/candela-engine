@@ -1,0 +1,108 @@
+{
+  "cornell": {
+    "lane": "webgl2",
+    "light": [
+      0,
+      2.85,
+      0
+    ],
+    "medianFrameMs": 121.79999995231628,
+    "presented": {
+      "width": 770,
+      "height": 578,
+      "total": 445060,
+      "nonBg": 417734,
+      "nonBgRatio": 0.9386015368714331,
+      "distinct": 27606,
+      "tones": 70,
+      "meanLum": 81.32901273306322
+    },
+    "pageErrors": [],
+    "state": {
+      "lane": "webgl2",
+      "giOn": true,
+      "shadowsOn": true,
+      "giIntensity": 1,
+      "lightIntensity": 1.05,
+      "lightPosition": [
+        0,
+        2.85,
+        0
+      ],
+      "lightColor": [
+        1,
+        1,
+        1
+      ],
+      "animate": false,
+      "captureMs": 93,
+      "captureBytes": 7398336,
+      "giUpdateMs": 2.9,
+      "frameMs": 2.61,
+      "probesUpdated": 192,
+      "probeCount": 384,
+      "bounces": 3,
+      "version": 81,
+      "floorNearRed": [
+        0.894,
+        0.562,
+        0.592
+      ],
+      "floorCentre": [
+        1.287,
+        1.331,
+        1.282
+      ],
+      "floorNearGreen": [
+        0.652,
+        0.945,
+        0.703
+      ],
+      "drawCalls": 15,
+      "ok": true,
+      "glError": null
+    }
+  },
+  "tumbling": {
+    "lane": "webgl2",
+    "light": [
+      -3.0989003635854027,
+      2.46333176653599,
+      -0.7980078549552383
+    ],
+    "shadowPair": {
+      "shadowPx": 3825,
+      "drawCallsOn": 9,
+      "drawCallsOff": 3,
+      "centroid": [
+        497.53281045751635,
+        329.9547712418301
+      ]
+    },
+    "medianFrameMsShadowsOn": 31.40000009536743,
+    "presented": {
+      "width": 770,
+      "height": 434,
+      "total": 334180,
+      "nonBg": 334180,
+      "nonBgRatio": 1,
+      "distinct": 2373,
+      "tones": 49,
+      "meanLum": 29.58845842657783
+    },
+    "pageErrors": [],
+    "main": {
+      "position": [
+        -0.008444854989647865,
+        -0.00006899990694364533,
+        0.9359093904495239
+      ],
+      "eulerDeg": [
+        -179.99995091121966,
+        28.031366072696702,
+        -90.00005207641138
+      ],
+      "state": "settled"
+    }
+  }
+}
