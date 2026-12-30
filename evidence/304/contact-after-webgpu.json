@@ -1,0 +1,190 @@
+{
+  "ok": true,
+  "failures": [],
+  "profile": "webgpu",
+  "useDefaults": true,
+  "shadowOpts": {},
+  "cases": {
+    "high": {
+      "contactW05": {
+        "lumWith": 5.04,
+        "lumWithout": 116.67,
+        "shadowFactor": 0.0432,
+        "error": null
+      },
+      "contactE05": {
+        "lumWith": 25.11,
+        "lumWithout": 123.22,
+        "shadowFactor": 0.2038,
+        "error": null
+      },
+      "contactN05": {
+        "lumWith": 5.56,
+        "lumWithout": 122.33,
+        "shadowFactor": 0.0454,
+        "error": null
+      },
+      "contactS05": {
+        "lumWith": 3.82,
+        "lumWithout": 120.22,
+        "shadowFactor": 0.0318,
+        "error": null
+      },
+      "contactW10": {
+        "lumWith": 5.67,
+        "lumWithout": 116,
+        "shadowFactor": 0.0489,
+        "error": null
+      },
+      "contactN10": {
+        "lumWith": 5.67,
+        "lumWithout": 122.33,
+        "shadowFactor": 0.0463,
+        "error": null
+      },
+      "boundW75": {
+        "lumWith": 5.56,
+        "lumWithout": 113.33,
+        "shadowFactor": 0.049,
+        "error": null
+      },
+      "boundW80": {
+        "lumWith": 23.33,
+        "lumWithout": 112.22,
+        "shadowFactor": 0.2079,
+        "error": null
+      },
+      "boundE55": {
+        "lumWith": 25.11,
+        "lumWithout": 123.22,
+        "shadowFactor": 0.2038,
+        "error": null
+      },
+      "boundE57": {
+        "lumWith": 64.33,
+        "lumWithout": 123.11,
+        "shadowFactor": 0.5226,
+        "error": null
+      },
+      "boundN65": {
+        "lumWith": 25,
+        "lumWithout": 122.11,
+        "shadowFactor": 0.2047,
+        "error": null
+      },
+      "boundN68": {
+        "lumWith": 63.78,
+        "lumWithout": 122.11,
+        "shadowFactor": 0.5223,
+        "error": null
+      },
+      "openSide": {
+        "lumWith": 81.22,
+        "lumWithout": 81.22,
+        "shadowFactor": 1,
+        "error": null
+      },
+      "litSide": {
+        "lumWith": 98.33,
+        "lumWithout": 98.33,
+        "shadowFactor": 1,
+        "error": null
+      }
+    },
+    "above": {
+      "contactW05": {
+        "lumWith": 5.04,
+        "lumWithout": 120.78,
+        "shadowFactor": 0.0417,
+        "error": null
+      },
+      "contactE05": {
+        "lumWith": 5.56,
+        "lumWithout": 120.56,
+        "shadowFactor": 0.0461,
+        "error": null
+      },
+      "contactN05": {
+        "lumWith": 5.56,
+        "lumWithout": 123.22,
+        "shadowFactor": 0.0451,
+        "error": null
+      },
+      "contactS05": {
+        "lumWith": 3.82,
+        "lumWithout": 121,
+        "shadowFactor": 0.0316,
+        "error": null
+      },
+      "contactW10": {
+        "lumWith": 5.67,
+        "lumWithout": 120.33,
+        "shadowFactor": 0.0471,
+        "error": null
+      },
+      "contactN10": {
+        "lumWith": 5.67,
+        "lumWithout": 123.33,
+        "shadowFactor": 0.0459,
+        "error": null
+      },
+      "openSide": {
+        "lumWith": 90.89,
+        "lumWithout": 90.89,
+        "shadowFactor": 1,
+        "error": null
+      },
+      "litSide": {
+        "lumWith": 91.22,
+        "lumWithout": 91.22,
+        "shadowFactor": 1,
+        "error": null
+      }
+    },
+    "low": {
+      "contactW05": {
+        "lumWith": 5.04,
+        "lumWithout": 49.67,
+        "shadowFactor": 0.1015,
+        "error": null
+      },
+      "contactN05": {
+        "lumWith": 18.33,
+        "lumWithout": 63.56,
+        "shadowFactor": 0.2885,
+        "error": null
+      },
+      "contactS05": {
+        "lumWith": 3.82,
+        "lumWithout": 63.89,
+        "shadowFactor": 0.0598,
+        "error": null
+      },
+      "contactW10": {
+        "lumWith": 5.67,
+        "lumWithout": 48.78,
+        "shadowFactor": 0.1162,
+        "error": null
+      },
+      "contactN10": {
+        "lumWith": 37.56,
+        "lumWithout": 63.44,
+        "shadowFactor": 0.5919,
+        "error": null
+      },
+      "openSide": {
+        "lumWith": 30.22,
+        "lumWithout": 30.22,
+        "shadowFactor": 1,
+        "error": null
+      },
+      "litSide": {
+        "lumWith": 177.89,
+        "lumWithout": 177.89,
+        "shadowFactor": 1,
+        "error": null
+      }
+    }
+  },
+  "elapsedMs": 2291
+}

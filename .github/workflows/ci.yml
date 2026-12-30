@@ -209,6 +209,9 @@ jobs:
           node scripts/shadow-coverage-check.mjs --out shadow-coverage-check.json
           cat shadow-coverage-check.json
       - run: |
+          node scripts/shadow-contact-check.mjs --out shadow-contact-check.json
+          cat shadow-contact-check.json
+      - run: |
           node scripts/cornell-box-check.mjs --out cornell-box-check.json
           cat cornell-box-check.json
       - run: |
@@ -231,6 +234,7 @@ jobs:
             tumbling-box-check.json
             python-bridge-check.json
             shadow-coverage-check.json
+            shadow-contact-check.json
             cornell-box-check.json
             sponza-check.json
             sponza-check-webgpu.json

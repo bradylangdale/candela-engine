@@ -2492,6 +2492,8 @@ export class WebGPURenderer {
         const r = new WebGPURenderer(canvas);
         r.presentEnabled = present;
         r.deferPresentUntilSample = deferPresentUntilSample;
+        // #304: depth24plus is a core texture format, so the shadow
+        // sampler needs no feature gate — requestDevice takes none.
         r.device = await adapter.requestDevice();
         r.device.addEventListener("uncapturederror", (e) => {
             r.lastError = e.error?.message ?? "uncapturederror";
@@ -2535,6 +2537,11 @@ export class WebGPURenderer {
                 {
                     binding: 5,
                     visibility: 0x2, // FRAGMENT
+                    // #304: non-filtering — Dawn rejects a filtering sampler
+                    // on a depth texture sampled with textureSampleLevel,
+                    // and textureSampleCompare needs a uniform array_index
+                    // (face/ci is data-dependent), so the 4-tap PCF below
+                    // is the filter; no feature gate (depth24plus is core).
                     sampler: { type: "non-filtering" },
                 },
                 {
@@ -3115,6 +3122,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         });
         const giView = this.giTexture(scene.gi).createView();
         const shadowView = (plan && this.shadowTex ? this.shadowTex : this.dummyShadow).createView({ dimension: "2d-array" });
+        // #304: nearest sampler + 4-tap PCF (see layout note above);
+        // depth24plus is core, no feature gate needed.
         const shadowSampler = this.device.createSampler({});
         this.frameAllocations++; // one shared shadow sampler per frame
         const sharedCsmBuffer = (() => {
