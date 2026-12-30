@@ -2222,6 +2222,9 @@ void main() {
         }
         return { w, h, px };
     }
+    releasePresentGate() {
+        // WebGL2 presents every frame; there is no defer gate to release.
+    }
     info() {
         const gl = this.gl;
         const dbg = gl.getExtension("WEBGL_debug_renderer_info");
@@ -3201,8 +3204,16 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             return result;
         }
         finally {
+            // Release the present gate even on failure: a proof sample()
+            // that throws must not leave render() drawing forever to the
+            // offscreen frameTex with a blank canvas (frame() gates on
+            // hasSampled || !deferPresentUntilSample).
+            this.hasSampled = true;
             this.sampling = false;
         }
+    }
+    releasePresentGate() {
+        this.hasSampled = true;
     }
     async sampleInner() {
         const scene = this.lastScene;

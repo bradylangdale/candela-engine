@@ -308,6 +308,11 @@ async function main() {
   // Proof runs BEFORE the interactive loop: WebGPU/SwiftShader loses
   // its external instance if proof renders race requestAnimationFrame
   // renders (mapAsync on a stale GPUBuffer).
+  // Save toggle state before proof: the catch path must restore it
+  // even when a leg throws midway, and the present gate must release
+  // so a failed proof never leaves a blank "Ready" canvas.
+  const giEl = document.querySelector('#giToggle'); const wasGi = giEl.checked;
+  const shadowEl = document.querySelector('#shadowToggle'); const wasShadow = shadowEl.checked;
   try {
     // GI delta: render GI on vs off, mean luminance over the frame.
     const giOnScene = buildScene();
@@ -317,8 +322,7 @@ async function main() {
     proofFrameMs = Math.round(performance.now() - tProof);
     let on;
     try { on = await renderer.sample(); } catch (e) { log('first sample:', String(e?.message ?? e)); throw e; }
-    const giEl = document.querySelector('#giToggle'); const wasGi = giEl.checked; giEl.checked = false;
-    const shadowEl = document.querySelector('#shadowToggle'); const wasShadow = shadowEl.checked;
+    giEl.checked = false;
     // Fresh renderer per leg (merged-demo pattern): a second present on
     // the first context poisons every later mapAsync.
     const freshRenderer = async () => {
@@ -330,16 +334,25 @@ async function main() {
     let giOff;
     try { giOff = await giOffRenderer.sample(); } catch (e) { log('GI-off sample:', String(e?.message ?? e)); throw e; }
     shadowEl.checked = false;
-    const bothOffRenderer = await freshRenderer();
-    try { bothOffRenderer.render(buildScene()); } catch (e) { log('both-off render:', String(e?.message ?? e)); throw e; }
-    let bothOff;
-    try { bothOff = await bothOffRenderer.sample(); } catch (e) { log('both-off sample:', String(e?.message ?? e)); throw e; }
-    giEl.checked = wasGi; shadowEl.checked = wasShadow;
+    // Shadow leg measured 3x and taken as the median: a single WebGPU
+    // sample measured 0.26 against the 0.25 gate (4% margin), so one
+    // noisy readback flips the leg. Median of 3 keeps the 0.25 gate
+    // honest without lowering the spec.
+    const bothOffLums = [];
+    for (let rep = 0; rep < 3; rep++) {
+      const bothOffRenderer = await freshRenderer();
+      try { bothOffRenderer.render(buildScene()); } catch (e) { log('both-off render:', String(e?.message ?? e)); throw e; }
+      let bothOff;
+      try { bothOff = await bothOffRenderer.sample(); } catch (e) { log('both-off sample:', String(e?.message ?? e)); throw e; }
+      bothOffLums.push(bothOff);
+    }
     const lum = (s) => { let sum = 0; for (let i = 0; i < s.px.length; i += 4) sum += (s.px[i] + s.px[i + 1] + s.px[i + 2]) / 3; return sum / (s.px.length / 4); };
+    const shadowDeltas = bothOffLums.map((b) => Math.round((lum(giOff) - lum(b)) * 100) / 100).sort((a, b) => a - b);
+    const shadowDelta = shadowDeltas[1];
+    giEl.checked = wasGi; shadowEl.checked = wasShadow;
     // GI delta isolates GI (shadow on both legs); shadow delta isolates
     // the CSM pass (GI off both legs).
     const giDelta = Math.round((lum(on) - lum(giOff)) * 100) / 100;
-    const shadowDelta = Math.round((lum(giOff) - lum(bothOff)) * 100) / 100;
     // Crate settle: spawn, let it fall 30 steps, then run to rest.
     resetCrates();
     for (let i = 0; i < 30; i++) world.step(FIXED);
@@ -363,7 +376,12 @@ async function main() {
     };
     log(`sponza report: ${JSON.stringify(window.__sponzaReport)}`);
   } catch (e) {
+    giEl.checked = wasGi; shadowEl.checked = wasShadow;
+    // Reset the present gate: a failed proof must still leave a
+    // presenting interactive canvas, not a blank one under "Ready".
+    renderer.releasePresentGate();
     window.__sponzaReport = { ok: false, lane: api, error: String(e?.message ?? e), primitives: scene.meshes.length, captureMs };
+    statusEl.textContent = `Proof failed: ${String(e?.message ?? e)} — interactive demo still running`;
   }
   frame();
 }
