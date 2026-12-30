@@ -22,6 +22,8 @@ import { collectPageErrors, launchOptions, opt, serveRepo } from './harness.mjs'
 
 const out = opt('out', 'shadow-contact-check.json');
 const profile = opt('profile', 'webgl2');
+const screenshot = opt('screenshot', null);
+const startedAt = Date.now();
 const shadowOpts = {};
 for (const [key, name] of [['bias','bias'], ['normal-bias','normalBias'],
     ['map-size','mapSize'], ['near','near'], ['far','far']]) {
@@ -107,8 +109,15 @@ try {
       }
       cases[name] = out;
     }
+    // Final render for --screenshot: re-render the 'high' +Cube
+    // scene and flush via sample() so the presented frame is the
+    // one page.screenshot captures (same camera/light as 'high').
+    renderer.render(sceneFor([0.3, 3, 0], true));
+    await renderer.sample();
     return cases;
   }, `${served.base}/apps/web/engine.js`, shadowOpts, profile);
+
+  if (screenshot) await page.screenshot({ path: screenshot });
 
   record.cases = results;
   for (const [name, c] of Object.entries(results)) {
@@ -129,6 +138,7 @@ try {
   await browser.close();
   await served.close();
 }
+record.elapsedMs = Date.now() - startedAt;
 record.ok = record.failures.length === 0;
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record, null, 2));

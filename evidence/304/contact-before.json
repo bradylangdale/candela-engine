@@ -1,27 +1,47 @@
 {
-  "ok": true,
-  "failures": [],
+  "ok": false,
+  "failures": [
+    "high: contact gap — contactE05 factor=1 (>0.7, shadow detaches from footprint)",
+    "high: contact gap — contactN05 factor=1 (>0.7, shadow detaches from footprint)",
+    "high: contact gap — contactW10 factor=1 (>0.7, shadow detaches from footprint)",
+    "high: contact gap — contactN10 factor=1 (>0.7, shadow detaches from footprint)",
+    "high: contact gap — boundW75 factor=1 (>0.7, shadow detaches from footprint)",
+    "high: contact gap — boundW80 factor=1 (>0.7, shadow detaches from footprint)",
+    "high: contact gap — boundE55 factor=1 (>0.7, shadow detaches from footprint)",
+    "high: contact gap — boundE57 factor=1 (>0.7, shadow detaches from footprint)",
+    "high: contact gap — boundN65 factor=1 (>0.7, shadow detaches from footprint)",
+    "high: contact gap — boundN68 factor=1 (>0.7, shadow detaches from footprint)",
+    "above: contact gap — contactE05 factor=1 (>0.7, shadow detaches from footprint)",
+    "above: contact gap — contactN05 factor=1 (>0.7, shadow detaches from footprint)",
+    "above: contact gap — contactW10 factor=1 (>0.7, shadow detaches from footprint)",
+    "above: contact gap — contactN10 factor=1 (>0.7, shadow detaches from footprint)",
+    "low: contact gap — contactN05 factor=1 (>0.7, shadow detaches from footprint)",
+    "low: contact gap — contactW10 factor=1 (>0.7, shadow detaches from footprint)",
+    "low: contact gap — contactN10 factor=1 (>0.7, shadow detaches from footprint)"
+  ],
   "profile": "webgl2",
-  "useDefaults": true,
-  "shadowOpts": {},
+  "useDefaults": false,
+  "shadowOpts": {
+    "bias": 0.5
+  },
   "cases": {
     "high": {
       "contactW05": {
-        "lumWith": 5.04,
+        "lumWith": 78.93,
         "lumWithout": 116.67,
-        "shadowFactor": 0.0432,
+        "shadowFactor": 0.6765,
         "error": null
       },
       "contactE05": {
-        "lumWith": 25.11,
+        "lumWith": 123.11,
         "lumWithout": 123.11,
-        "shadowFactor": 0.204,
+        "shadowFactor": 1,
         "error": null
       },
       "contactN05": {
-        "lumWith": 5.56,
+        "lumWith": 122.22,
         "lumWithout": 122.22,
-        "shadowFactor": 0.0455,
+        "shadowFactor": 1,
         "error": null
       },
       "contactS05": {
@@ -31,51 +51,51 @@
         "error": null
       },
       "contactW10": {
-        "lumWith": 5.67,
+        "lumWith": 115.89,
         "lumWithout": 115.89,
-        "shadowFactor": 0.0489,
+        "shadowFactor": 1,
         "error": null
       },
       "contactN10": {
-        "lumWith": 5.67,
+        "lumWith": 122.22,
         "lumWithout": 122.22,
-        "shadowFactor": 0.0464,
+        "shadowFactor": 1,
         "error": null
       },
       "boundW75": {
-        "lumWith": 5.56,
+        "lumWith": 113.44,
         "lumWithout": 113.44,
-        "shadowFactor": 0.049,
+        "shadowFactor": 1,
         "error": null
       },
       "boundW80": {
-        "lumWith": 23.44,
+        "lumWith": 112.33,
         "lumWithout": 112.33,
-        "shadowFactor": 0.2087,
+        "shadowFactor": 1,
         "error": null
       },
       "boundE55": {
-        "lumWith": 25.11,
+        "lumWith": 123.11,
         "lumWithout": 123.11,
-        "shadowFactor": 0.204,
+        "shadowFactor": 1,
         "error": null
       },
       "boundE57": {
-        "lumWith": 64.33,
+        "lumWith": 123.11,
         "lumWithout": 123.11,
-        "shadowFactor": 0.5226,
+        "shadowFactor": 1,
         "error": null
       },
       "boundN65": {
-        "lumWith": 25.11,
+        "lumWith": 122.22,
         "lumWithout": 122.22,
-        "shadowFactor": 0.2055,
+        "shadowFactor": 1,
         "error": null
       },
       "boundN68": {
-        "lumWith": 63.78,
+        "lumWith": 122.11,
         "lumWithout": 122.11,
-        "shadowFactor": 0.5223,
+        "shadowFactor": 1,
         "error": null
       },
       "openSide": {
@@ -93,21 +113,21 @@
     },
     "above": {
       "contactW05": {
-        "lumWith": 5.04,
+        "lumWith": 81.71,
         "lumWithout": 120.78,
-        "shadowFactor": 0.0417,
+        "shadowFactor": 0.6765,
         "error": null
       },
       "contactE05": {
-        "lumWith": 5.56,
+        "lumWith": 120.56,
         "lumWithout": 120.56,
-        "shadowFactor": 0.0461,
+        "shadowFactor": 1,
         "error": null
       },
       "contactN05": {
-        "lumWith": 5.56,
+        "lumWith": 123.33,
         "lumWithout": 123.33,
-        "shadowFactor": 0.045,
+        "shadowFactor": 1,
         "error": null
       },
       "contactS05": {
@@ -117,15 +137,15 @@
         "error": null
       },
       "contactW10": {
-        "lumWith": 5.67,
+        "lumWith": 120.33,
         "lumWithout": 120.33,
-        "shadowFactor": 0.0471,
+        "shadowFactor": 1,
         "error": null
       },
       "contactN10": {
-        "lumWith": 5.67,
+        "lumWith": 123.33,
         "lumWithout": 123.33,
-        "shadowFactor": 0.0459,
+        "shadowFactor": 1,
         "error": null
       },
       "openSide": {
@@ -143,15 +163,15 @@
     },
     "low": {
       "contactW05": {
-        "lumWith": 5.04,
+        "lumWith": 34.26,
         "lumWithout": 49.67,
-        "shadowFactor": 0.1015,
+        "shadowFactor": 0.6898,
         "error": null
       },
       "contactN05": {
-        "lumWith": 18.33,
+        "lumWith": 63.44,
         "lumWithout": 63.44,
-        "shadowFactor": 0.289,
+        "shadowFactor": 1,
         "error": null
       },
       "contactS05": {
@@ -161,15 +181,15 @@
         "error": null
       },
       "contactW10": {
-        "lumWith": 5.67,
+        "lumWith": 48.78,
         "lumWithout": 48.78,
-        "shadowFactor": 0.1162,
+        "shadowFactor": 1,
         "error": null
       },
       "contactN10": {
-        "lumWith": 37.56,
+        "lumWith": 63.33,
         "lumWithout": 63.33,
-        "shadowFactor": 0.593,
+        "shadowFactor": 1,
         "error": null
       },
       "openSide": {
@@ -185,5 +205,6 @@
         "error": null
       }
     }
-  }
+  },
+  "elapsedMs": 1692
 }
