@@ -10,6 +10,7 @@ import {
   octaCacheBytes,
   octaChebyshevWeight,
   octahedralBin,
+  octahedralBudgetReport,
   octaWithinBudget,
   retraceOctahedralProbe,
   updateOctahedralBatch,
@@ -324,5 +325,32 @@ describe("#318 octahedral re-trace (slice 3)", () => {
         maxDist: 4,
       }),
     ).toThrow(/origin/);
+  });
+});
+
+describe("#318 octahedral budget report (slice 4)", () => {
+  it("reports 8192 probes as 2.62 MiB, within budget, 320 B/probe", () => {
+    const r = octahedralBudgetReport(OCTA_MAX_PROBES);
+    expect(r.probeCount).toBe(8192);
+    expect(r.bytes).toBe(8192 * 16 * 5 * 4); // 2,621,440 bytes
+    expect(r.bytesPerProbe).toBe(320);
+    expect(r.withinBudget).toBe(true);
+    expect(r.maxProbes).toBe(8192);
+    expect(r.maxBytes).toBe(8 * 1024 * 1024);
+  });
+
+  it("reports the per-frame rays envelope from the 256-512 x 128 budget", () => {
+    const r = octahedralBudgetReport(1024);
+    expect(r.raysPerFrameMin).toBe(256 * 128);
+    expect(r.raysPerFrameMax).toBe(512 * 128);
+    expect(r.bytes).toBe(1024 * 320);
+  });
+
+  it("flags over-cap counts and rejects invalid input", () => {
+    expect(octahedralBudgetReport(16384).withinBudget).toBe(false);
+    expect(octahedralBudgetReport(0).bytes).toBe(0);
+    expect(octahedralBudgetReport(0).withinBudget).toBe(true);
+    expect(() => octahedralBudgetReport(1.5)).toThrow(/non-negative integer/);
+    expect(() => octahedralBudgetReport(-1)).toThrow(/non-negative integer/);
   });
 });

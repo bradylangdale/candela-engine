@@ -132,6 +132,44 @@ export function octaWithinBudget(probeCount: number): boolean {
 }
 
 /**
+ * Budget report for a probe count (#318 slice 4, acceptance:
+ * "probe count/memory vs ADR budgets reported"). Combines the
+ * cache bytes with the per-frame update envelope so a caller can
+ * state probe count, memory, and rays/frame from one call instead
+ * of re-deriving the constants. Throws on a non-integer or
+ * negative probe count (same contract as `octaCacheBytes`).
+ */
+export interface OctahedralBudgetReport {
+  probeCount: number;
+  bytes: number;
+  bytesPerProbe: number;
+  withinBudget: boolean;
+  maxProbes: number;
+  maxBytes: number;
+  /** Rays cast per frame at the minimum update budget. */
+  raysPerFrameMin: number;
+  /** Rays cast per frame at the maximum update budget. */
+  raysPerFrameMax: number;
+}
+
+export function octahedralBudgetReport(
+  probeCount: number,
+): OctahedralBudgetReport {
+  const bytes = octaCacheBytes(probeCount);
+  return {
+    probeCount,
+    bytes,
+    bytesPerProbe:
+      OCTA_BINS * OCTA_FLOATS_PER_BIN * Float32Array.BYTES_PER_ELEMENT,
+    withinBudget: octaWithinBudget(probeCount),
+    maxProbes: OCTA_MAX_PROBES,
+    maxBytes: OCTA_MAX_BYTES,
+    raysPerFrameMin: OCTA_UPDATE_MIN * OCTA_RAYS_PER_PROBE,
+    raysPerFrameMax: OCTA_UPDATE_MAX * OCTA_RAYS_PER_PROBE,
+  };
+}
+
+/**
  * Octahedral bin index for a direction. Accepts any non-zero, finite
  * vector (normalized internally). Throws on a zero or non-finite
  * vector (NaN/Infinity components would otherwise normalize to NaN
