@@ -161,10 +161,7 @@ export function gtaoStepDistance(
  */
 export function gtaoVisibility(horizon: number): number {
   const h = Math.min(Math.PI / 2, Math.max(0, horizon));
-  return Math.min(
-    1,
-    Math.max(0, 1 - GTAO_VISIBILITY_GAIN * Math.sin(h)),
-  );
+  return Math.min(1, Math.max(0, 1 - GTAO_VISIBILITY_GAIN * Math.sin(h)));
 }
 
 /**

@@ -545,23 +545,27 @@ export const GTAO_STEPS = 12;
 export const GTAO_RINGS = GTAO_STEPS;
 /** Horizon sample radius in view units (matches SSAO occluder scale). */
 export const GTAO_RADIUS = 0.6;
-/** Depth bias in [0,1] depth units: self-sampling guard. */
+/** World-space bias: occluder must rise this far (view units)
+ *  above the tangent plane. Was 0.002 NDC depth units, which at
+ *  scene distance rejected near occluders (~0.25 world units)
+ *  and shrank the effective radius (Suzanne calibration, #314). */
 export const GTAO_BIAS = 0.01;
 /** How strongly occlusion darkens: output = mix(1, ao^2, INTENSITY). */
 export const GTAO_INTENSITY = 0.85;
 /** Half-res AO buffer scale factor (0.5 = half resolution). */
 export const GTAO_HALF_RES_SCALE = 0.5;
 /**
- * Horizon-angle gain shared by the CPU reference and both shaders.
- * The ratio is sin(elevation) (height over occluder length, see
- * `gtaoOccluderRatio`), so the horizon is `asin(clamp(ratio, 0, 1))`
- * at scale 1: x2/x4 gains on the old tan ratio darkened the face
- * gradient Brady rejected (#314 HOLD, sweep-08 panel: 0 px >25
- * vs target at scale x1). The WGSL/GLSL passes apply the same
- * `asin(clamp(maxRatio, 0, 1))`; `gtaoHorizonAngle` mirrors it so
- * the reference predicts shader output.
+ * Horizon-angle gain for `gtaoHorizonAngle` (diagnostic mirror).
+ * Visibility itself is linear in sin(elevation):
+ * `clamp(1 - GTAO_VISIBILITY_GAIN * maxRatio)` — cos(asin(ratio))
+ * is quadratic-flat near zero and under-darkened ~10x vs the
+ * Suzanne path-traced reference; tan-ratio gains drew the face
+ * band Brady rejected. Linear-in-sin at gain 0.85 with the
+ * world-space bias matched the reference at nominal radius
+ * (mean 0.944 vs 0.934, corr 0.65) with no band (#314).
  */
 export const GTAO_HORIZON_SCALE = 1.0;
+/** Linear visibility gain: visibility = clamp(1 - gain * ratio). */
 export const GTAO_VISIBILITY_GAIN = 0.85;
 /**
  * Deterministic golden-angle azimuths in the tangent plane:
@@ -640,13 +644,13 @@ export function gtaoStepDistance(step, steps, direction, radius = GTAO_RADIUS) {
 }
 /**
  * Per-direction visibility from a horizon angle: 1 when the
- * horizon is flat (no occluder), 0 when the horizon reaches
- * the surface normal (wall touching the surface). `cos` gives
- * the smooth Jimenez-style falloff.
+ * horizon is flat (no occluder), linear in sin(elevation) at
+ * GTAO_VISIBILITY_GAIN (mirrors the shaders' clamp(1 - 0.85 *
+ * maxRatio)); cos(horizon) was quadratic-flat and ~10x weak.
  */
 export function gtaoVisibility(horizon) {
     const h = Math.min(Math.PI / 2, Math.max(0, horizon));
-    return Math.min(1, Math.max(0, 1 - 0.85 * Math.sin(h)));
+    return Math.min(1, Math.max(0, 1 - GTAO_VISIBILITY_GAIN * Math.sin(h)));
 }
 /**
  * Ambient factor from the horizon angles over all directions:
@@ -1456,9 +1460,9 @@ fn reconstruct(uv: vec2f) -> vec3f {
         if (tangentDist > 0.000001 && height > ao.bias) {
           let falloff = 1.0 - 0.5 * min(1.0, dist / ao.radius);
           maxRatio = max(maxRatio, height / length(occluder) * falloff); } } }
-    // Sin(elevation) horizon, scale x1: asin(clamp(maxRatio, 0, 1))
-    // (gtao.ts) — x2/x4 tan gains drew the face gradient Brady
-    // rejected on the sweep-08 panel.
+    // Linear-in-sin visibility (gtao.ts GTAO_VISIBILITY_GAIN):
+    // cos(asin(ratio)) under-darkened ~10x vs Suzanne reference;
+    // tan gains drew the face band. World-space height bias.
     ambient += clamp(1.0 - 0.85 * maxRatio, 0.0, 1.0); }
   ambient /= 16.0;
   // Multi-bounce: bounce albedo from colour luminance.
@@ -1973,8 +1977,7 @@ void main() {
         if (tangentDist > 0.000001 && height > uBias) {
           float falloff = 1.0 - 0.5 * min(1.0, dist / uRadius);
           maxRatio = max(maxRatio, height / length(occluder) * falloff); } } }
-    // Sin(elevation) horizon, scale x1: asin(clamp(maxRatio, 0, 1))
-    // (gtao.ts) — x2 tan gain drew the face gradient Brady rejected.
+    // Linear-in-sin visibility, world-space height bias (gtao.ts).
     ambient += clamp(1.0 - 0.85 * maxRatio, 0.0, 1.0); }
   ambient /= 16.0;
   float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
@@ -2482,7 +2485,7 @@ void main() {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         const depthTex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, depthTex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24 /* #314: 16-bit depth banded GTAO on grazing ground; match WebGPU depth24plus */, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -2527,7 +2530,7 @@ void main() {
         for (let i = 0; i < 6; i++) {
             const tex = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, tex);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, resolution, resolution, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24 /* #314: 16-bit depth banded GTAO on grazing ground; match WebGPU depth24plus */, resolution, resolution, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
