@@ -13,12 +13,16 @@
  * follow-on slices; this one must prove the binning, the Chebyshev
  * weighting, and the memory budget before any GPU work hangs off it.
  *
- * Binning: classic octahedral projection. A unit direction maps to
- * the octahedron surface as
- *   uv = (x, y) / (|x| + |y| + |z|)            (front, z >= 0)
- *   uv = ((1 - |y|) * sign(x), (1 - |x|) * sign(y))  (back, z < 0, folded)
+ * Binning: classic octahedral projection. A direction first maps
+ * to the L1-projected point p = (x, y) / (|x| + |y| + |z|), then
+ *   uv = p                                    (front, z >= 0)
+ *   uv = ((1 - |p.y|) * sign(p.x),
+ *         (1 - |p.x|) * sign(p.y))            (back, z < 0, folded)
  * then quantizes to a RES x RES grid (RES = 4 -> 16 bins). The fold
- * is the standard octahedral unwrap; it is continuous except at the
+ * applies to p, not to the raw unit components: on the equator
+ * |p.x| + |p.y| = 1, so (1 - |p.y|) = |p.x| and the back formula
+ * reduces to p — continuous across the equator (the raw-component
+ * fold jumps by up to ~0.5 in uv there). Continuous except at the
  * octahedron vertices, which is acceptable for a cache bin.
  *
  * Resolution rationale (ADR-009 §3.1/3.2 specifies an 8×8 half-float
@@ -90,10 +94,16 @@ export function octahedralBin(dir: readonly [number, number, number]): number {
     u = nx / d;
     v = ny / d;
   } else {
-    // Fold the back hemisphere onto the front: (1-|y|)*sign(x),
-    // (1-|x|)*sign(y) — the standard octahedral unwrap for z < 0.
-    u = (1 - Math.abs(ny)) * Math.sign(nx || 1);
-    v = (1 - Math.abs(nx)) * Math.sign(ny || 1);
+    // Fold the back hemisphere onto the front: project to p first
+    // (L1 norm), then (1-|p.y|)*sign(p.x), (1-|p.x|)*sign(p.y).
+    // On the equator |p.x|+|p.y| = 1, so this reduces to p and is
+    // continuous with the front branch (the raw-component fold was
+    // not: it jumps bins for off-axis directions).
+    const d = Math.abs(nx) + Math.abs(ny) + Math.abs(nz);
+    const px = nx / d;
+    const py = ny / d;
+    u = (1 - Math.abs(py)) * (px < 0 ? -1 : 1);
+    v = (1 - Math.abs(px)) * (py < 0 ? -1 : 1);
   }
   const gx = Math.min(
     OCTA_RES - 1,
@@ -111,15 +121,25 @@ export function octahedralBin(dir: readonly [number, number, number]): number {
  * probe whose bin stored depth `mean`/`variance`. Mirrors
  * giVisibilityWeight (gi.ts): 1 inside the mean, else
  * (var / (var + diff^2))^2. Negative mean is the absent sentinel.
+ * Guarded: non-finite mean/variance/dist returns 0 (no visibility)
+ * rather than propagating NaN, and negative variance is clamped to
+ * 0 so the weight never exceeds 1 (var/(var+diff^2) > 1 when var < 0).
  */
 export function octaChebyshevWeight(
   mean: number,
   variance: number,
   dist: number,
 ): number {
+  if (
+    !Number.isFinite(mean) ||
+    !Number.isFinite(variance) ||
+    !Number.isFinite(dist)
+  )
+    return 0;
   if (mean < 0 || dist <= mean) return 1;
   const diff = dist - mean;
-  const cheb = variance / (variance + diff * diff);
+  const varClamped = Math.max(0, variance);
+  const cheb = varClamped / (varClamped + diff * diff);
   return cheb * cheb;
 }
 
@@ -156,7 +176,9 @@ export class OctahedralCache {
     return (probe * OCTA_BINS + bin) * OCTA_FLOATS_PER_BIN;
   }
 
-  /** Store RGB radiance + depth moments for `dir` at `probe`. */
+  /** Store RGB radiance + depth moments for `dir` at `probe`. Throws
+   * on non-finite radiance/mean/variance or negative variance
+   * (a NaN/negative moment would silently poison every later sample). */
   store(
     probe: number,
     dir: readonly [number, number, number],
@@ -164,6 +186,20 @@ export class OctahedralCache {
     mean: number,
     variance: number,
   ): void {
+    if (
+      !Number.isFinite(radiance[0]) ||
+      !Number.isFinite(radiance[1]) ||
+      !Number.isFinite(radiance[2]) ||
+      !Number.isFinite(mean) ||
+      !Number.isFinite(variance)
+    )
+      throw new Error(
+        `OctahedralCache: store got a non-finite radiance/mean/variance`,
+      );
+    if (variance < 0)
+      throw new Error(
+        `OctahedralCache: store variance must be >= 0, got ${variance}`,
+      );
     const o = this.offset(probe, octahedralBin(dir));
     this.data[o] = radiance[0];
     this.data[o + 1] = radiance[1];
@@ -175,13 +211,18 @@ export class OctahedralCache {
   /**
    * Sample radiance for `dir` at `probe`, attenuated by the
    * Chebyshev weight at distance `dist` (distance from probe to
-   * the shading point). Returns black for unwritten bins.
+   * the shading point). Returns black for unwritten bins. Throws
+   * on non-finite or negative `dist`.
    */
   sample(
     probe: number,
     dir: readonly [number, number, number],
     dist: number,
   ): [number, number, number] {
+    if (!Number.isFinite(dist) || dist < 0)
+      throw new Error(
+        `OctahedralCache: sample dist must be a finite non-negative number, got ${dist}`,
+      );
     const o = this.offset(probe, octahedralBin(dir));
     const w = octaChebyshevWeight(
       this.data[o + 3] ?? -1,

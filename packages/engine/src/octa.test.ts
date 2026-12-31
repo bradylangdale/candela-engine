@@ -59,6 +59,35 @@ describe("#318 octahedral radiance cache (slice 1)", () => {
     expect(octahedralBin([1, 0, -0.1])).toBe(11);
   });
 
+  it("off-axis equator crossings keep the same bin (±0.001 in z)", () => {
+    // The near-axis pairs above mask the fold error: the raw-unit fold
+    // jumps bins for off-axis directions. Folding the L1-projected p
+    // keeps front/back in the same bin.
+    const pairs: Array<
+      [readonly [number, number, number], readonly [number, number, number]]
+    > = [
+      [
+        [0.5, 0.6, 0.001],
+        [0.5, 0.6, -0.001],
+      ],
+      [
+        [-0.6, 0.5, 0.001],
+        [-0.6, 0.5, -0.001],
+      ],
+      [
+        [0.7, -0.4, 0.001],
+        [0.7, -0.4, -0.001],
+      ],
+      [
+        [-0.4, -0.8, 0.001],
+        [-0.4, -0.8, -0.001],
+      ],
+    ];
+    for (const [front, back] of pairs) {
+      expect(octahedralBin(back)).toBe(octahedralBin(front));
+    }
+  });
+
   it("octaWithinBudget is a predicate: invalid input returns false", () => {
     expect(octaWithinBudget(-1)).toBe(false);
     expect(octaWithinBudget(1.5)).toBe(false);
@@ -86,6 +115,39 @@ describe("#318 octahedral radiance cache (slice 1)", () => {
     expect(octaChebyshevWeight(2, 2, 4)).toBeGreaterThan(far);
     // Absent sentinel: no attenuation.
     expect(octaChebyshevWeight(-1, 0, 100)).toBe(1);
+  });
+
+  it("Chebyshev weight is guarded: negative variance clamps, non-finite returns 0", () => {
+    // var < 0 unclamped gives weight > 1 (var/(var+diff^2) with var=-4).
+    expect(octaChebyshevWeight(2, -4, 3)).toBe(0);
+    expect(octaChebyshevWeight(2, 0, 3)).toBe(0);
+    expect(octaChebyshevWeight(Number.NaN, 0.5, 3)).toBe(0);
+    expect(octaChebyshevWeight(2, Number.NaN, 3)).toBe(0);
+    expect(octaChebyshevWeight(2, 0.5, Number.NaN)).toBe(0);
+    expect(octaChebyshevWeight(2, 0.5, Number.POSITIVE_INFINITY)).toBe(0);
+  });
+
+  it("store rejects non-finite radiance/moments and negative variance", () => {
+    const cache = new OctahedralCache(2);
+    expect(() => cache.store(0, [0, 0, 1], [Number.NaN, 1, 1], 1, 0)).toThrow(
+      /non-finite/,
+    );
+    expect(() => cache.store(0, [0, 0, 1], [1, 1, 1], Number.NaN, 0)).toThrow(
+      /non-finite/,
+    );
+    expect(() =>
+      cache.store(0, [0, 0, 1], [1, 1, 1], 1, Number.POSITIVE_INFINITY),
+    ).toThrow(/non-finite/);
+    expect(() => cache.store(0, [0, 0, 1], [1, 1, 1], 1, -1)).toThrow(/>= 0/);
+  });
+
+  it("sample rejects non-finite or negative dist", () => {
+    const cache = new OctahedralCache(2);
+    expect(() => cache.sample(0, [0, 0, 1], Number.NaN)).toThrow(/dist/);
+    expect(() => cache.sample(0, [0, 0, 1], -1)).toThrow(/dist/);
+    expect(() => cache.sample(0, [0, 0, 1], Number.POSITIVE_INFINITY)).toThrow(
+      /dist/,
+    );
   });
 
   it("store/sample round-trips radiance, attenuated by Chebyshev distance", () => {
