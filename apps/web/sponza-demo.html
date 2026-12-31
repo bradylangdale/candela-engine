@@ -375,15 +375,19 @@ async function main() {
     try { aoOff = await aoOffRenderer.sample(); } catch (e) { log('AO-off sample:', String(e?.message ?? e)); throw e; }
     aoEl.checked = wasAo;
     giEl.checked = false;
-    const giOffRenderer = await freshRenderer();
-    try { giOffRenderer.render(buildScene()); } catch (e) { log('GI-off render:', String(e?.message ?? e)); throw e; }
-    let giOff;
-    try { giOff = await giOffRenderer.sample(); } catch (e) { log('GI-off sample:', String(e?.message ?? e)); throw e; }
+    // Shadow leg measured 3x on BOTH legs and taken as the median of
+    // the luminance difference: a single WebGPU sample measured 0.26
+    // against the 0.25 gate (4% margin), so one noisy readback flips
+    // the leg. Medians on both sides keep the 0.25 gate honest
+    // without lowering the spec (a median bothOff against a single
+    // giOff still left the whole delta on one readback).
+    const giOffSamples = [];
+    for (let rep = 0; rep < 3; rep++) {
+      const giOffRenderer = await freshRenderer();
+      try { giOffRenderer.render(buildScene()); } catch (e) { log('GI-off render:', String(e?.message ?? e)); throw e; }
+      try { giOffSamples.push(await giOffRenderer.sample()); } catch (e) { log('GI-off sample:', String(e?.message ?? e)); throw e; }
+    }
     shadowEl.checked = false;
-    // Shadow leg measured 3x and taken as the median: a single WebGPU
-    // sample measured 0.26 against the 0.25 gate (4% margin), so one
-    // noisy readback flips the leg. Median of 3 keeps the 0.25 gate
-    // honest without lowering the spec.
     const bothOffLums = [];
     for (let rep = 0; rep < 3; rep++) {
       const bothOffRenderer = await freshRenderer();
@@ -393,13 +397,14 @@ async function main() {
       bothOffLums.push(bothOff);
     }
     const lum = (s) => { let sum = 0; for (let i = 0; i < s.px.length; i += 4) sum += (s.px[i] + s.px[i + 1] + s.px[i + 2]) / 3; return sum / (s.px.length / 4); };
-    const shadowDeltas = bothOffLums.map((b) => Math.round((lum(giOff) - lum(b)) * 100) / 100).sort((a, b) => a - b);
-    const shadowDelta = shadowDeltas[1];
+    const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+    const shadowDelta = Math.round((median(giOffSamples.map(lum)) - median(bothOffLums.map(lum))) * 100) / 100;
     giEl.checked = wasGi; shadowEl.checked = wasShadow; aoEl.checked = wasAo;
     // GI delta isolates GI (shadow on both legs); shadow delta isolates
     // the CSM pass (GI off both legs); AO delta isolates GTAO (GI and
     // shadow on both legs, AO on vs off).
-    const giDelta = Math.round((lum(on) - lum(giOff)) * 100) / 100;
+    const medianLumGiOff = median(giOffSamples.map(lum));
+    const giDelta = Math.round((lum(on) - medianLumGiOff) * 100) / 100;
     const aoDelta = Math.round((lum(aoOff) - lum(on)) * 100) / 100;
     // Pixel-level AO contact check: mean luminance alone is swamped by
     // GI brightness on the open hall (measured 0.01 with AO on). Count
