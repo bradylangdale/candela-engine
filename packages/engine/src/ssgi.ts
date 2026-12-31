@@ -531,3 +531,143 @@ export function ssgiCompute(input: SSGIComputeInput): SSGIComputeResult {
   }
   return { indirect, confidence, hits };
 }
+
+/** Options for the final-image composite (slice 3). */
+export interface SSGICompositeOptions {
+  /** Previous-frame full-res composite, for temporal feedback. */
+  prevComposite?: Float32Array;
+  /** Feedback weight toward `prevComposite`; defaults to
+   * SSGI_FEEDBACK_BLEND when a previous frame is supplied. */
+  feedbackBlend?: number;
+}
+
+/** Result of compositing the half-res SSGI term into a full-res image. */
+export interface SSGICompositeResult {
+  /** Full-res RGB: direct + upscaled SSGI indirect, feedback-blended. */
+  composite: Float32Array;
+  /** Mean per-pixel max-channel |composite - direct| (0 = SSGI off). */
+  deltaMean: number;
+  /** Max per-pixel max-channel |composite - direct|. */
+  deltaMax: number;
+}
+
+function sampleHalfResRgb(
+  buf: Float32Array,
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+): [number, number, number] {
+  const cx = Math.min(Math.max(x, 0), width - 1);
+  const cy = Math.min(Math.max(y, 0), height - 1);
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(x0 + 1, width - 1);
+  const y1 = Math.min(y0 + 1, height - 1);
+  const fx = cx - x0;
+  const fy = cy - y0;
+  const out: [number, number, number] = [0, 0, 0];
+  for (let ch = 0; ch < 3; ch++) {
+    const at = (px: number, py: number): number => {
+      const v = buf[py * width * 3 + px * 3 + ch];
+      return v !== undefined && Number.isFinite(v) ? v : 0;
+    };
+    const top = at(x0, y0) * (1 - fx) + at(x1, y0) * fx;
+    const bottom = at(x0, y1) * (1 - fx) + at(x1, y1) * fx;
+    out[ch] = top * (1 - fy) + bottom * fy;
+  }
+  return out;
+}
+
+/**
+ * Slice 3 — composite the half-res SSGI indirect term (from
+ * `ssgiCompute`) into a full-res final image: bilinearly upscale
+ * the indirect term to the full-res grid, add it to the full-res
+ * direct term, and optionally blend toward the previous frame's
+ * composite with `ssgiFeedback` (non-finite entries read as 0, so
+ * the output is always finite). With a zero indirect term and no
+ * previous frame the composite equals `direct` exactly — SSGI off
+ * is today's image. `deltaMean`/`deltaMax` measure the SSGI
+ * contribution per pixel (max-channel absolute difference from
+ * `direct`), the pixel/temporal gate leg that can fail: zero when
+ * SSGI contributes nothing, positive when it bounces. The full-res
+ * grid must be at least as large as the half-res grid in both axes.
+ */
+export function ssgiComposite(
+  indirect: Float32Array,
+  halfWidth: number,
+  halfHeight: number,
+  direct: Float32Array,
+  fullWidth: number,
+  fullHeight: number,
+  options: SSGICompositeOptions = {},
+): SSGICompositeResult {
+  if (!Number.isInteger(halfWidth) || halfWidth <= 0)
+    throw new Error("ssgiComposite: halfWidth must be a positive integer");
+  if (!Number.isInteger(halfHeight) || halfHeight <= 0)
+    throw new Error("ssgiComposite: halfHeight must be a positive integer");
+  if (!Number.isInteger(fullWidth) || fullWidth <= 0)
+    throw new Error("ssgiComposite: fullWidth must be a positive integer");
+  if (!Number.isInteger(fullHeight) || fullHeight <= 0)
+    throw new Error("ssgiComposite: fullHeight must be a positive integer");
+  if (fullWidth < halfWidth || fullHeight < halfHeight)
+    throw new Error("ssgiComposite: full-res grid must be >= half-res grid");
+  if (indirect.length < halfWidth * halfHeight * 3)
+    throw new Error("ssgiComposite: indirect buffer too small");
+  if (direct.length < fullWidth * fullHeight * 3)
+    throw new Error("ssgiComposite: direct buffer too small");
+  const prev = options.prevComposite;
+  if (prev !== undefined && prev.length < fullWidth * fullHeight * 3)
+    throw new Error("ssgiComposite: prevComposite buffer too small");
+  const blend = options.feedbackBlend ?? SSGI_FEEDBACK_BLEND;
+  if (prev !== undefined && !Number.isFinite(blend))
+    throw new Error("ssgiComposite: feedbackBlend must be finite");
+  const composite = new Float32Array(fullWidth * fullHeight * 3);
+  const fin = (v: number) => (Number.isFinite(v) ? v : 0);
+  let deltaSum = 0;
+  let deltaMax = 0;
+  for (let idx = 0; idx < fullWidth * fullHeight; idx++) {
+    const fx = idx % fullWidth;
+    const fy = Math.floor(idx / fullWidth);
+    const hx = (fx + 0.5) * (halfWidth / fullWidth) - 0.5;
+    const hy = (fy + 0.5) * (halfHeight / fullHeight) - 0.5;
+    const up = sampleHalfResRgb(indirect, halfWidth, halfHeight, hx, hy);
+    const d: [number, number, number] = [
+      fin(direct[idx * 3] ?? 0),
+      fin(direct[idx * 3 + 1] ?? 0),
+      fin(direct[idx * 3 + 2] ?? 0),
+    ];
+    const sum: [number, number, number] = [
+      d[0] + up[0],
+      d[1] + up[1],
+      d[2] + up[2],
+    ];
+    const out =
+      prev === undefined
+        ? sum
+        : ssgiFeedback(
+            [
+              fin(prev[idx * 3] ?? 0),
+              fin(prev[idx * 3 + 1] ?? 0),
+              fin(prev[idx * 3 + 2] ?? 0),
+            ],
+            sum,
+            blend,
+          );
+    composite[idx * 3] = out[0];
+    composite[idx * 3 + 1] = out[1];
+    composite[idx * 3 + 2] = out[2];
+    const diff = Math.max(
+      Math.abs(out[0] - d[0]),
+      Math.abs(out[1] - d[1]),
+      Math.abs(out[2] - d[2]),
+    );
+    deltaSum += diff;
+    if (diff > deltaMax) deltaMax = diff;
+  }
+  return {
+    composite,
+    deltaMean: deltaSum / (fullWidth * fullHeight),
+    deltaMax,
+  };
+}
