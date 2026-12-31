@@ -81,4 +81,20 @@ const gpuDelta = Math.round(Math.abs(results[0].frameMs - results[1].frameMs) * 
 const glDelta = Math.round(Math.abs(results[2].frameMs - results[3].frameMs) * 100) / 100;
 console.log(`GTAO pass delta @1920x1080 half-res: WebGPU ${gpuDelta} ms/frame, WebGL2 ${glDelta} ms/frame (budget < 1.0 ms)`);
 console.log(`RESULT: ${gpuDelta < 1.0 && glDelta < 1.0 ? 'PASS' : 'FAIL'}`);
+const outIdx = process.argv.indexOf('--out');
+if (outIdx >= 0 && process.argv[outIdx + 1]) {
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(process.argv[outIdx + 1], JSON.stringify({
+    issue: 314,
+    date: new Date().toISOString(),
+    backingStore: '1920x1080',
+    halfRes: true,
+    budgetMs: 1.0,
+    method: 'median __candelaFrameMs over 300 frames, AO on vs off, --use-angle=d3d11 native GPU',
+    results,
+    webgpuDeltaMs: gpuDelta,
+    webgl2DeltaMs: glDelta,
+    pass: gpuDelta < 1.0 && glDelta < 1.0,
+  }, null, 2) + '\n');
+}
 process.exit(gpuDelta < 1.0 && glDelta < 1.0 ? 0 : 1);
