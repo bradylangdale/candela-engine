@@ -464,12 +464,10 @@ describe("emissive relight without refreshCapture (#319 slice 3)", () => {
     expect(() => gi.setEmissive(-1, [1, 1, 1])).toThrow(/out of range/);
     expect(() => gi.setEmissive(2, [1, 1, 1])).toThrow(/out of range/);
     expect(() => gi.setEmissive(1.5, [1, 1, 1])).toThrow(/out of range/);
-    expect(() =>
-      gi.setEmissive(1, [Number.NaN, 1, 1]),
-    ).toThrow(/finite/);
-    expect(() =>
-      gi.setEmissive(1, [1, Number.POSITIVE_INFINITY, 1]),
-    ).toThrow(/finite/);
+    expect(() => gi.setEmissive(1, [Number.NaN, 1, 1])).toThrow(/finite/);
+    expect(() => gi.setEmissive(1, [1, Number.POSITIVE_INFINITY, 1])).toThrow(
+      /finite/,
+    );
   });
 });
 
