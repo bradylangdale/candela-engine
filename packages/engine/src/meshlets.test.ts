@@ -8,6 +8,7 @@ import {
 } from "./math";
 import {
   buildDag,
+  buildDagSimplified,
   buildPagedAsset,
   cutLeaves,
   dagRoots,
@@ -16,6 +17,7 @@ import {
   parsePagedAsset,
   partitionMeshlets,
   selectCut,
+  simplifyMeshlet,
   validateDag,
 } from "./meshlets";
 
@@ -378,5 +380,90 @@ describe("buildPagedAsset", () => {
       }),
     ).toThrow(RangeError);
     expect(() => buildPagedAsset(positions, [], {})).toThrow();
+  });
+});
+
+describe("simplifyMeshlet (meshoptimizer LockBorder)", () => {
+  it("reduces a flat grid and stays within targetError", async () => {
+    const { positions, indices } = gridMesh(8, 8); // 128 tris
+    const { indices: simplified, error } = await simplifyMeshlet(
+      positions,
+      indices,
+      { targetRatio: 0.5, targetError: 0.25 },
+    );
+    expect(simplified.length).toBeLessThan(indices.length);
+    expect(simplified.length % 3).toBe(0);
+    expect(error).toBeLessThanOrEqual(0.25);
+    // Output is a subset of the input index set.
+    const inputSet = new Set(indices);
+    expect(simplified.every((i) => inputSet.has(i))).toBe(true);
+  });
+
+  it("accepts ratio 0.3 on a non-%6 index count (864 indices)", async () => {
+    const { positions, indices } = gridMesh(12, 12); // 288 tris, 864 indices
+    // 864 * 0.3 = 259.2 -> 259 is not a triangle multiple; before the
+    // floor-to-multiple-of-3 fix meshoptimizer asserted raw.
+    const { indices: simplified } = await simplifyMeshlet(positions, indices, {
+      targetRatio: 0.3,
+      targetError: 0.25,
+    });
+    expect(simplified.length % 3).toBe(0);
+    expect(simplified.length).toBeLessThanOrEqual(indices.length);
+    const inputSet = new Set(indices);
+    expect(simplified.every((i) => inputSet.has(i))).toBe(true);
+  });
+
+  it("validates ratio, error, and index bounds", async () => {
+    const { positions, indices } = gridMesh(2, 2);
+    await expect(
+      simplifyMeshlet(positions, indices, { targetRatio: 0 }),
+    ).rejects.toThrow(RangeError);
+    await expect(
+      simplifyMeshlet(positions, indices, { targetError: -1 }),
+    ).rejects.toThrow(RangeError);
+    await expect(simplifyMeshlet(positions, [0, 1, 999], {})).rejects.toThrow(
+      RangeError,
+    );
+  });
+});
+
+describe("buildDagSimplified", () => {
+  it("replaces sphere-radius error with measured simplify error, monotone", async () => {
+    const { positions, indices } = gridMesh(6, 6); // 72 tris
+    const groups = [{ materialId: "flat", indices }];
+    const meshlets = partitionMeshlets(positions, groups, {
+      maxTriangles: 4,
+    });
+    const nodes = await buildDagSimplified(positions, groups, meshlets, {
+      targetRatio: 0.5,
+    });
+    expect(validateDag(nodes)).toBe(true);
+    const internal = nodes.filter((n) => n.children.length > 0);
+    expect(internal.length).toBeGreaterThan(0);
+    // Simplify error is a real deviation, not the sphere proxy: every
+    // internal error must be <= its sphere radius (grid is flat, so
+    // deviation is bounded by the mesh extent).
+    for (const n of internal)
+      expect(n.error).toBeLessThanOrEqual(n.sphere.radius);
+    // And at least one internal node actually simplified (error < proxy).
+    const proxy = buildDag(meshlets);
+    const byId = new Map(proxy.map((n) => [n.id, n]));
+    expect(
+      internal.some((n) => n.error < (byId.get(n.id)?.error ?? Infinity)),
+    ).toBe(true);
+  });
+
+  it("rejects duplicate materialIds", async () => {
+    const { positions, indices } = gridMesh(2, 2);
+    const groups = [
+      { materialId: "flat", indices },
+      { materialId: "flat", indices },
+    ];
+    const meshlets = partitionMeshlets(positions, groups, {
+      maxTriangles: 2,
+    });
+    await expect(
+      buildDagSimplified(positions, groups, meshlets),
+    ).rejects.toThrow(/duplicate materialId/);
   });
 });

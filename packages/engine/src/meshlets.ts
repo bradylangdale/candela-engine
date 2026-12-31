@@ -15,6 +15,7 @@
  * culling. Geometry clusters are meshlets.
  */
 
+import { MeshoptSimplifier } from "meshoptimizer";
 import {
   type AABB,
   aabbCenter,
@@ -816,4 +817,167 @@ export function parsePagedAsset(json: string): PagedClusterAsset {
       );
   }
   return asset;
+}
+
+// ---------------------------------------------------------------------------
+// meshoptimizer simplify pass (slice 3, issue #320).
+//
+// `simplifyMeshlet` runs MeshoptSimplifier.simplify with LockBorder over
+// one triangle range; `buildDagSimplified` replaces the slice-1
+// bounding-sphere error proxy with the measured simplify error of the
+// merged child ranges, clamped up to the max child error so the DAG
+// stays monotone (ADR §4.1). Boundary vertices are locked, so the
+// simplified subset keeps the meshlet's silhouette — the property the
+// sphere proxy never claimed.
+// ---------------------------------------------------------------------------
+
+/** Options for the meshoptimizer simplify pass. */
+export interface SimplifyOptions {
+  /** Fraction of the input index count to aim for (default 0.5). */
+  targetRatio?: number;
+  /** Max acceptable geometric error; 0 = unconstrained (default). */
+  targetError?: number;
+  /** Extra simplifier flags beyond LockBorder. */
+  flags?: Array<
+    | "Sparse"
+    | "ErrorAbsolute"
+    | "Prune"
+    | "Regularize"
+    | "Permissive"
+    | "PreserveFolds"
+    | "ErrorClamped"
+  >;
+}
+
+/**
+ * Simplify one triangle range with meshoptimizer (LockBorder on).
+ * Returns the simplified index subset and the measured error.
+ * A range that cannot be reduced returns the input indices unchanged
+ * with error 0 — callers can tell a no-op from a real reduction by
+ * comparing lengths.
+ */
+export async function simplifyMeshlet(
+  positions: readonly Vec3[],
+  indices: readonly number[],
+  options: SimplifyOptions = {},
+): Promise<{ indices: number[]; error: number }> {
+  const targetRatio = options.targetRatio ?? 0.5;
+  if (!(targetRatio > 0 && targetRatio <= 1))
+    throw new RangeError(`targetRatio must be in (0, 1], got ${targetRatio}`);
+  const targetError = options.targetError ?? 0;
+  if (!(targetError >= 0))
+    throw new RangeError(`targetError must be >= 0, got ${targetError}`);
+  if (indices.length % 3 !== 0)
+    throw new RangeError(
+      `indices length ${indices.length} is not a multiple of 3`,
+    );
+  for (const idx of indices) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= positions.length)
+      throw new RangeError(
+        `index ${idx} out of range (0..${positions.length - 1})`,
+      );
+    const p = positions[idx]!;
+    if (p.length !== 3 || p.some((c) => !Number.isFinite(c)))
+      throw new RangeError(`position ${idx} is not a finite Vec3`);
+  }
+  if (indices.length === 0) return { indices: [], error: 0 };
+  await MeshoptSimplifier.ready;
+  const flat = new Float32Array(positions.length * 3);
+  for (let i = 0; i < positions.length; i++) {
+    flat[i * 3] = positions[i]![0];
+    flat[i * 3 + 1] = positions[i]![1];
+    flat[i * 3 + 2] = positions[i]![2];
+  }
+  // meshoptimizer asserts targetCount % 3 === 0; floor to a triangle
+  // multiple (never below one triangle) so non-%6 counts don't assert.
+  const targetCount = Math.max(
+    3,
+    Math.floor((indices.length * targetRatio) / 3) * 3,
+  );
+  const [out, error] = MeshoptSimplifier.simplify(
+    Uint32Array.from(indices),
+    flat,
+    3,
+    targetCount,
+    targetError,
+    ["LockBorder", ...(options.flags ?? [])],
+  );
+  return { indices: Array.from(out), error };
+}
+
+/**
+ * Build the DAG, then replace each internal node's error with the
+ * measured simplify error of its children's merged triangle ranges
+ * (clamped up to the max child error for monotonicity). Leaves keep
+ * error 0. Returns a new node array; `buildDag` output is untouched.
+ */
+export async function buildDagSimplified(
+  positions: readonly Vec3[],
+  groups: readonly TriangleGroup[],
+  meshlets: readonly Meshlet[],
+  options: SimplifyOptions = {},
+): Promise<DagNode[]> {
+  const nodes = buildDag(meshlets);
+  const groupByMaterial = new Map<string, TriangleGroup>();
+  for (const g of groups) {
+    if (groupByMaterial.has(g.materialId))
+      throw new Error(
+        `buildDagSimplified: duplicate materialId ${g.materialId}`,
+      );
+    groupByMaterial.set(g.materialId, g);
+  }
+  const meshletById = new Map(meshlets.map((m) => [m.id, m]));
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  // buildDag returns [...leaves, ...internal in creation order], so a
+  // node's children always precede it — track computed errors to clamp
+  // against already-replaced child errors, not the sphere proxy.
+  const computed = new Map<string, number>();
+  // Leaf meshlet ids under a node, in deterministic order.
+  const leafMeshlets = (node: DagNode): Meshlet[] => {
+    if (node.children.length === 0) {
+      const m = node.meshletId ? meshletById.get(node.meshletId) : undefined;
+      return m ? [m] : [];
+    }
+    const out: Meshlet[] = [];
+    for (const childId of node.children) {
+      const child = byId.get(childId);
+      if (child) out.push(...leafMeshlets(child));
+    }
+    return out;
+  };
+  const out: DagNode[] = [];
+  for (const node of nodes) {
+    if (node.children.length === 0) {
+      computed.set(node.id, 0);
+      out.push(node);
+      continue;
+    }
+    const leaves = leafMeshlets(node);
+    const group = groupByMaterial.get(node.materialId);
+    if (!group || leaves.length === 0) {
+      computed.set(node.id, node.error);
+      out.push(node);
+      continue;
+    }
+    const merged: number[] = [];
+    for (const leaf of leaves) {
+      for (let t = 0; t < leaf.triCount; t++) {
+        const base = (leaf.triStart + t) * 3;
+        merged.push(
+          group.indices[base]!,
+          group.indices[base + 1]!,
+          group.indices[base + 2]!,
+        );
+      }
+    }
+    const { error } = await simplifyMeshlet(positions, merged, options);
+    const maxChildError = Math.max(
+      0,
+      ...node.children.map((id) => computed.get(id) ?? 0),
+    );
+    const replaced = Math.max(error, maxChildError);
+    computed.set(node.id, replaced);
+    out.push({ ...node, error: replaced });
+  }
+  return out;
 }
