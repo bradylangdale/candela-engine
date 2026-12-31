@@ -78,9 +78,9 @@ export interface GILight {
  *  Miss radiance interpolates horizon -> zenith by the ray's
  *  vertical component (clamp(dirY, 0, 1)): rays at/below the horizon
  *  see `horizon`, straight-up rays see `zenith`. Dynamic: the
- *  gradient is baked per Fibonacci sample at grid creation, so a
- *  changed sky needs a new grid (no capture refresh); callers
- *  relight lights per frame as before. */
+ *  gradient is baked per Fibonacci sample, but a changed sky
+ *  relights the existing grid via `setSky` + `update` — no new
+ *  grid and no capture refresh needed. */
 export interface GISkyRadiance {
   /** Radiance for rays at/below the horizon (and all downward rays). */
   horizon: readonly [number, number, number];
@@ -210,6 +210,11 @@ export interface DynamicGIProbeGrid {
   /** Replace the dynamic point lights. Takes effect on the next
    *  `update` (call it once per frame after moving lights). */
   setLights(lights: GILight[]): void;
+  /** Replace the horizon->zenith sky gradient for miss rays.
+   *  Re-bakes the per-sample miss radiance in place (no capture
+   *  refresh); takes effect on the next `update`, like `setLights`.
+   *  Pass `undefined` to fall back to the `envRadiance` flat value. */
+  setSky(sky: GISkyRadiance | undefined): void;
   /** Relight cached hits under the current lights: direct
    *  (shadow-ray occluded) + previous-grid indirect, SH2-projected
    *  with hysteresis. `dtSeconds` scales hysteresis to the frame
@@ -373,19 +378,18 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
     }
   }
   // Per-sample miss radiance: horizon->zenith gradient by ray
-  // vertical component when skyRadiance is set (#319), else the
-  // flat envRadiance. Precomputed once; relight reads it by s.
+  // vertical component when a sky gradient is set (#319), else the
+  // flat envRadiance. Re-baked in place by `setSky`; relight reads
+  // it by s.
   const missRad = new Float32Array(samples * 3);
   const missZero = new Uint8Array(samples);
-  {
-    const horizon = input.skyRadiance?.horizon ?? env;
-    const zenith = input.skyRadiance?.zenith ?? env;
+  function recomputeMissRadiance(sky: GISkyRadiance | undefined): void {
+    const horizon = sky?.horizon ?? env;
+    const zenith = sky?.zenith ?? env;
     for (let i = 0; i < samples; i++) {
       const t = Math.min(Math.max(dirs[i * 3 + 1]!, 0), 1);
-      for (let c = 0; c < 3; c++) {
-        missRad[i * 3 + c] =
-          horizon[c]! + (zenith[c]! - horizon[c]!) * t;
-      }
+      for (let c = 0; c < 3; c++)
+        missRad[i * 3 + c] = horizon[c]! + (zenith[c]! - horizon[c]!) * t;
       missZero[i] =
         missRad[i * 3]! === 0 &&
         missRad[i * 3 + 1]! === 0 &&
@@ -394,6 +398,7 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
           : 0;
     }
   }
+  recomputeMissRadiance(input.skyRadiance);
   // SH basis for the 6 axis normals (box faces): indirect irradiance
   // per probe is precomputed for these once per update, so a hit's
   // indirect term is an 8-corner trilinear blend, not a 27-float
@@ -1104,6 +1109,10 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
     stats.lightCount = lightCount;
   }
 
+  function setSky(sky: GISkyRadiance | undefined): void {
+    recomputeMissRadiance(sky);
+  }
+
   capture(input.boxes);
   setLights(input.lights ?? (input.light ? [input.light] : []));
   solveSynchronously();
@@ -1112,6 +1121,7 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
     grid,
     stats,
     setLights,
+    setSky,
     update(dtSeconds?: number): DynamicGIStats {
       const t0 = giNow();
       // Hysteresis is specified per 60 Hz frame; scale to dt so

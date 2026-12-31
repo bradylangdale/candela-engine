@@ -4399,19 +4399,18 @@ export function createGIProbeGrid(input) {
         }
     }
     // Per-sample miss radiance: horizon->zenith gradient by ray
-    // vertical component when skyRadiance is set (#319), else the
-    // flat envRadiance. Precomputed once; relight reads it by s.
+    // vertical component when a sky gradient is set (#319), else the
+    // flat envRadiance. Re-baked in place by `setSky`; relight reads
+    // it by s.
     const missRad = new Float32Array(samples * 3);
     const missZero = new Uint8Array(samples);
-    {
-        const horizon = input.skyRadiance?.horizon ?? env;
-        const zenith = input.skyRadiance?.zenith ?? env;
+    function recomputeMissRadiance(sky) {
+        const horizon = sky?.horizon ?? env;
+        const zenith = sky?.zenith ?? env;
         for (let i = 0; i < samples; i++) {
             const t = Math.min(Math.max(dirs[i * 3 + 1], 0), 1);
-            for (let c = 0; c < 3; c++) {
-                missRad[i * 3 + c] =
-                    horizon[c] + (zenith[c] - horizon[c]) * t;
-            }
+            for (let c = 0; c < 3; c++)
+                missRad[i * 3 + c] = horizon[c] + (zenith[c] - horizon[c]) * t;
             missZero[i] =
                 missRad[i * 3] === 0 &&
                     missRad[i * 3 + 1] === 0 &&
@@ -4420,6 +4419,7 @@ export function createGIProbeGrid(input) {
                     : 0;
         }
     }
+    recomputeMissRadiance(input.skyRadiance);
     // SH basis for the 6 axis normals (box faces): indirect irradiance
     // per probe is precomputed for these once per update, so a hit's
     // indirect term is an 8-corner trilinear blend, not a 27-float
@@ -5078,6 +5078,9 @@ export function createGIProbeGrid(input) {
         });
         stats.lightCount = lightCount;
     }
+    function setSky(sky) {
+        recomputeMissRadiance(sky);
+    }
     capture(input.boxes);
     setLights(input.lights ?? (input.light ? [input.light] : []));
     solveSynchronously();
@@ -5085,6 +5088,7 @@ export function createGIProbeGrid(input) {
         grid,
         stats,
         setLights,
+        setSky,
         update(dtSeconds) {
             const t0 = giNow();
             // Hysteresis is specified per 60 Hz frame; scale to dt so

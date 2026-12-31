@@ -282,6 +282,29 @@ describe("sky on probe-ray miss (#319 slice 1)", () => {
         6,
       );
   });
+
+  it("setSky relights the same grid without a capture refresh", () => {
+    const gi = createGIProbeGrid({
+      ...base,
+      skyRadiance: sky,
+      hysteresis: 0,
+    });
+    const upBefore = sampleGIProbeGrid(gi.grid, [0.5, 0.5, 0.5], [0, 1, 0]);
+    expect(upBefore[2]).toBeGreaterThan(upBefore[0]); // zenith blue up
+    const swapped = { horizon: sky.zenith, zenith: sky.horizon };
+    gi.setSky(swapped);
+    gi.update(1 / 60);
+    const upAfter = sampleGIProbeGrid(gi.grid, [0.5, 0.5, 0.5], [0, 1, 0]);
+    expect(upAfter[0]).toBeGreaterThan(upAfter[2]); // now horizon warm up
+    // Same as a fresh bake under the swapped sky, coefficient-for-coefficient.
+    const fresh = bakeGIProbeGrid({ ...base, skyRadiance: swapped });
+    expect(gi.grid.coefficients.length).toBe(fresh.coefficients.length);
+    for (let i = 0; i < fresh.coefficients.length; i++)
+      expect(gi.grid.coefficients[i]).toBeCloseTo(
+        fresh.coefficients[i] ?? 0,
+        6,
+      );
+  });
 });
 
 describe("real-time dynamic-light GI (cached-hit relighting)", () => {
