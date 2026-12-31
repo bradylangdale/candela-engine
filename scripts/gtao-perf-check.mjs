@@ -46,7 +46,11 @@ async function measure(label, launch, url, adapterFn) {
     const page = await browser.newPage();
     await page.setViewport({ width: 1920, height: 1080 });
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await page.waitForFunction(() => window.__candelaGTAOProof, { timeout: 30000 });
+    // __candelaGTAOProof is set only after createEngineRenderer awaits
+    // the WebGPU adapter; on the shared CI runner adapter enumeration
+    // under parallel-job load took >30s (run 52897041144: timeout at
+    // this wait, no perf samples taken). 120s headroom, budget unchanged.
+    await page.waitForFunction(() => window.__candelaGTAOProof, { timeout: 120000 });
     const adapter = await page.evaluate(adapterFn);
     const frameMs = await sustainedFrameMs(page);
     const proof = await page.evaluate(() => window.__candelaGTAOProof);
