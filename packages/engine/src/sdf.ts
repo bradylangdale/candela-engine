@@ -5,7 +5,9 @@
  * WebGPU has no hardware RT and no mesh shaders, so Lumen traces
  * against signed distance fields (iq / Shadertoy lineage) instead.
  * This slice is the bake + query core; the global clipmap (slice 2,
- * below) and the visible soft-shadow feature are follow-on slices.
+ * below) and the tracer integration — soft-shadow / AO cone on both
+ * the field and clipmap backends via shared sampler cores — are
+ * follow-on slices. Demo wiring is a later slice.
  *
  * Bake: voxelize a set of axis-aligned box instances (the engine's
  * capture geometry — see gi.ts) on a uniform grid of voxel centres,
@@ -523,29 +525,25 @@ export function sphereTrace(
   return { distance: -1, steps };
 }
 
-/**
- * Soft shadow factor along the segment from `from` to `to`
- * (iq / Shadertoy soft shadow): marches the segment, accumulating
- * the penumbra width `k` (smaller = harder shadow). Returns 0..1,
- * 1 = fully lit, 0 = fully shadowed. `to` should be a light position.
- */
-export function softShadow(
-  field: SDFField,
+/** Soft-shadow march shared by the field and clipmap backends. */
+function softShadowCore(
+  sample: (point: Vec3) => number,
+  label: string,
   from: Vec3,
   to: Vec3,
-  k: number = 0.08,
-  maxSteps: number = 64,
+  k: number,
+  maxSteps: number,
 ): number {
   if (!Number.isFinite(k) || !(k > 0))
-    throw new Error(`softShadow k must be finite and positive, got ${k}`);
+    throw new Error(`${label} k must be finite and positive, got ${k}`);
   if (!Number.isInteger(maxSteps) || maxSteps < 1)
     throw new Error(
-      `softShadow maxSteps must be an integer >= 1, got ${maxSteps}`,
+      `${label} maxSteps must be an integer >= 1, got ${maxSteps}`,
     );
   if (!from.every((v) => Number.isFinite(v)))
-    throw new Error(`softShadow from must be finite, got [${from}]`);
+    throw new Error(`${label} from must be finite, got [${from}]`);
   if (!to.every((v) => Number.isFinite(v)))
-    throw new Error(`softShadow to must be finite, got [${to}]`);
+    throw new Error(`${label} to must be finite, got [${to}]`);
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
   const dz = to[2] - from[2];
@@ -560,12 +558,99 @@ export function softShadow(
       from[1] + dir[1] * t,
       from[2] + dir[2] * t,
     ];
-    const d = sampleSDF(field, p);
+    const d = sample(p);
     if (d < 1e-4) return 0;
     res = Math.min(res, (k * d) / t);
     t += Math.max(d, 1e-3 * len);
   }
   return Math.min(Math.max(res, 0), 1);
+}
+
+/**
+ * Soft shadow factor along the segment from `from` to `to`
+ * (iq / Shadertoy soft shadow): marches the segment, accumulating
+ * the penumbra width `k` (smaller = harder shadow). Returns 0..1,
+ * 1 = fully lit, 0 = fully shadowed. `to` should be a light position.
+ */
+export function softShadow(
+  field: SDFField,
+  from: Vec3,
+  to: Vec3,
+  k: number = 0.08,
+  maxSteps: number = 64,
+): number {
+  return softShadowCore(
+    (p) => sampleSDF(field, p),
+    "softShadow",
+    from,
+    to,
+    k,
+    maxSteps,
+  );
+}
+
+/** Soft shadow against the clipmap (near/far selection per step). */
+export function softShadowClipmap(
+  map: SDFClipmap,
+  from: Vec3,
+  to: Vec3,
+  k: number = 0.08,
+  maxSteps: number = 64,
+): number {
+  return softShadowCore(
+    (p) => sampleClipmap(map, p),
+    "softShadowClipmap",
+    from,
+    to,
+    k,
+    maxSteps,
+  );
+}
+
+/** AO cone march shared by the field and clipmap backends. */
+function aoConeCore(
+  trace: (
+    origin: Vec3,
+    direction: Vec3,
+    maxDist: number,
+    maxSteps: number,
+  ) => SphereTraceResult,
+  label: string,
+  point: Vec3,
+  normal: Vec3,
+  radius: number,
+  samples: number,
+): number {
+  if (!Number.isFinite(radius) || !(radius > 0))
+    throw new Error(
+      `${label} radius must be finite and positive, got ${radius}`,
+    );
+  if (!Number.isInteger(samples) || samples < 2)
+    throw new Error(`${label} samples must be an integer >= 2, got ${samples}`);
+  if (!normal.every((v) => Number.isFinite(v)))
+    throw new Error(`${label} normal must be finite, got [${normal}]`);
+  const normalLen = Math.hypot(normal[0], normal[1], normal[2]);
+  if (Math.abs(normalLen - 1) > 1e-6)
+    throw new Error(
+      `${label} normal must be a unit vector, got length ${normalLen}`,
+    );
+  let open = 0;
+  for (const dir of fibonacciDirections(samples)) {
+    // Bias the direction into the hemisphere around the normal:
+    // reflect directions pointing away from the surface.
+    const dot = dir[0] * normal[0] + dir[1] * normal[1] + dir[2] * normal[2];
+    const d: Vec3 =
+      dot >= 0
+        ? dir
+        : [
+            dir[0] - 2 * dot * normal[0],
+            dir[1] - 2 * dot * normal[1],
+            dir[2] - 2 * dot * normal[2],
+          ];
+    const hit = trace(point, d, radius, 32);
+    if (hit.distance < 0) open++;
+  }
+  return open / samples;
 }
 
 /**
@@ -581,32 +666,32 @@ export function aoCone(
   radius: number,
   samples: number = 16,
 ): number {
-  if (!Number.isFinite(radius) || !(radius > 0))
-    throw new Error(`aoCone radius must be finite and positive, got ${radius}`);
-  if (!Number.isInteger(samples) || samples < 2)
-    throw new Error(`aoCone samples must be an integer >= 2, got ${samples}`);
-  if (!normal.every((v) => Number.isFinite(v)))
-    throw new Error(`aoCone normal must be finite, got [${normal}]`);
-  const normalLen = Math.hypot(normal[0], normal[1], normal[2]);
-  if (Math.abs(normalLen - 1) > 1e-6)
-    throw new Error(
-      `aoCone normal must be a unit vector, got length ${normalLen}`,
-    );
-  let open = 0;
-  for (const dir of fibonacciDirections(samples)) {
-    // Bias the direction into the hemisphere around the normal:
-    // reflect directions pointing away from the surface.
-    const dot = dir[0] * normal[0] + dir[1] * normal[1] + dir[2] * normal[2];
-    const d: Vec3 =
-      dot >= 0
-        ? dir
-        : [
-            dir[0] - 2 * dot * normal[0],
-            dir[1] - 2 * dot * normal[1],
-            dir[2] - 2 * dot * normal[2],
-          ];
-    const hit = sphereTrace(field, point, d, radius, 32);
-    if (hit.distance < 0) open++;
-  }
-  return open / samples;
+  return aoConeCore(
+    (origin, direction, maxDist, maxSteps) =>
+      sphereTrace(field, origin, direction, maxDist, maxSteps),
+    "aoCone",
+    point,
+    normal,
+    radius,
+    samples,
+  );
+}
+
+/** AO cone against the clipmap (near/far selection per step). */
+export function aoConeClipmap(
+  map: SDFClipmap,
+  point: Vec3,
+  normal: Vec3,
+  radius: number,
+  samples: number = 16,
+): number {
+  return aoConeCore(
+    (origin, direction, maxDist, maxSteps) =>
+      sphereTraceClipmap(map, origin, direction, maxDist, maxSteps),
+    "aoConeClipmap",
+    point,
+    normal,
+    radius,
+    samples,
+  );
 }
