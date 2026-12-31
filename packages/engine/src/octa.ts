@@ -543,6 +543,183 @@ export function octahedralComputeDispatch(
  * indexed, so a batch starting at cursor≠0 or wrapping
  * touches exactly the planned probes.
  */
+export const OCTA_RAY_RESULT_FLOATS = 8;
+
+/**
+ * Build the packed `rays` buffer the slice-5 WGSL consumes (#318
+ * slice 6, GPU probe update). For each probe in `batch` (batch
+ * order — the `@binding(3)` order, so cursor≠0 / wrapping batches
+ * land on the planned probes), cast `rays` deterministic Fibonacci
+ * directions from `positions[probe]` against the baked SDF and
+ * pack one `RayResult` per ray: unit direction, hit distance
+ * (`-1` on miss — the WGSL `select(maxDist, res.dist,
+ * res.dist >= 0)` turns a miss into the far moment), radiance
+ * from the caller's sky/emissive callback, pad 0. This is the
+ * caller side slice 5 left open: ray casting stays here because
+ * no GPU SDF texture exists yet. `positions` is indexed by probe
+ * id, never by batch position.
+ */
+export function buildOctahedralRayResults(
+  batch: readonly number[],
+  positions: readonly Vec3[],
+  field: SDFField,
+  radiance: (dir: Vec3) => readonly [number, number, number],
+  options: { maxDist: number; rays?: number } = { maxDist: 32 },
+): Float32Array {
+  const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
+  if (!Number.isInteger(rays) || rays < 2)
+    throw new Error(
+      `buildOctahedralRayResults: rays must be an integer >= 2, got ${rays}`,
+    );
+  if (!Number.isFinite(options.maxDist) || !(options.maxDist > 0))
+    throw new Error(
+      `buildOctahedralRayResults: maxDist must be finite and positive, got ${options.maxDist}`,
+    );
+  if (!Array.isArray(batch) || batch.length < 1)
+    throw new Error(`buildOctahedralRayResults: batch must be non-empty`);
+  if (batch.length > OCTA_UPDATE_MAX)
+    throw new Error(
+      `buildOctahedralRayResults: batch ${batch.length} exceeds per-frame max ${OCTA_UPDATE_MAX}`,
+    );
+  const seen = new Set<number>();
+  for (const probe of batch) {
+    if (!Number.isInteger(probe) || probe < 0)
+      throw new Error(
+        `buildOctahedralRayResults: probe must be a non-negative integer, got ${probe}`,
+      );
+    if (seen.has(probe))
+      throw new Error(`buildOctahedralRayResults: duplicate probe ${probe}`);
+    seen.add(probe);
+  }
+  const out = new Float32Array(batch.length * rays * OCTA_RAY_RESULT_FLOATS);
+  let cursor = 0;
+  for (const probe of batch) {
+    const origin = positions[probe];
+    if (!origin || !origin.every((v) => Number.isFinite(v)))
+      throw new Error(
+        `buildOctahedralRayResults: missing finite position for probe ${probe}`,
+      );
+    for (const dir of fibonacciDirections(rays)) {
+      const hit = sphereTrace(field, origin, dir, options.maxDist);
+      const rad = radiance(dir);
+      if (
+        !Number.isFinite(rad[0]) ||
+        !Number.isFinite(rad[1]) ||
+        !Number.isFinite(rad[2])
+      )
+        throw new Error(
+          `buildOctahedralRayResults: non-finite radiance for probe ${probe}`,
+        );
+      out[cursor] = dir[0];
+      out[cursor + 1] = dir[1];
+      out[cursor + 2] = dir[2];
+      out[cursor + 3] = hit.distance;
+      out[cursor + 4] = rad[0];
+      out[cursor + 5] = rad[1];
+      out[cursor + 6] = rad[2];
+      out[cursor + 7] = 0;
+      cursor += OCTA_RAY_RESULT_FLOATS;
+    }
+  }
+  return out;
+}
+
+/**
+ * CPU mirror of the slice-5 WGSL reduction (#318 slice 6): consume
+ * a packed buffer from `buildOctahedralRayResults` and store each
+ * touched bin's RGB radiance + depth mean/variance into `cache`,
+ * exactly as `octahedralProbeUpdateMain` does — batch-position
+ * indexed rays, miss → `maxDist`, per-bin mean / max(0, E[d²] −
+ * mean²). Probes outside `batch` are untouched (hysteresis). The
+ * CPU `retraceOctahedralProbe` remains the reference; this proves
+ * the packed-buffer path (the GPU input) reduces identically.
+ * Returns the number of ray results reduced.
+ */
+export function reduceOctahedralRayResults(
+  cache: OctahedralCache,
+  batch: readonly number[],
+  packed: Float32Array,
+  options: { maxDist: number; rays?: number } = { maxDist: 32 },
+): number {
+  const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
+  if (!Number.isInteger(rays) || rays < 2)
+    throw new Error(
+      `reduceOctahedralRayResults: rays must be an integer >= 2, got ${rays}`,
+    );
+  if (!Number.isFinite(options.maxDist) || !(options.maxDist > 0))
+    throw new Error(
+      `reduceOctahedralRayResults: maxDist must be finite and positive, got ${options.maxDist}`,
+    );
+  if (!Array.isArray(batch) || batch.length < 1)
+    throw new Error(`reduceOctahedralRayResults: batch must be non-empty`);
+  const expected = batch.length * rays * OCTA_RAY_RESULT_FLOATS;
+  if (packed.length !== expected)
+    throw new Error(
+      `reduceOctahedralRayResults: packed length ${packed.length} != batch*rays*${OCTA_RAY_RESULT_FLOATS} (${expected})`,
+    );
+  const seen = new Set<number>();
+  for (const probe of batch) {
+    if (!Number.isInteger(probe) || probe < 0)
+      throw new Error(
+        `reduceOctahedralRayResults: probe must be a non-negative integer, got ${probe}`,
+      );
+    if (seen.has(probe))
+      throw new Error(`reduceOctahedralRayResults: duplicate probe ${probe}`);
+    seen.add(probe);
+  }
+  interface Acc {
+    dir: Vec3;
+    count: number;
+    sumDist: number;
+    sumDistSq: number;
+    sumRad: [number, number, number];
+  }
+  let offset = 0;
+  for (const probe of batch) {
+    const bins = new Map<number, Acc>();
+    for (let r = 0; r < rays; r++) {
+      const dir: Vec3 = [
+        packed[offset] ?? 0,
+        packed[offset + 1] ?? 0,
+        packed[offset + 2] ?? 0,
+      ];
+      const dist =
+        (packed[offset + 3] ?? -1) >= 0
+          ? (packed[offset + 3] ?? 0)
+          : options.maxDist;
+      const bin = octahedralBin(dir);
+      let acc = bins.get(bin);
+      if (!acc) {
+        acc = { dir, count: 0, sumDist: 0, sumDistSq: 0, sumRad: [0, 0, 0] };
+        bins.set(bin, acc);
+      }
+      acc.count += 1;
+      acc.sumDist += dist;
+      acc.sumDistSq += dist * dist;
+      acc.sumRad[0] += packed[offset + 4] ?? 0;
+      acc.sumRad[1] += packed[offset + 5] ?? 0;
+      acc.sumRad[2] += packed[offset + 6] ?? 0;
+      offset += OCTA_RAY_RESULT_FLOATS;
+    }
+    for (const acc of bins.values()) {
+      const mean = acc.sumDist / acc.count;
+      const variance = Math.max(0, acc.sumDistSq / acc.count - mean * mean);
+      cache.store(
+        probe,
+        acc.dir,
+        [
+          acc.sumRad[0] / acc.count,
+          acc.sumRad[1] / acc.count,
+          acc.sumRad[2] / acc.count,
+        ],
+        mean,
+        variance,
+      );
+    }
+  }
+  return batch.length * rays;
+}
+
 export function octahedralProbeUpdateWgsl(): string {
   return `// Octahedral probe update (#318 slice 5) — WebGPU compute pass.
 // One invocation per probe, workgroup 64 probes. Ray results
