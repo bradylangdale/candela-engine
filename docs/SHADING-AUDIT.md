@@ -44,7 +44,8 @@ Shared tail (all modes): IGN dither ±0.5/255 and emissive add
    but no GI/IBL. The unified path is therefore still a set of
    mutually-exclusive modes, not one compositional path. Owner: worker
    — follow-on slice: env/fill term in `merged` + ACES in `combined`,
-   or a `SubmissionShading` flags model. Do not shrink the spec to
+   or a `SubmissionShading` flags model. Filed as #355
+   (env-in-merged + ACES-in-combined). Do not shrink the spec to
    claim unification from any one mode.
 2. **GI term is unshadowed in `gi`/`merged`** by design (probes already
    integrate occlusion/bounce) — stated in shader comments; audit
@@ -52,7 +53,8 @@ Shared tail (all modes): IGN dither ±0.5/255 and emissive add
 3. **Tonemap only in `pbr`/`merged`.** `lit`, `gi`, `combined`, `ibl`,
    `sh2` output linear radiance directly; no mode carries a `tonemap`
    scene flag. Owner: worker — decide whether ACES is a mode property
-   or a scene-level flag before the next GI slice.
+   or a scene-level flag before the next GI slice. Filed as #356
+   (tonemap-flag decision).
 4. **Sky-on-miss / directional in GI** (#319 acceptance) is present in
    the probe re-trace path (#350 dispatch/WGSL, #348/#344 planner),
    not in any shading mode yet — the GI shader samples baked probe
