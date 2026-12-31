@@ -11,6 +11,8 @@ import {
   octaChebyshevWeight,
   octahedralBin,
   octahedralBudgetReport,
+  octahedralComputeDispatch,
+  octahedralProbeUpdateWgsl,
   octaWithinBudget,
   retraceOctahedralProbe,
   updateOctahedralBatch,
@@ -352,5 +354,56 @@ describe("#318 octahedral budget report (slice 4)", () => {
     expect(octahedralBudgetReport(0).withinBudget).toBe(true);
     expect(() => octahedralBudgetReport(1.5)).toThrow(/non-negative integer/);
     expect(() => octahedralBudgetReport(-1)).toThrow(/non-negative integer/);
+  });
+});
+
+describe("#318 GPU compute probe update (slice 5)", () => {
+  it("dispatches 256-512 probes at 64 probes/workgroup, 128 rays/probe", () => {
+    const d256 = octahedralComputeDispatch(
+      Array.from({ length: 256 }, (_, i) => i),
+    );
+    expect(d256.workgroupCount).toBe(4);
+    expect(d256.probesPerWorkgroup).toBe(64);
+    expect(d256.raysPerProbe).toBe(OCTA_RAYS_PER_PROBE);
+    expect(d256.totalRays).toBe(256 * 128);
+    const d512 = octahedralComputeDispatch(
+      Array.from({ length: 512 }, (_, i) => i),
+    );
+    expect(d512.workgroupCount).toBe(8);
+    expect(d512.totalRays).toBe(512 * 128);
+    expect(octahedralComputeDispatch([1, 2, 3]).workgroupCount).toBe(1);
+    expect(
+      octahedralComputeDispatch(Array.from({ length: 65 }, (_, i) => i))
+        .workgroupCount,
+    ).toBe(2);
+  });
+
+  it("validates batch and rays instead of silently no-oping", () => {
+    expect(() => octahedralComputeDispatch([])).toThrow(/non-empty/);
+    expect(() =>
+      octahedralComputeDispatch(Array.from({ length: 513 }, (_, i) => i)),
+    ).toThrow(/exceeds per-frame max/);
+    expect(() => octahedralComputeDispatch([1, 1])).toThrow(/duplicate probe/);
+    expect(() => octahedralComputeDispatch([-1])).toThrow(
+      /non-negative integer/,
+    );
+    expect(() => octahedralComputeDispatch([1.5])).toThrow(
+      /non-negative integer/,
+    );
+    expect(() => octahedralComputeDispatch([0], { rays: 1 })).toThrow(
+      /integer >= 2/,
+    );
+    expect(octahedralComputeDispatch([0], { rays: 4 }).totalRays).toBe(4);
+  });
+
+  it("WGSL mirrors the CPU cache layout and binning", () => {
+    const src = octahedralProbeUpdateWgsl();
+    expect(src).toContain("@compute @workgroup_size(64)");
+    expect(src).toContain("fn octahedralProbeUpdateMain");
+    expect(src).toContain("const RES: u32 = 4u");
+    expect(src).toContain("const BINS: u32 = 16u");
+    expect(src).toContain("cache[base + b * 5u + 3u] = mean");
+    expect(src).toContain("cache[base + b * 5u + 4u] = variance");
+    expect(src).toContain("let base = probe * (BINS * 5u);");
   });
 });

@@ -458,3 +458,160 @@ export function updateOctahedralBatch(
   }
   return { probes: batch, raysTraced };
 }
+
+/** Probes per compute workgroup (#318 slice 5, GPU probe update).
+ * Mirrors the WebGPU compute workgroup size used by the cluster
+ * assignment pass (`@workgroup_size(64)` in clusters.ts). */
+export const OCTA_WORKGROUP_PROBES = 64;
+
+/**
+ * GPU compute dispatch plan for one budgeted frame (#318 slice 5).
+ * The planner picks *which* probes (round-robin, hysteresis);
+ * this decides *how* they dispatch: one invocation per probe,
+ * `OCTA_WORKGROUP_PROBES` probes per workgroup, each invocation
+ * reducing `raysPerProbe` ray results into the probe's 16
+ * octahedral bins. Pure: it does not advance a planner or touch
+ * a cache, so the CPU `updateOctahedralBatch` remains the
+ * reference the GPU result is checked against.
+ */
+export interface OctahedralComputeDispatch {
+  /** Probe indices to update this frame, in batch order. */
+  batch: number[];
+  /** Workgroups to dispatch: ceil(batch.length / probesPerWorkgroup). */
+  workgroupCount: number;
+  /** Probes handled per workgroup. */
+  probesPerWorkgroup: number;
+  /** Ray results reduced per probe. */
+  raysPerProbe: number;
+  /** Total ray results the frame must supply: batch.length * raysPerProbe. */
+  totalRays: number;
+}
+
+/** Plan a GPU compute dispatch for a probe batch: workgroups of 64 probes, 128 rays/probe. */
+export function octahedralComputeDispatch(
+  batch: readonly number[],
+  options: { rays?: number } = {},
+): OctahedralComputeDispatch {
+  const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
+  if (!Number.isInteger(rays) || rays < 2)
+    throw new Error(
+      `octahedralComputeDispatch: rays must be an integer >= 2, got ${rays}`,
+    );
+  if (!Array.isArray(batch) || batch.length < 1)
+    throw new Error(`octahedralComputeDispatch: batch must be non-empty`);
+  if (batch.length > OCTA_UPDATE_MAX)
+    throw new Error(
+      `octahedralComputeDispatch: batch ${batch.length} exceeds per-frame max ${OCTA_UPDATE_MAX}`,
+    );
+  const seen = new Set<number>();
+  for (const probe of batch) {
+    if (!Number.isInteger(probe) || probe < 0)
+      throw new Error(
+        `octahedralComputeDispatch: probe must be a non-negative integer, got ${probe}`,
+      );
+    if (seen.has(probe))
+      throw new Error(`octahedralComputeDispatch: duplicate probe ${probe}`);
+    seen.add(probe);
+  }
+  return {
+    batch: [...batch],
+    workgroupCount: Math.ceil(batch.length / OCTA_WORKGROUP_PROBES),
+    probesPerWorkgroup: OCTA_WORKGROUP_PROBES,
+    raysPerProbe: rays,
+    totalRays: batch.length * rays,
+  };
+}
+
+/**
+ * WebGPU compute aggregation module (#318 slice 5): one
+ * invocation per probe reduces its `raysPerProbe` ray results
+ * (direction, hit distance, radiance — cast against the baked
+ * SDF by the caller, miss recorded at `maxDist`) into the
+ * probe's RES x RES octahedral bins, writing RGB radiance +
+ * depth mean/variance per touched bin into the flat cache
+ * (`probe * (BINS * 5) + bin * 5 + {0,1,2: RGB, 3: mean,
+ * 4: variance}` — the same layout as `OctahedralCache`).
+ * Binning and moment math mirror `retraceOctahedralProbe` /
+ * `octahedralBin` on the CPU, which is the reference this
+ * pass is checked against; no GPU SDF texture exists yet, so
+ * ray casting stays on the caller side of this slice.
+ */
+export function octahedralProbeUpdateWgsl(): string {
+  return `// Octahedral probe update (#318 slice 5) — WebGPU compute pass.
+// One invocation per probe, workgroup 64 probes. Ray results
+// (direction, hit distance, radiance) are supplied per probe;
+// the pass reduces them to per-bin RGB + depth mean/variance.
+struct Params {
+  raysPerProbe: u32,
+  maxDist: f32,
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> rays: array<RayResult>;
+@group(0) @binding(2) var<storage, read_write> cache: array<f32>;
+struct RayResult {
+  dir: vec3<f32>,
+  dist: f32,
+  radiance: vec3<f32>,
+  pad: f32,
+};
+const RES: u32 = ${OCTA_RES}u;
+const BINS: u32 = ${OCTA_BINS}u;
+// Same L1 projection + back-hemisphere fold as octahedralBin().
+fn octahedralBin(dir: vec3<f32>) -> u32 {
+  let len = length(dir);
+  if (len <= 0.0) { return 0u; }
+  let n = dir / len;
+  let d = abs(n.x) + abs(n.y) + abs(n.z);
+  var u: f32;
+  var v: f32;
+  if (n.z >= 0.0) {
+    u = n.x / d;
+    v = n.y / d;
+  } else {
+    let px = n.x / d;
+    let py = n.y / d;
+    u = (1.0 - abs(py)) * sign(px);
+    v = (1.0 - abs(px)) * sign(py);
+  }
+  let gx = clamp(u32(floor((u + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
+  let gy = clamp(u32(floor((v + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
+  return gy * RES + gx;
+}
+@compute @workgroup_size(${OCTA_WORKGROUP_PROBES})
+fn octahedralProbeUpdateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let probe = gid.x;
+  var counts: array<u32, ${OCTA_BINS}>;
+  var sumDist: array<f32, ${OCTA_BINS}>;
+  var sumDistSq: array<f32, ${OCTA_BINS}>;
+  var sumRad: array<vec3<f32>, ${OCTA_BINS}>;
+  for (var b: u32 = 0u; b < ${OCTA_BINS}u; b++) {
+    counts[b] = 0u;
+    sumDist[b] = 0.0;
+    sumDistSq[b] = 0.0;
+    sumRad[b] = vec3<f32>(0.0);
+  }
+  for (var r: u32 = 0u; r < params.raysPerProbe; r++) {
+    let idx = probe * params.raysPerProbe + r;
+    if (idx >= arrayLength(&rays)) { return; }
+    let res = rays[idx];
+    let dist = select(params.maxDist, res.dist, res.dist >= 0.0);
+    let bin = octahedralBin(res.dir);
+    counts[bin] += 1u;
+    sumDist[bin] += dist;
+    sumDistSq[bin] += dist * dist;
+    sumRad[bin] += res.radiance;
+  }
+  let base = probe * (BINS * 5u);
+  for (var b: u32 = 0u; b < BINS; b++) {
+    if (counts[b] == 0u) { continue; }
+    let n = f32(counts[b]);
+    let mean = sumDist[b] / n;
+    let variance = max(0.0, sumDistSq[b] / n - mean * mean);
+    cache[base + b * 5u + 0u] = sumRad[b].x / n;
+    cache[base + b * 5u + 1u] = sumRad[b].y / n;
+    cache[base + b * 5u + 2u] = sumRad[b].z / n;
+    cache[base + b * 5u + 3u] = mean;
+    cache[base + b * 5u + 4u] = variance;
+  }
+}`;
+}
