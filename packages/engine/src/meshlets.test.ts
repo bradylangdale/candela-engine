@@ -69,6 +69,9 @@ describe("partitionMeshlets", () => {
     expect(meshlets.filter((m) => m.materialId === "a")).toHaveLength(2);
     expect(meshlets.filter((m) => m.materialId === "b")).toHaveLength(2);
     expect(new Set(meshlets.map((m) => m.id)).size).toBe(meshlets.length);
+    // All four meshlets sit at the custom cap of 8, not the 128 default.
+    expect(meshletReport(meshlets, 8).atCap).toBe(4);
+    expect(meshletReport(meshlets).atCap).toBe(4);
   });
 
   it("is deterministic and computes bounds + cone for a flat plane", () => {
@@ -91,14 +94,45 @@ describe("partitionMeshlets", () => {
     }
   });
 
-  it("rejects non-triple index buffers and bad caps", () => {
+  it("rejects non-triple index buffers, bad caps, out-of-range indices, and non-finite positions", () => {
     const { positions } = gridMesh(1, 1);
     expect(() =>
       partitionMeshlets(positions, [{ materialId: "x", indices: [0, 1] }]),
-    ).toThrow();
+    ).toThrow(RangeError);
     expect(() =>
       partitionMeshlets(positions, [], { maxTriangles: 0 }),
-    ).toThrow();
+    ).toThrow(RangeError);
+    // Bogus / negative index: RangeError, not a raw TypeError.
+    expect(() =>
+      partitionMeshlets(positions, [{ materialId: "x", indices: [0, 1, 99] }]),
+    ).toThrow(RangeError);
+    expect(() =>
+      partitionMeshlets(positions, [{ materialId: "x", indices: [0, -1, 2] }]),
+    ).toThrow(RangeError);
+    // NaN position must throw, not silently yield NaN bounds/sphere.
+    const nanPositions: Vec3[] = [
+      [0, 0, 0],
+      [Number.NaN, 0, 0],
+      [1, 0, 0],
+    ];
+    expect(() =>
+      partitionMeshlets(nanPositions, [
+        { materialId: "x", indices: [0, 1, 2] },
+      ]),
+    ).toThrow(RangeError);
+  });
+
+  it("reports atCap against a custom cap of 2", () => {
+    const { positions, indices } = gridMesh(2, 2); // 8 tris
+    const meshlets = partitionMeshlets(
+      positions,
+      [{ materialId: "flat", indices }],
+      { maxTriangles: 2 },
+    );
+    expect(meshlets).toHaveLength(4);
+    expect(meshlets.every((m) => m.triCount === 2)).toBe(true);
+    expect(meshletReport(meshlets, 2).atCap).toBe(4);
+    expect(meshletReport(meshlets).atCap).toBe(4);
   });
 });
 

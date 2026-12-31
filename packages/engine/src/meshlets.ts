@@ -135,6 +135,20 @@ export function partitionMeshlets(
         `group ${group.materialId}: index count ${group.indices.length} is not a multiple of 3`,
       );
     const triTotal = group.indices.length / 3;
+    // Validate before any bounds work: an out-of-range index must throw
+    // RangeError, not a raw TypeError from an undefined position, and a
+    // non-finite position must not silently poison bounds/sphere with NaN.
+    for (const idx of group.indices) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= positions.length)
+        throw new RangeError(
+          `group ${group.materialId}: index ${idx} out of range (0..${positions.length - 1})`,
+        );
+      const p = positions[idx]!;
+      if (p.length !== 3 || p.some((c) => !Number.isFinite(c)))
+        throw new RangeError(
+          `group ${group.materialId}: position ${idx} is not a finite Vec3`,
+        );
+    }
     let n = 0;
     for (let start = 0; start < triTotal; start += maxTriangles) {
       const count = Math.min(maxTriangles, triTotal - start);
@@ -357,7 +371,10 @@ export function cutLeaves(
 }
 
 /** Triangle-count distribution over meshlets (builder report, ADR §4.1). */
-export function meshletReport(meshlets: readonly Meshlet[]): {
+export function meshletReport(
+  meshlets: readonly Meshlet[],
+  cap?: number,
+): {
   meshletCount: number;
   triangleTotal: number;
   minTriangles: number;
@@ -370,13 +387,17 @@ export function meshletReport(meshlets: readonly Meshlet[]): {
   let total = 0;
   let min = Infinity;
   let max = -Infinity;
-  let atCap = 0;
   for (const m of meshlets) {
     total += m.triCount;
     min = Math.min(min, m.triCount);
     max = Math.max(max, m.triCount);
-    if (m.triCount === 128) atCap++;
   }
+  // `atCap` counts meshlets at the cap used. Sequential chunking fills
+  // every non-final meshlet to the cap, so when the caller omits `cap`
+  // the largest observed triCount is the cap actually used — never a
+  // hard-coded 128, which reported 0 for a custom cap of 2.
+  const effectiveCap = cap ?? max;
+  const atCap = meshlets.filter((m) => m.triCount === effectiveCap).length;
   return {
     meshletCount: meshlets.length,
     triangleTotal: total,
