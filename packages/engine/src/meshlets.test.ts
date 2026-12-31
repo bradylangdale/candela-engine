@@ -1,0 +1,269 @@
+import { describe, expect, it } from "vitest";
+import { frustumFromMatrix } from "./bounds";
+import {
+  mat4Multiply,
+  mat4Perspective,
+  mat4Translation,
+  type Vec3,
+} from "./math";
+import {
+  buildDag,
+  cutLeaves,
+  dagRoots,
+  meshletReport,
+  partitionMeshlets,
+  selectCut,
+  validateDag,
+} from "./meshlets";
+
+/** Flat XY grid of quads (two tris each), normals +Z. */
+function gridMesh(
+  nx: number,
+  ny: number,
+  materialId = "flat",
+): { positions: Vec3[]; indices: number[] } {
+  const positions: Vec3[] = [];
+  for (let y = 0; y <= ny; y++)
+    for (let x = 0; x <= nx; x++) positions.push([x, y, 0]);
+  const indices: number[] = [];
+  const idx = (x: number, y: number) => y * (nx + 1) + x;
+  for (let y = 0; y < ny; y++)
+    for (let x = 0; x < nx; x++) {
+      indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+      indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+    }
+  return { positions, indices };
+}
+
+const TRI_COUNT = (nx: number, ny: number) => 2 * nx * ny;
+
+describe("partitionMeshlets", () => {
+  it("splits into <=128-tri ranges covering every triangle exactly once", () => {
+    const { positions, indices } = gridMesh(10, 10); // 200 tris
+    const meshlets = partitionMeshlets(positions, [
+      { materialId: "flat", indices },
+    ]);
+    expect(meshlets).toHaveLength(2);
+    expect(meshlets[0]!.triCount).toBe(128);
+    expect(meshlets[1]!.triCount).toBe(72);
+    expect(meshlets[0]!.triStart).toBe(0);
+    expect(meshlets[1]!.triStart).toBe(128);
+    const report = meshletReport(meshlets, 128);
+    expect(report.triangleTotal).toBe(TRI_COUNT(10, 10));
+    expect(report.atCap).toBe(1);
+  });
+
+  it("keeps materials separate and honours a smaller cap", () => {
+    const { positions, indices } = gridMesh(4, 4); // 32 tris
+    const half = indices.slice(0, 48); // 16 tris
+    const rest = indices.slice(48);
+    const meshlets = partitionMeshlets(
+      positions,
+      [
+        { materialId: "a", indices: half },
+        { materialId: "b", indices: rest },
+      ],
+      { maxTriangles: 8 },
+    );
+    expect(meshlets.every((m) => m.triCount <= 8)).toBe(true);
+    expect(meshlets.filter((m) => m.materialId === "a")).toHaveLength(2);
+    expect(meshlets.filter((m) => m.materialId === "b")).toHaveLength(2);
+    expect(new Set(meshlets.map((m) => m.id)).size).toBe(meshlets.length);
+    // All four meshlets sit at the custom cap of 8, not the 128 default.
+    expect(meshletReport(meshlets, 8).atCap).toBe(4);
+    // A lone sub-cap meshlet is not atCap under the cap it was built to.
+    const subCap = partitionMeshlets(positions, [
+      { materialId: "flat", indices: indices.slice(0, 6) },
+    ]);
+    expect(subCap).toHaveLength(1);
+    expect(subCap[0]!.triCount).toBe(2);
+    expect(meshletReport(subCap, 128).atCap).toBe(0);
+    expect(meshletReport(subCap, 2).atCap).toBe(1);
+  });
+
+  it("is deterministic and computes bounds + cone for a flat plane", () => {
+    const { positions, indices } = gridMesh(3, 3);
+    const groups = [{ materialId: "flat", indices }] as const;
+    const first = partitionMeshlets(positions, groups);
+    const second = partitionMeshlets(positions, groups);
+    expect(second.map((m) => [m.id, m.triStart, m.triCount])).toEqual(
+      first.map((m) => [m.id, m.triStart, m.triCount]),
+    );
+    for (const m of first) {
+      expect(m.bounds.min[0]).toBeGreaterThanOrEqual(0);
+      expect(m.bounds.max[0]).toBeLessThanOrEqual(3);
+      expect(m.bounds.min[2]).toBe(0);
+      expect(m.bounds.max[2]).toBe(0);
+      // Flat plane: all normals +Z, so the cone is degenerate-tight.
+      expect(m.cone.cosAngle).toBeCloseTo(1);
+      expect(m.cone.axis).toEqual([0, 0, 1]);
+      expect(m.sphere.radius).toBeGreaterThan(0);
+    }
+  });
+
+  it("does not report a tight cone for opposite normals", () => {
+    const positions: Vec3[] = [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+    ];
+    const meshlets = partitionMeshlets(positions, [
+      // Same triangle twice, opposite winding: normals +Z and -Z.
+      { materialId: "x", indices: [0, 1, 2, 0, 2, 1] },
+    ]);
+    expect(meshlets).toHaveLength(1);
+    // Sum cancels to zero; the cone must stay wide (half-angle 180°),
+    // not claim cosAngle 1 around a fallback axis.
+    expect(meshlets[0]!.cone.cosAngle).toBeCloseTo(-1);
+    expect(Math.abs(meshlets[0]!.cone.axis[2])).toBeCloseTo(1);
+  });
+
+  it("rejects non-triple index buffers, bad caps, out-of-range indices, and non-finite positions", () => {
+    const { positions } = gridMesh(1, 1);
+    expect(() =>
+      partitionMeshlets(positions, [{ materialId: "x", indices: [0, 1] }]),
+    ).toThrow(RangeError);
+    expect(() => partitionMeshlets(positions, [], { maxTriangles: 0 })).toThrow(
+      RangeError,
+    );
+    // Bogus / negative index: RangeError, not a raw TypeError.
+    expect(() =>
+      partitionMeshlets(positions, [{ materialId: "x", indices: [0, 1, 99] }]),
+    ).toThrow(RangeError);
+    expect(() =>
+      partitionMeshlets(positions, [{ materialId: "x", indices: [0, -1, 2] }]),
+    ).toThrow(RangeError);
+    // NaN position must throw, not silently yield NaN bounds/sphere.
+    const nanPositions: Vec3[] = [
+      [0, 0, 0],
+      [Number.NaN, 0, 0],
+      [1, 0, 0],
+    ];
+    expect(() =>
+      partitionMeshlets(nanPositions, [
+        { materialId: "x", indices: [0, 1, 2] },
+      ]),
+    ).toThrow(RangeError);
+  });
+
+  it("reports atCap against a custom cap of 2", () => {
+    const { positions, indices } = gridMesh(2, 2); // 8 tris
+    const meshlets = partitionMeshlets(
+      positions,
+      [{ materialId: "flat", indices }],
+      { maxTriangles: 2 },
+    );
+    expect(meshlets).toHaveLength(4);
+    expect(meshlets.every((m) => m.triCount === 2)).toBe(true);
+    expect(meshletReport(meshlets, 2).atCap).toBe(4);
+    expect(() => meshletReport(meshlets, 0)).toThrow(RangeError);
+  });
+});
+
+describe("buildDag", () => {
+  it("builds a per-material DAG with monotone error and valid bounds", () => {
+    const { positions, indices } = gridMesh(6, 6); // 72 tris
+    const meshlets = partitionMeshlets(
+      positions,
+      [{ materialId: "flat", indices }],
+      { maxTriangles: 8 }, // 9 meshlets -> DAG of depth >= 3
+    );
+    const nodes = buildDag(meshlets);
+    expect(nodes.length).toBeGreaterThan(meshlets.length);
+    expect(validateDag(nodes)).toBe(true);
+    const roots = dagRoots(nodes);
+    expect(roots).toHaveLength(1);
+    expect(roots[0]!.children.length).toBeGreaterThan(0);
+    // Every leaf is reachable from the root exactly once.
+    const seen = new Set<string>();
+    const walk = (id: string): void => {
+      const node = nodes.find((n) => n.id === id)!;
+      if (node.children.length === 0) seen.add(node.meshletId!);
+      for (const c of node.children) walk(c);
+    };
+    walk(roots[0]!.id);
+    expect(seen.size).toBe(meshlets.length);
+  });
+
+  it("keeps materials in separate DAGs", () => {
+    const { positions, indices } = gridMesh(2, 2); // 8 tris
+    const meshlets = partitionMeshlets(
+      positions,
+      [
+        { materialId: "a", indices: indices.slice(0, 12) },
+        { materialId: "b", indices: indices.slice(12) },
+      ],
+      { maxTriangles: 2 },
+    );
+    const roots = dagRoots(buildDag(meshlets));
+    expect(roots).toHaveLength(2);
+    expect(new Set(roots.map((r) => r.materialId))).toEqual(
+      new Set(["a", "b"]),
+    );
+  });
+});
+
+describe("selectCut", () => {
+  const fovY = Math.PI / 3;
+  function frustumFor(cameraZ: number) {
+    // Camera on +Z looking toward -Z: view translation -cameraZ.
+    const view = mat4Translation([0, 0, -cameraZ]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    return frustumFromMatrix(mat4Multiply(proj, view));
+  }
+  function build() {
+    const { positions, indices } = gridMesh(6, 6);
+    const meshlets = partitionMeshlets(
+      positions,
+      [{ materialId: "flat", indices }],
+      { maxTriangles: 8 },
+    );
+    return { meshlets, nodes: buildDag(meshlets) };
+  }
+
+  it("emits the root for a generous threshold and leaves for zero", () => {
+    const { nodes } = build();
+    const at = {
+      cameraPosition: [0, 0, 10] as Vec3,
+      fovY,
+      viewportHeight: 480,
+    };
+    const coarse = selectCut(nodes, frustumFor(10), {
+      ...at,
+      errorThresholdPx: 1e9,
+    });
+    expect(coarse).toHaveLength(1);
+    expect(coarse[0]!.children.length).toBeGreaterThan(0);
+    const fine = selectCut(nodes, frustumFor(10), {
+      ...at,
+      errorThresholdPx: 0,
+    });
+    expect(fine.every((n) => n.children.length === 0)).toBe(true);
+    expect(fine).toHaveLength(9);
+  });
+
+  it("partitions leaves exactly once at any threshold", () => {
+    const { meshlets, nodes } = build();
+    for (const threshold of [0, 0.5, 5, 50, 1e9]) {
+      const cut = selectCut(nodes, frustumFor(10), {
+        cameraPosition: [0, 0, 10],
+        fovY,
+        viewportHeight: 480,
+        errorThresholdPx: threshold,
+      });
+      const leaves = cutLeaves(nodes, cut).sort();
+      expect(leaves).toEqual(meshlets.map((m) => m.id).sort());
+    }
+  });
+
+  it("frustum-culls a mesh behind the camera", () => {
+    const { nodes } = build();
+    const cut = selectCut(nodes, frustumFor(-10), {
+      cameraPosition: [0, 0, -10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+    });
+    expect(cut).toHaveLength(0);
+  });
+});
