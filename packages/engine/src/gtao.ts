@@ -12,7 +12,7 @@
  * angle from the occluder vector against the tangent plane,
  * with distance falloff), and takes the ambient factor from
  * the horizon angle. The result is contact darkening at
- * ~16 directions x 8 steps, no kernel upload, and (with the
+ * ~16 directions x 12 steps, no kernel upload, and (with the
  * half-res option) a bilateral-upsampled AO buffer.
  *
  * This module is the CPU reference the WGSL/GLSL passes in
@@ -35,10 +35,10 @@ import type { Vec3 } from "./math";
 /** Directions in the tangent plane per pixel (Jimenez default 16). */
 export const GTAO_DIRECTIONS = 16;
 /**
- * Jittered depth steps per direction (#314 HOLD #2: >= 8 steps so
+ * Jittered depth steps per direction (#314 HOLD #2: 12 steps so
  * a ring edge cannot draw a step edge on the face).
  */
-export const GTAO_STEPS = 8;
+export const GTAO_STEPS = 12;
 /** Legacy alias: the depth steps along a slice. */
 export const GTAO_RINGS = GTAO_STEPS;
 /** Horizon sample radius in view units (matches SSAO occluder scale). */
@@ -59,7 +59,7 @@ export const GTAO_HALF_RES_SCALE = 0.5;
  * clamped to [0, pi/2]; `gtaoHorizonAngle` applies the same gain
  * so the reference predicts shader output.
  */
-export const GTAO_HORIZON_SCALE = 2.0;
+export const GTAO_HORIZON_SCALE = 1.5;
 
 /**
  * Deterministic golden-angle azimuths in the tangent plane:

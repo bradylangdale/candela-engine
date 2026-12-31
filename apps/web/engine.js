@@ -517,7 +517,7 @@ export function ssaoCurve(occlusion) {
  * angle from the occluder vector against the tangent plane,
  * with distance falloff), and takes the ambient factor from
  * the horizon angle. The result is contact darkening at
- * ~16 directions x 8 steps, no kernel upload, and (with the
+ * ~16 directions x 12 steps, no kernel upload, and (with the
  * half-res option) a bilateral-upsampled AO buffer.
  *
  * This module is the CPU reference the WGSL/GLSL passes in
@@ -537,10 +537,10 @@ export function ssaoCurve(occlusion) {
 /** Directions in the tangent plane per pixel (Jimenez default 16). */
 export const GTAO_DIRECTIONS = 16;
 /**
- * Jittered depth steps per direction (#314 HOLD #2: >= 8 steps so
+ * Jittered depth steps per direction (#314 HOLD #2: 12 steps so
  * a ring edge cannot draw a step edge on the face).
  */
-export const GTAO_STEPS = 8;
+export const GTAO_STEPS = 12;
 /** Legacy alias: the depth steps along a slice. */
 export const GTAO_RINGS = GTAO_STEPS;
 /** Horizon sample radius in view units (matches SSAO occluder scale). */
@@ -561,7 +561,7 @@ export const GTAO_HALF_RES_SCALE = 0.5;
  * clamped to [0, pi/2]; `gtaoHorizonAngle` applies the same gain
  * so the reference predicts shader output.
  */
-export const GTAO_HORIZON_SCALE = 2.0;
+export const GTAO_HORIZON_SCALE = 1.5;
 /**
  * Deterministic golden-angle azimuths in the tangent plane:
  * `count` unit 2-vectors (cos, sin), no RNG. Mirrors the
@@ -1334,7 +1334,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
 /** WebGPU GTAO pass shader (WGSL, #314).
  *  Horizon integration in the tangent plane: reconstruct view
  *  position from depth, estimate the normal from the depth
- *  gradient, then for 16 golden-angle directions x 8 jittered
+ *  gradient, then for 16 golden-angle directions x 12 jittered
  *  steps find the steepest occluder (proper horizon tan:
  *  height above the tangent plane over tangent distance,
  *  distance falloff) and take visibility from the horizon
@@ -1385,8 +1385,8 @@ fn reconstruct(uv: vec2f) -> vec3f {
     // step lattice never draws a stationary ring edge.
     let jitter = fract(f32(d) * 0.618033988749895);
     var maxRatio = 0.0;
-    for (var step: i32 = 0; step < 8; step = step + 1) {
-      let dist = ao.radius * (f32(step) + 0.5 + (jitter - 0.5) * 0.5) / 8.0;
+    for (var step: i32 = 0; step < 12; step = step + 1) {
+      let dist = ao.radius * (f32(step) + 0.5 + (jitter - 0.5) * 0.5) / 12.0;
       let samplePos = viewPos + dir * dist;
       let clip = ao.proj * vec4f(samplePos, 1.0);
       if (clip.w <= 0.0001) { continue; }
@@ -1404,8 +1404,8 @@ fn reconstruct(uv: vec2f) -> vec3f {
           let falloff = 1.0 - 0.5 * min(1.0, tangentDist / ao.radius);
           maxRatio = max(maxRatio, height / tangentDist * falloff); } } }
     // Proper horizon tan, no x4 saturation: GTAO_HORIZON_SCALE
-    // x2 (gtao.ts) — x4 clamped every hit above ratio 0.414.
-    let horizon = clamp(atan(maxRatio) * 2.0, 0.0, 3.14159265 / 2.0);
+    // x1.5 (gtao.ts) — x4 clamped every hit above ratio 0.414.
+    let horizon = clamp(atan(maxRatio) * 1.5, 0.0, 3.14159265 / 2.0);
     ambient += cos(clamp(horizon, 0.0, 3.14159265 / 2.0)); }
   ambient /= 16.0;
   // Multi-bounce: bounce albedo from colour luminance.
@@ -1821,8 +1821,8 @@ void main() {
           : (gl_VertexID == 1) ? vec2(3.0, -1.0) : vec2(-1.0, 3.0);
   gl_Position = vec4(p, 0.0, 1.0); }`;
 /** WebGL2 GTAO pass (GLSL, #314): horizon integration mirroring
- *  AO_WGSL / gtao.ts — 8 jittered steps, proper horizon tan
- *  (height over tangent distance, distance falloff), scale x2.
+ *  AO_WGSL / gtao.ts — 12 jittered steps, proper horizon tan
+ *  (height over tangent distance, distance falloff), scale x1.5.
  *  `uMode` 0 = modulate colour, 1 = write AO
  *  factor alone (half-res buffer for the upsample pass). */
 export const GTAO_FRAG = `#version 300 es
@@ -1858,8 +1858,8 @@ void main() {
     // step lattice never draws a stationary ring edge.
     float jitter = fract(float(d) * 0.618033988749895);
     float maxRatio = 0.0;
-    for (int step = 0; step < 8; step++) {
-      float dist = uRadius * (float(step) + 0.5 + (jitter - 0.5) * 0.5) / 8.0;
+    for (int step = 0; step < 12; step++) {
+      float dist = uRadius * (float(step) + 0.5 + (jitter - 0.5) * 0.5) / 12.0;
       vec3 samplePos = viewPos + dir * dist;
       vec4 clip = uProj * vec4(samplePos, 1.0);
       if (clip.w <= 0.0001) continue;
@@ -1874,8 +1874,8 @@ void main() {
         if (tangentDist > 0.000001 && height > 0.0) {
           float falloff = 1.0 - 0.5 * min(1.0, tangentDist / uRadius);
           maxRatio = max(maxRatio, height / tangentDist * falloff); } } }
-    // Proper horizon tan, no x4 saturation: GTAO_HORIZON_SCALE x2.
-    ambient += cos(clamp(atan(maxRatio) * 2.0, 0.0, 3.14159265 / 2.0)); }
+    // Proper horizon tan, no x4 saturation: GTAO_HORIZON_SCALE x1.5.
+    ambient += cos(clamp(atan(maxRatio) * 1.5, 0.0, 3.14159265 / 2.0)); }
   ambient /= 16.0;
   float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
   if (uMultiBounce > 0.5) {
