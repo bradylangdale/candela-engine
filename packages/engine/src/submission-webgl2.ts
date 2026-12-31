@@ -377,12 +377,12 @@ void main() {
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
-      gl.DEPTH_COMPONENT16,
+      gl.DEPTH_COMPONENT24 /* #314: 16-bit depth banded GTAO on grazing ground; match WebGPU depth24plus */,
       w,
       h,
       0,
       gl.DEPTH_COMPONENT,
-      gl.UNSIGNED_SHORT,
+      gl.UNSIGNED_INT,
       null,
     );
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -461,12 +461,12 @@ void main() {
       gl.texImage2D(
         gl.TEXTURE_2D,
         0,
-        gl.DEPTH_COMPONENT16,
+        gl.DEPTH_COMPONENT24 /* #314: 16-bit depth banded GTAO on grazing ground; match WebGPU depth24plus */,
         resolution,
         resolution,
         0,
         gl.DEPTH_COMPONENT,
-        gl.UNSIGNED_SHORT,
+        gl.UNSIGNED_INT,
         null,
       );
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);

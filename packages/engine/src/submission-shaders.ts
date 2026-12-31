@@ -442,8 +442,8 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
  *  Horizon integration in the tangent plane: reconstruct view
  *  position from depth, estimate the normal from the depth
  *  gradient, then for 16 golden-angle directions x 12 jittered
- * steps find the steepest occluder (tangent ratio:
- * height over tangent distance, step-distance falloff)
+ * steps find the steepest occluder (sin of elevation:
+ * height over occluder length, step-distance falloff)
  * and take visibility from the horizon
  *  angle (mirrors gtao.ts). Multi-bounce uses the
  *  scene colour luminance as the bounce albedo. `mode` 0 =
@@ -503,22 +503,17 @@ fn reconstruct(uv: vec2f) -> vec3f {
       // Raw NDC expected depth, matching reconstruct (#314 HOLD #1).
       let expected = clip.z / clip.w;
       let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
-      if (sampled < expected - ao.bias) {
+      if (sampled < expected) {
         let occluder = reconstruct(suv) - viewPos;
         let tangentDist = dot(occluder, dir);
         let height = dot(occluder, normal);
-        if (tangentDist > 0.000001 && height > 0.0) {
+        if (tangentDist > 0.000001 && height > ao.bias) {
           let falloff = 1.0 - 0.5 * min(1.0, dist / ao.radius);
-          maxRatio = max(maxRatio, height / tangentDist * falloff); } } }
-          // Tangent horizon, scale x3: maxRatio = height / tangentDist
-          // (falloff-weighted), horizon = atan(maxRatio) * 3.0 clamped to
-          // pi/2. The sin ratio height/length saturates near 0.4 for the
-          // crevice geometry, so asin x1/x2 under-darkens both lanes
-          // (CI 0.8/1.5% and 3.5/5.9% vs 15% gate); the tangent ratio
-          // at x2 still fell short on SwiftShader (9.6%/13.3%) — x3
-          // restores contact strength (18.4%/25.4%).
-          let horizon = clamp(atan(maxRatio) * 3.0, 0.0, 3.14159265 / 2.0);
-    ambient += cos(horizon); }
+          maxRatio = max(maxRatio, height / length(occluder) * falloff); } } }
+    // Linear-in-sin visibility (gtao.ts GTAO_VISIBILITY_GAIN):
+    // cos(asin(ratio)) under-darkened ~10x vs Suzanne reference;
+    // tan gains drew the face band. World-space height bias.
+    ambient += clamp(1.0 - 0.85 * maxRatio, 0.0, 1.0); }
   ambient /= 16.0;
   // Multi-bounce: bounce albedo from colour luminance.
   let albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
@@ -985,8 +980,8 @@ void main() {
   gl_Position = vec4(p, 0.0, 1.0); }`;
 
 /** WebGL2 GTAO pass (GLSL, #314): horizon integration mirroring
- *  AO_WGSL / gtao.ts — 12 jittered steps, tangent ratio
- *  (height over tangent distance, step-distance falloff), scale x3.
+ *  AO_WGSL / gtao.ts — 12 jittered steps, sin of elevation
+ *  (height over occluder length, step-distance falloff), scale x1.
  *  `uMode` 0 = modulate colour, 1 = write AO
  *  factor alone (half-res buffer for the upsample pass). */
 export const GTAO_FRAG = `#version 300 es
@@ -1031,21 +1026,15 @@ void main() {
       if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
       float expected = clip.z / clip.w * 0.5 + 0.5;
       float sampled = texture(uDepthTex, suv).r;
-      if (sampled < expected - uBias) {
+      if (sampled < expected) {
         vec3 occluder = reconstruct(suv) - viewPos;
         float tangentDist = dot(occluder, dir);
         float height = dot(occluder, normal);
-        if (tangentDist > 0.000001 && height > 0.0) {
+        if (tangentDist > 0.000001 && height > uBias) {
           float falloff = 1.0 - 0.5 * min(1.0, dist / uRadius);
-          maxRatio = max(maxRatio, height / tangentDist * falloff); } } }
-          // Tangent horizon, scale x3: maxRatio = height / tangentDist
-          // (falloff-weighted), horizon = atan(maxRatio) * 3.0 clamped to
-          // pi/2. The sin ratio height/length saturates near 0.4 for the
-          // crevice geometry, so asin x1/x2 under-darkens both lanes
-          // (CI 0.8/1.5% and 3.5/5.9% vs 15% gate); tangent x2 still
-          // fell short on SwiftShader (9.6%/13.3%) — x3 restores
-          // contact strength (18.4%/25.4%).
-          ambient += cos(clamp(atan(maxRatio) * 3.0, 0.0, 3.14159265 / 2.0)); }
+          maxRatio = max(maxRatio, height / length(occluder) * falloff); } } }
+    // Linear-in-sin visibility, world-space height bias (gtao.ts).
+    ambient += clamp(1.0 - 0.85 * maxRatio, 0.0, 1.0); }
   ambient /= 16.0;
   float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
   if (uMultiBounce > 0.5) {

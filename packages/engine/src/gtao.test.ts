@@ -32,32 +32,32 @@ describe("#314 GTAO — horizon integration reference", () => {
     expect(() => gtaoDirections(0)).toThrow("count must be > 0");
   });
 
-  it("horizon angle is the steepest occluder ratio, atan at scale x3 like the shaders", () => {
+  it("horizon angle is the steepest occluder ratio, asin at scale x1 like the shaders", () => {
     expect(gtaoHorizonAngle([])).toBe(0);
     expect(gtaoHorizonAngle([-1, -0.5])).toBe(0);
-    // Scale x3: ratio 1 -> atan(1) * 3 = 3pi/4, clamped to pi/2;
-    // ratios above 1 clamp at pi/2, 0.2 and 0.5 map through atan * 3.
+    // Scale x1 (no x2/x4 tan gain): ratio 1 -> asin(1) = pi/2,
+    // ratios above 1 clamp, 0.2 and 0.5 map through asin.
     expect(gtaoHorizonAngle([1])).toBeCloseTo(Math.PI / 2, 6);
     expect(gtaoHorizonAngle([0.2, 1, 0.5])).toBeCloseTo(Math.PI / 2, 6);
     expect(gtaoHorizonAngle([2])).toBeCloseTo(Math.PI / 2, 6);
-    expect(gtaoHorizonAngle([0.2])).toBeCloseTo(Math.atan(0.2) * 3, 6);
-    expect(gtaoHorizonAngle([0.5])).toBeCloseTo(Math.atan(0.5) * 3, 6);
-    expect(GTAO_HORIZON_SCALE).toBe(3);
+    expect(gtaoHorizonAngle([0.2])).toBeCloseTo(Math.asin(0.2), 6);
+    expect(gtaoHorizonAngle([0.5])).toBeCloseTo(Math.asin(0.5), 6);
+    expect(GTAO_HORIZON_SCALE).toBe(1);
   });
 
-  it("occluder ratio is height over tangent distance, with step-distance falloff", () => {
+  it("occluder ratio is height over occluder length (sin), with step-distance falloff", () => {
     const normal: [number, number, number] = [0, 1, 0];
     const dir: [number, number, number] = [1, 0, 0];
     // Occluder 1 along dir, 0.5 above plane, radius 10, step
-    // distance 1: tan = 0.5 / 1 = 0.5, falloff
-    // 1 - 0.5 * 1/10 = 0.95 -> 0.475.
+    // distance 1: sin = 0.5 / sqrt(1.25) = 0.4472136, falloff
+    // 1 - 0.5 * 1/10 = 0.95 -> 0.424853.
     expect(gtaoOccluderRatio([1, 0.5, 0], normal, dir, 10, 1)).toBeCloseTo(
-      0.5 * 0.95,
+      (0.5 / Math.sqrt(1.25)) * 0.95,
       6,
     );
     // Omitted stepDistance falls back to the tangent distance.
     expect(gtaoOccluderRatio([1, 0.5, 0], normal, dir, 10)).toBeCloseTo(
-      0.5 * 0.95,
+      (0.5 / Math.sqrt(1.25)) * 0.95,
       6,
     );
     // At/below the tangent plane: no horizon.
@@ -66,9 +66,9 @@ describe("#314 GTAO — horizon integration reference", () => {
     // Behind the surface point along the direction: no horizon.
     expect(gtaoOccluderRatio([-1, 0.5, 0], normal, dir, 10)).toBe(0);
     // Far occluder (stepDistance >= radius) falls to half strength:
-    // tan = 1 / 2 = 0.5, falloff 1 - 0.5 * min(1, 2/1) = 0.5.
+    // sin = 1 / sqrt(5), falloff 1 - 0.5 * min(1, 2/1) = 0.5.
     expect(gtaoOccluderRatio([2, 1, 0], normal, dir, 1, 2)).toBeCloseTo(
-      0.5 * 0.5,
+      (1 / Math.sqrt(5)) * 0.5,
       6,
     );
   });
@@ -93,17 +93,17 @@ describe("#314 GTAO — horizon integration reference", () => {
 
   it("visibility falls smoothly from flat horizon to wall", () => {
     expect(gtaoVisibility(0)).toBe(1);
-    expect(gtaoVisibility(Math.PI / 2)).toBeCloseTo(0, 6);
-    expect(gtaoVisibility(Math.PI / 4)).toBeCloseTo(Math.SQRT1_2, 6);
-    expect(gtaoVisibility(10)).toBeCloseTo(0, 6); // clamped
+    expect(gtaoVisibility(Math.PI / 2)).toBeCloseTo(0.15, 6);
+    expect(gtaoVisibility(Math.PI / 4)).toBeCloseTo(1 - 0.85 * Math.SQRT1_2, 6);
+    expect(gtaoVisibility(10)).toBeCloseTo(0.15, 6); // clamped
     expect(gtaoVisibility(-1)).toBe(1); // clamped
   });
 
   it("ambient is the mean visibility; empty is fully open", () => {
     expect(gtaoAmbient([])).toBe(1);
     expect(gtaoAmbient([0, 0])).toBe(1);
-    expect(gtaoAmbient([Math.PI / 2])).toBeCloseTo(0, 6);
-    expect(gtaoAmbient([0, Math.PI / 2])).toBeCloseTo(0.5, 6);
+    expect(gtaoAmbient([Math.PI / 2])).toBeCloseTo(0.15, 6);
+    expect(gtaoAmbient([0, Math.PI / 2])).toBeCloseTo(0.575, 6);
   });
 
   it("curve darkens occluded pixels, never below the intensity floor", () => {
@@ -116,7 +116,7 @@ describe("#314 GTAO — horizon integration reference", () => {
     expect(GTAO_STEPS).toBe(12);
     expect(GTAO_RINGS).toBe(GTAO_STEPS);
     expect(GTAO_RADIUS).toBe(0.6);
-    expect(GTAO_BIAS).toBe(0.002);
+    expect(GTAO_BIAS).toBe(0.01); // world units, not NDC
     expect(GTAO_INTENSITY).toBe(0.85);
   });
 

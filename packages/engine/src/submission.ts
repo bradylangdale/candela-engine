@@ -330,7 +330,7 @@ export interface SubmissionGTAO {
   proj: Float32Array;
   /** Sample radius in view units. */
   radius: number;
-  /** Depth bias. */
+  /** World-space height bias above tangent plane (view units). */
   bias: number;
   /** AO intensity 0..1. */
   intensity: number;
