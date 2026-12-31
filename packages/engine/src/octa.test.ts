@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   OCTA_BINS,
   OCTA_MAX_PROBES,
+  OCTA_RAYS_PER_PROBE,
   OCTA_UPDATE_MAX,
   OCTA_UPDATE_MIN,
   OctahedralCache,
@@ -10,7 +11,10 @@ import {
   octaChebyshevWeight,
   octahedralBin,
   octaWithinBudget,
+  retraceOctahedralProbe,
+  updateOctahedralBatch,
 } from "./octa";
+import { bakeSDF, type SDFInstance } from "./sdf";
 
 describe("#318 octahedral radiance cache (slice 1)", () => {
   it("binning is deterministic and scale-invariant", () => {
@@ -225,5 +229,100 @@ describe("#318 octahedral update planner (slice 2)", () => {
     const seen = [...p.nextBatch(3), ...p.nextBatch(3), ...p.nextBatch(3)];
     expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6, 0, 1]);
     expect(new Set(seen.slice(0, 7)).size).toBe(7); // full sweep, no repeats
+  });
+});
+
+describe("#318 octahedral re-trace (slice 3)", () => {
+  const unitBox: SDFInstance = {
+    name: "unit",
+    box: { center: [0, 0, 0], halfExtents: [1, 1, 1] },
+    offset: [0, 0, 0],
+  };
+  const field = bakeSDF([unitBox], { min: [-4, -4, -4], max: [4, 4, 4] }, 16);
+  const sky = (dir: readonly [number, number, number]) =>
+    dir[2] > 0 ? ([0, 0.2, 1] as const) : ([0.3, 0.3, 0.3] as const);
+
+  it("acceptance constants: 128 rays/probe, 256-512 probes/frame", () => {
+    expect(OCTA_RAYS_PER_PROBE).toBe(128);
+    expect(OCTA_UPDATE_MIN).toBe(256);
+    expect(OCTA_UPDATE_MAX).toBe(512);
+  });
+
+  it("re-trace writes every bin from real sphere traces and samples sky-weighted", () => {
+    const cache = new OctahedralCache(1);
+    const cast = retraceOctahedralProbe(cache, 0, [3, 0, 0], field, sky, {
+      maxDist: 4,
+      rays: 128,
+    });
+    expect(cast).toBe(128);
+    // Sample in +z (sky) vs -z (ground): +z must carry blue sky radiance.
+    const up = cache.sample(0, [0, 0, 1], 0.5);
+    const down = cache.sample(0, [0, 0, -1], 0.5);
+    expect(up[2]).toBeGreaterThan(down[2]);
+    expect(up[2]).toBeGreaterThan(0);
+    expect(down[0]).toBeGreaterThan(0);
+    // Hysteresis shape: re-trace is deterministic — second pass same sample.
+    retraceOctahedralProbe(cache, 0, [3, 0, 0], field, sky, {
+      maxDist: 4,
+      rays: 128,
+    });
+    expect(cache.sample(0, [0, 0, 1], 0.5)).toEqual(up);
+  });
+
+  it("batch updates only the planner batch, leaves other probes untouched", () => {
+    const cache = new OctahedralCache(3);
+    const planner = new OctahedralUpdatePlanner(3);
+    const positions: Array<readonly [number, number, number]> = [
+      [3, 0, 0],
+      [3, 0, 0],
+      [3, 0, 0],
+    ];
+    const res = updateOctahedralBatch(cache, planner, positions, field, sky, {
+      budget: 2,
+      maxDist: 4,
+      rays: 16,
+    });
+    expect(res.probes).toEqual([0, 1]);
+    expect(res.raysTraced).toBe(32);
+    expect(cache.sample(0, [0, 0, 1], 0.5)[2]).toBeGreaterThan(0);
+    expect(cache.sample(2, [0, 0, 1], 0.5)).toEqual([0, 0, 0]); // untouched
+  });
+
+  it("validates budget, rays and positions instead of silently no-oping", () => {
+    const cache = new OctahedralCache(2);
+    const planner = new OctahedralUpdatePlanner(2);
+    const positions: Array<readonly [number, number, number]> = [
+      [3, 0, 0],
+      [3, 0, 0],
+    ];
+    expect(() =>
+      updateOctahedralBatch(cache, planner, positions, field, sky, {
+        budget: OCTA_UPDATE_MAX + 1,
+        maxDist: 4,
+      }),
+    ).toThrow(/budget/);
+    expect(() =>
+      updateOctahedralBatch(cache, planner, positions, field, sky, {
+        budget: 1.5,
+        maxDist: 4,
+      }),
+    ).toThrow(/budget/);
+    expect(() =>
+      updateOctahedralBatch(cache, planner, positions.slice(0, 1), field, sky, {
+        budget: 1,
+        maxDist: 4,
+      }),
+    ).toThrow(/positions/);
+    expect(() =>
+      retraceOctahedralProbe(cache, 0, [3, 0, 0], field, sky, {
+        maxDist: 4,
+        rays: 1,
+      }),
+    ).toThrow(/rays/);
+    expect(() =>
+      retraceOctahedralProbe(cache, 0, [Number.NaN, 0, 0], field, sky, {
+        maxDist: 4,
+      }),
+    ).toThrow(/origin/);
   });
 });
