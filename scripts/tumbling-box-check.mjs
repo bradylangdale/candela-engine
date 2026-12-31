@@ -147,36 +147,22 @@ try {
     }
     return best;
   };
-  const shadow1 = await stablePair();
-  // State wait (#244 S6), not a fixed sleep: the light orbits on
-  // wall-clock time (0.9 rad/s, radius 3.2), so wait until it has
-  // swung to roughly the opposite side of shadow1's measured light
-  // (horizontal displacement > 5.8 of the 6.4 diameter) before the
-  // second pair. Height must be back near shadow1's too (it
-  // oscillates independently at 1.7 rad/s): at different heights
-  // the footprint size dominates the centroid shift, masking the
-  // angular move the leg is asserting.
-  const waitOpposite = async (ref) => {
-    try {
-      await page.waitForFunction(([x0, y0, z0]) => {
-        const p = window.__candelaTumbling?.light?.position;
-        return p && Math.hypot(p[0] - x0, p[2] - z0) > 5.8
-          && Math.abs(p[1] - y0) < 0.35;
-      }, { timeout: 30000, polling: 100 }, [ref[0], ref[1], ref[2]]);
-    } catch { /* assertion below reports observed values */ }
+  // Pin the orbiting light (#304 hook) at opposite positions:
+  // wall-clock orbit + slow SwiftShader frames made the pair
+  // straddle light motion and the centroid leg flaked (#309/#310,
+  // again on #323 when stronger AO slowed frames: move 34.8px
+  // vs gate 40). Pinned pairs have pairDisp 0; the centroid
+  // assertion below is unchanged and still fails if the shadow
+  // does not track the light.
+  const pinLight = async (pos) => {
+    await page.evaluate((p) => window.__candelaTumblingSetLightPin?.(p), pos);
+    await new Promise((r) => setTimeout(r, 300));
   };
-  const lightDisp = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[2] - b[2]) : 0);
-  await (shadow1.light ? waitOpposite(shadow1.light) : Promise.resolve());
-  let shadow2 = await stablePair();
-  // A pair itself takes frames, so shadow2 may still be close to
-  // shadow1's measured light even after the wait above. Re-wait
-  // relative to shadow2's own measured light and re-capture, up to
-  // 3 attempts, before asserting.
-  for (let attempt = 0; attempt < 2
-    && lightDisp(shadow1.light, shadow2.light) <= 5.8; attempt++) {
-    await waitOpposite(shadow2.light);
-    shadow2 = await stablePair();
-  }
+  await pinLight([-3.2, 2.6, 0]);
+  const shadow1 = await stablePair();
+  await pinLight([3.2, 2.6, 0]);
+  const shadow2 = await stablePair();
+  await pinLight(null);
   record.legs.pointShadow = { first: shadow1, second: shadow2 };
   if (!(shadow1.shadowPx > 2000 && shadow2.shadowPx > 2000))
     fail(`shadow footprint too small: ${shadow1.shadowPx}/${shadow2.shadowPx}px`);
