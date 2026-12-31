@@ -11,7 +11,7 @@
  *     whose up axis is the surface normal
  *   - `ssgiMarch()` — view-space ray march against the half-res
  *     depth buffer through an explicit projector (slice 2 wires the
- *     real perspective projector; slice 1 tests a toy one)
+ *     real perspective projector, `ssgiPerspectiveProjector()`)
  *   - `ssgiConfidence()` — fade to the probe term at screen edges
  *     and on disocclusion (current vs previous depth delta)
  *   - `ssgiBlend()` — probe term + confidence * SSGI term; SSGI
@@ -72,6 +72,45 @@ export interface SSGIProjector {
     y: number;
     depth: number;
   } | null;
+}
+
+/**
+ * Real perspective projector for a half-res buffer: view space with
+ * the camera looking down `-z` (depth = `-z`, positive in front),
+ * vertical field of view `fovY` (radians, `(0, PI)`), aspect taken
+ * from the buffer's own width/height. Points behind the camera,
+ * non-finite, or outside the frustum's pixel bounds project to
+ * `null` so a march step there cannot hit. Pixel coords are
+ * pixel-centre based: the frustum centre maps to
+ * `((width - 1) / 2, (height - 1) / 2)`, and view `+y` maps to
+ * decreasing pixel `y` (screen space, y down).
+ */
+export function ssgiPerspectiveProjector(
+  width: number,
+  height: number,
+  fovY: number,
+): SSGIProjector {
+  if (!Number.isInteger(width) || width <= 0)
+    throw new Error("ssgiPerspectiveProjector: width must be a positive integer");
+  if (!Number.isInteger(height) || height <= 0)
+    throw new Error("ssgiPerspectiveProjector: height must be a positive integer");
+  if (!Number.isFinite(fovY) || fovY <= 0 || fovY >= Math.PI)
+    throw new Error("ssgiPerspectiveProjector: fovY must be in (0, PI)");
+  const tanHalf = Math.tan(fovY / 2);
+  const aspect = width / height;
+  return {
+    project: (p) => {
+      const depth = -p[2];
+      if (!Number.isFinite(depth) || depth <= 0) return null;
+      const xNdc = p[0] / (depth * tanHalf * aspect);
+      const yNdc = p[1] / (depth * tanHalf);
+      if (!Number.isFinite(xNdc) || !Number.isFinite(yNdc)) return null;
+      const x = (xNdc + 1) * 0.5 * width - 0.5;
+      const y = (0.5 - yNdc * 0.5) * height - 0.5;
+      if (x < 0 || x > width - 1 || y < 0 || y > height - 1) return null;
+      return { x, y, depth };
+    },
+  };
 }
 
 /** Successful depth march: hit pixel coordinates and distance. */
