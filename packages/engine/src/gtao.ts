@@ -39,6 +39,13 @@ export const GTAO_BIAS = 0.002;
 export const GTAO_INTENSITY = 0.85;
 /** Half-res AO buffer scale factor (0.5 = half resolution). */
 export const GTAO_HALF_RES_SCALE = 0.5;
+/** Horizon-angle gain shared by the CPU reference and both shaders:
+ *  depth differences at this scene scale are small, so a wall hit
+ *  must read as steep to darken a contact point. The WGSL/GLSL
+ *  passes apply `atan(maxRatio) * GTAO_HORIZON_SCALE` clamped to
+ *  [0, pi/2]; `gtaoHorizonAngle` applies the same gain so the
+ *  reference predicts shader output. */
+export const GTAO_HORIZON_SCALE = 4.0;
 
 /**
  * Deterministic golden-angle azimuths in the tangent plane:
@@ -64,13 +71,15 @@ export function gtaoDirections(count: number): Float32Array {
  * `(occluderZ - expectedZ) / screenDistance` measured in view
  * space: positive when the occluder is closer than the tangent
  * plane point at that ring, negative (or absent) otherwise.
- * The horizon is the steepest occluder: `atan(max ratio)`,
- * clamped to [0, pi/2]. Empty / all-negative input = no horizon.
+ * The horizon is the steepest occluder: `atan(max ratio)` scaled
+ * by `GTAO_HORIZON_SCALE` and clamped to [0, pi/2] — the same
+ * gain the WGSL/GLSL passes apply, so the reference predicts
+ * shader output. Empty / all-negative input = no horizon.
  */
 export function gtaoHorizonAngle(ratios: readonly number[]): number {
   let maxRatio = 0;
   for (const r of ratios) if (r > maxRatio) maxRatio = r;
-  return Math.atan(maxRatio);
+  return Math.min(Math.PI / 2, Math.atan(maxRatio) * GTAO_HORIZON_SCALE);
 }
 
 /**

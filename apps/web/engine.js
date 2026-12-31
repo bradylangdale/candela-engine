@@ -541,6 +541,13 @@ export const GTAO_BIAS = 0.002;
 export const GTAO_INTENSITY = 0.85;
 /** Half-res AO buffer scale factor (0.5 = half resolution). */
 export const GTAO_HALF_RES_SCALE = 0.5;
+/** Horizon-angle gain shared by the CPU reference and both shaders:
+ *  depth differences at this scene scale are small, so a wall hit
+ *  must read as steep to darken a contact point. The WGSL/GLSL
+ *  passes apply `atan(maxRatio) * GTAO_HORIZON_SCALE` clamped to
+ *  [0, pi/2]; `gtaoHorizonAngle` applies the same gain so the
+ *  reference predicts shader output. */
+export const GTAO_HORIZON_SCALE = 4.0;
 /**
  * Deterministic golden-angle azimuths in the tangent plane:
  * `count` unit 2-vectors (cos, sin), no RNG. Mirrors the
@@ -565,15 +572,17 @@ export function gtaoDirections(count) {
  * `(occluderZ - expectedZ) / screenDistance` measured in view
  * space: positive when the occluder is closer than the tangent
  * plane point at that ring, negative (or absent) otherwise.
- * The horizon is the steepest occluder: `atan(max ratio)`,
- * clamped to [0, pi/2]. Empty / all-negative input = no horizon.
+ * The horizon is the steepest occluder: `atan(max ratio)` scaled
+ * by `GTAO_HORIZON_SCALE` and clamped to [0, pi/2] — the same
+ * gain the WGSL/GLSL passes apply, so the reference predicts
+ * shader output. Empty / all-negative input = no horizon.
  */
 export function gtaoHorizonAngle(ratios) {
     let maxRatio = 0;
     for (const r of ratios)
         if (r > maxRatio)
             maxRatio = r;
-    return Math.atan(maxRatio);
+    return Math.min(Math.PI / 2, Math.atan(maxRatio) * GTAO_HORIZON_SCALE);
 }
 /**
  * Per-direction visibility from a horizon angle: 1 when the
@@ -1330,8 +1339,8 @@ fn reconstruct(uv: vec2f) -> vec3f {
         let sampleView = reconstruct(suv);
         let ratio = length(sampleView - samplePos) / dist;
         maxRatio = max(maxRatio, ratio); } }
-    // Scale the horizon: depth differences at this scene scale are small,
-  // so a wall hit must read as steep to darken a contact point.
+    // Scale the horizon: GTAO_HORIZON_SCALE (gtao.ts) — depth differences
+  // at this scene scale are small, so a wall hit must read as steep.
   let horizon = clamp(atan(maxRatio) * 4.0, 0.0, 3.14159265 / 2.0);
     ambient += cos(clamp(horizon, 0.0, 3.14159265 / 2.0)); }
   ambient /= 16.0;
@@ -1792,7 +1801,7 @@ void main() {
       if (sampled < expected - uBias) {
         vec3 sampleView = reconstruct(suv);
         maxRatio = max(maxRatio, length(sampleView - samplePos) / dist); } }
-    ambient += cos(clamp(atan(maxRatio) * 4.0, 0.0, 3.14159265 / 2.0)); } // horizon scaled x4: see WGSL
+    ambient += cos(clamp(atan(maxRatio) * 4.0, 0.0, 3.14159265 / 2.0)); } // GTAO_HORIZON_SCALE x4: see WGSL / gtao.ts
   ambient /= 16.0;
   float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
   if (uMultiBounce > 0.5) {

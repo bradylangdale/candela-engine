@@ -447,8 +447,8 @@ fn reconstruct(uv: vec2f) -> vec3f {
         let sampleView = reconstruct(suv);
         let ratio = length(sampleView - samplePos) / dist;
         maxRatio = max(maxRatio, ratio); } }
-    // Scale the horizon: depth differences at this scene scale are small,
-  // so a wall hit must read as steep to darken a contact point.
+    // Scale the horizon: GTAO_HORIZON_SCALE (gtao.ts) — depth differences
+  // at this scene scale are small, so a wall hit must read as steep.
   let horizon = clamp(atan(maxRatio) * 4.0, 0.0, 3.14159265 / 2.0);
     ambient += cos(clamp(horizon, 0.0, 3.14159265 / 2.0)); }
   ambient /= 16.0;
@@ -915,7 +915,7 @@ void main() {
       if (sampled < expected - uBias) {
         vec3 sampleView = reconstruct(suv);
         maxRatio = max(maxRatio, length(sampleView - samplePos) / dist); } }
-    ambient += cos(clamp(atan(maxRatio) * 4.0, 0.0, 3.14159265 / 2.0)); } // horizon scaled x4: see WGSL
+    ambient += cos(clamp(atan(maxRatio) * 4.0, 0.0, 3.14159265 / 2.0)); } // GTAO_HORIZON_SCALE x4: see WGSL / gtao.ts
   ambient /= 16.0;
   float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
   if (uMultiBounce > 0.5) {

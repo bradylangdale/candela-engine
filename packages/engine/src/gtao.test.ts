@@ -3,6 +3,7 @@ import {
   bilateralWeight,
   GTAO_BIAS,
   GTAO_DIRECTIONS,
+  GTAO_HORIZON_SCALE,
   GTAO_INTENSITY,
   GTAO_RADIUS,
   GTAO_RINGS,
@@ -27,11 +28,14 @@ describe("#314 GTAO — horizon integration reference", () => {
     expect(() => gtaoDirections(0)).toThrow("count must be > 0");
   });
 
-  it("horizon angle is the steepest occluder ratio", () => {
+  it("horizon angle is the steepest occluder ratio, scaled like the shaders", () => {
     expect(gtaoHorizonAngle([])).toBe(0);
     expect(gtaoHorizonAngle([-1, -0.5])).toBe(0);
-    expect(gtaoHorizonAngle([1])).toBeCloseTo(Math.PI / 4, 6);
-    expect(gtaoHorizonAngle([0.2, 1, 0.5])).toBeCloseTo(Math.PI / 4, 6);
+    // GTAO_HORIZON_SCALE x4: ratio 1 clamps to pi/2, 0.2 scales up.
+    expect(gtaoHorizonAngle([1])).toBeCloseTo(Math.PI / 2, 6);
+    expect(gtaoHorizonAngle([0.2, 1, 0.5])).toBeCloseTo(Math.PI / 2, 6);
+    expect(gtaoHorizonAngle([0.2])).toBeCloseTo(Math.atan(0.2) * 4, 6);
+    expect(GTAO_HORIZON_SCALE).toBe(4);
   });
 
   it("visibility falls smoothly from flat horizon to wall", () => {
