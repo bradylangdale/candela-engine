@@ -66,6 +66,12 @@ describe("#318 octahedral radiance cache (slice 1)", () => {
     expect(octaWithinBudget(0)).toBe(true);
   });
 
+  it("non-finite direction throws instead of silently returning a NaN bin", () => {
+    expect(() => octahedralBin([Infinity, 0, 0])).toThrow(/non-finite/);
+    expect(() => octahedralBin([0, -Infinity, 0])).toThrow(/non-finite/);
+    expect(() => octahedralBin([0, 0, Number.NaN])).toThrow(/non-finite/);
+  });
+
   it("zero direction throws", () => {
     expect(() => octahedralBin([0, 0, 0])).toThrow(/zero/);
   });

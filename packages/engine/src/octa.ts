@@ -21,11 +21,20 @@
  * is the standard octahedral unwrap; it is continuous except at the
  * octahedron vertices, which is acceptable for a cache bin.
  *
+ * Resolution rationale (ADR-009 §3.1/3.2 specifies an 8×8 half-float
+ * GPU cache): this CPU slice stores F32, so 8×8 would cost 1280
+ * B/probe = 10 MiB at the 8192-probe cap, over the 8 MiB budget.
+ * RES = 4 F32 costs 320 B/probe = 2.5 MiB at 8192 probes, inside the
+ * cap; the GPU follow-on slice takes the 8×8 half-float form.
+ *
  * Per bin: RGB radiance + depth mean + depth variance (5 floats).
  * Budget (ADR-009): <= 8192 probes, cache <= 8 MiB.
  */
 
-/** Octahedral grid resolution: RES x RES direction bins per probe. */
+/** Octahedral grid resolution: RES x RES direction bins per probe.
+ * 4 (not the ADR 8×8 half-float GPU form): 4×4 F32 = 320 B/probe,
+ * 2.5 MiB at 8192 probes, inside the 8 MiB cap; 8×8 F32 would be
+ * 1280 B/probe = 10 MiB, over budget. */
 export const OCTA_RES = 4;
 /** Number of octahedral direction bins per probe (RES x RES). */
 export const OCTA_BINS = OCTA_RES * OCTA_RES;
@@ -60,12 +69,16 @@ export function octaWithinBudget(probeCount: number): boolean {
 }
 
 /**
- * Octahedral bin index for a direction. Accepts any non-zero vector
- * (normalized internally). Throws on a zero vector.
+ * Octahedral bin index for a direction. Accepts any non-zero, finite
+ * vector (normalized internally). Throws on a zero or non-finite
+ * vector (NaN/Infinity components would otherwise normalize to NaN
+ * and silently quantize to a bogus bin).
  */
 export function octahedralBin(dir: readonly [number, number, number]): number {
   const [x, y, z] = dir;
   const len = Math.hypot(x, y, z);
+  if (!Number.isFinite(len))
+    throw new Error(`octahedralBin: non-finite direction`);
   if (!(len > 0)) throw new Error(`octahedralBin: zero direction`);
   const nx = x / len;
   const ny = y / len;
