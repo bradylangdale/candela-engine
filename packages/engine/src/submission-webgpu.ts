@@ -885,7 +885,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     // (#250) in the same 136-float layout; hashing the packed
     // block keys the pool, so a moving point light re-keys it.
     const csmData = scene.csm
-      ? packCSMUniforms(scene.csm)
+      ? packCSMUniforms(scene.csm, true)
       : packPointShadowUniforms(scene, true);
     const pbrData = packPBRUniforms(scene.pbr);
     const csmHash = csmData ? hashFloats(csmData) : "none";

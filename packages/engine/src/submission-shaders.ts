@@ -286,8 +286,11 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     var shadow = 1.0;
     let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
+      // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
+      // packCSMUniforms remapDepth), so d is NDC z, and texture
+      // v=0 is the top row while clip y is up (same as pointShadow).
+      let suv = vec2f(sClip.x * 0.5 + 0.5, 0.5 - sClip.y * 0.5);
+      let d = sClip.z / sClip.w;
       let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
       let bias = biasAt(ci);
       var lit = 0.0;
@@ -330,8 +333,11 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     var shadow = 1.0;
     let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
+      // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
+      // packCSMUniforms remapDepth), so d is NDC z, and texture
+      // v=0 is the top row while clip y is up (same as pointShadow).
+      let suv = vec2f(sClip.x * 0.5 + 0.5, 0.5 - sClip.y * 0.5);
+      let d = sClip.z / sClip.w;
       let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
       let bias = biasAt(ci);
       var lit = 0.0;
@@ -377,8 +383,11 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     var shadow = 1.0;
     let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
+      // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
+      // packCSMUniforms remapDepth), so d is NDC z, and texture
+      // v=0 is the top row while clip y is up (same as pointShadow).
+      let suv = vec2f(sClip.x * 0.5 + 0.5, 0.5 - sClip.y * 0.5);
+      let d = sClip.z / sClip.w;
       let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
       let bias = biasAt(ci);
       var lit = 0.0;

@@ -531,12 +531,24 @@ export function shadowPlan(
   resolution: number;
   casters: SubmissionMesh[];
 } | null {
-  if (scene.csm)
+  if (scene.csm) {
+    // Same WebGPU depth remap as the point-shadow VPs: cascadeVPs
+    // built by demos are GL-style ortho [-1, 1]; on WebGPU clip
+    // z ∈ [0, w], so remap row 2 (copy — never mutate scene.csm).
+    const vps = remapDepth
+      ? scene.csm.cascadeVPs.map((vp) => {
+          const m = vp.slice();
+          m[10] = m[10]! * 0.5 + m[11]! * 0.5;
+          m[14] = m[14]! * 0.5 + m[15]! * 0.5;
+          return m;
+        })
+      : scene.csm.cascadeVPs;
     return {
-      vps: scene.csm.cascadeVPs,
+      vps,
       resolution: scene.csm.resolution ?? 512,
       casters: shadowCasters(scene),
     };
+  }
   const shadow = resolvePointShadow(scene);
   if (!shadow || !scene.light) return null;
   return {

@@ -919,13 +919,22 @@ export function packSubmissionUniforms(scene, mesh) {
     return u;
 }
 /** Pack CSM uniforms into the shared lane layout (136 floats). */
-export function packCSMUniforms(csm) {
+export function packCSMUniforms(csm, remapDepth = false) {
     const u = new Float32Array(136);
     if (!csm)
         return u;
     u.set(csm.shadowView.subarray(0, 16), 0);
-    for (let i = 0; i < 6; i++)
-        u.set(csm.cascadeVPs[i].subarray(0, 16), 16 + i * 16);
+    for (let i = 0; i < 6; i++) {
+        const vp = csm.cascadeVPs[i].slice();
+        if (remapDepth) {
+            // WebGPU clip z ∈ [0, w] (depth24plus), unlike the GL-style
+            // ortho [-1, 1] the demo builds: z' = 0.5*z + 0.5*w, same
+            // remap pointShadowFaceVPs applies for point shadows.
+            vp[10] = vp[10] * 0.5 + vp[11] * 0.5;
+            vp[14] = vp[14] * 0.5 + vp[15] * 0.5;
+        }
+        u.set(vp, 16 + i * 16);
+    }
     u.set(csm.splits.slice(0, 7), 112);
     u.set(csm.cascadeBias.slice(0, 6), 120);
     u.set(csm.keyPosition, 128);
@@ -1237,8 +1246,11 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     var shadow = 1.0;
     let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
+      // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
+      // packCSMUniforms remapDepth), so d is NDC z, and texture
+      // v=0 is the top row while clip y is up (same as pointShadow).
+      let suv = vec2f(sClip.x * 0.5 + 0.5, 0.5 - sClip.y * 0.5);
+      let d = sClip.z / sClip.w;
       let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
       let bias = biasAt(ci);
       var lit = 0.0;
@@ -1281,8 +1293,11 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     var shadow = 1.0;
     let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
+      // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
+      // packCSMUniforms remapDepth), so d is NDC z, and texture
+      // v=0 is the top row while clip y is up (same as pointShadow).
+      let suv = vec2f(sClip.x * 0.5 + 0.5, 0.5 - sClip.y * 0.5);
+      let d = sClip.z / sClip.w;
       let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
       let bias = biasAt(ci);
       var lit = 0.0;
@@ -1328,8 +1343,11 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     var shadow = 1.0;
     let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
+      // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
+      // packCSMUniforms remapDepth), so d is NDC z, and texture
+      // v=0 is the top row while clip y is up (same as pointShadow).
+      let suv = vec2f(sClip.x * 0.5 + 0.5, 0.5 - sClip.y * 0.5);
+      let d = sClip.z / sClip.w;
       let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
       let bias = biasAt(ci);
       var lit = 0.0;
@@ -3793,7 +3811,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         // (#250) in the same 136-float layout; hashing the packed
         // block keys the pool, so a moving point light re-keys it.
         const csmData = scene.csm
-            ? packCSMUniforms(scene.csm)
+            ? packCSMUniforms(scene.csm, true)
             : packPointShadowUniforms(scene, true);
         const pbrData = packPBRUniforms(scene.pbr);
         const csmHash = csmData ? hashFloats(csmData) : "none";
@@ -4267,12 +4285,24 @@ export function shadowCasters(scene) {
  * tracks it with no invalidation bookkeeping.
  */
 export function shadowPlan(scene, remapDepth) {
-    if (scene.csm)
+    if (scene.csm) {
+        // Same WebGPU depth remap as the point-shadow VPs: cascadeVPs
+        // built by demos are GL-style ortho [-1, 1]; on WebGPU clip
+        // z ∈ [0, w], so remap row 2 (copy — never mutate scene.csm).
+        const vps = remapDepth
+            ? scene.csm.cascadeVPs.map((vp) => {
+                const m = vp.slice();
+                m[10] = m[10] * 0.5 + m[11] * 0.5;
+                m[14] = m[14] * 0.5 + m[15] * 0.5;
+                return m;
+            })
+            : scene.csm.cascadeVPs;
         return {
-            vps: scene.csm.cascadeVPs,
+            vps,
             resolution: scene.csm.resolution ?? 512,
             casters: shadowCasters(scene),
         };
+    }
     const shadow = resolvePointShadow(scene);
     if (!shadow || !scene.light)
         return null;

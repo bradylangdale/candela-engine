@@ -247,12 +247,24 @@ export function packSubmissionUniforms(
 }
 
 /** Pack CSM uniforms into the shared lane layout (136 floats). */
-export function packCSMUniforms(csm: SubmissionCSM | undefined): Float32Array {
+export function packCSMUniforms(
+  csm: SubmissionCSM | undefined,
+  remapDepth = false,
+): Float32Array {
   const u = new Float32Array(136);
   if (!csm) return u;
   u.set(csm.shadowView.subarray(0, 16), 0);
-  for (let i = 0; i < 6; i++)
-    u.set(csm.cascadeVPs[i]!.subarray(0, 16), 16 + i * 16);
+  for (let i = 0; i < 6; i++) {
+    const vp = csm.cascadeVPs[i]!.slice();
+    if (remapDepth) {
+      // WebGPU clip z ∈ [0, w] (depth24plus), unlike the GL-style
+      // ortho [-1, 1] the demo builds: z' = 0.5*z + 0.5*w, same
+      // remap pointShadowFaceVPs applies for point shadows.
+      vp[10] = vp[10]! * 0.5 + vp[11]! * 0.5;
+      vp[14] = vp[14]! * 0.5 + vp[15]! * 0.5;
+    }
+    u.set(vp, 16 + i * 16);
+  }
   u.set(csm.splits.slice(0, 7), 112);
   u.set(csm.cascadeBias.slice(0, 6), 120);
   u.set(csm.keyPosition, 128);
