@@ -122,8 +122,7 @@ export function gtaoOccluderRatio(
   if (height <= 0) return 0;
   const length = Math.hypot(occluder[0], occluder[1], occluder[2]);
   if (length <= 1e-6) return 0;
-  const falloff =
-    1 - 0.5 * Math.min(1, (stepDistance ?? tangentDist) / radius);
+  const falloff = 1 - 0.5 * Math.min(1, (stepDistance ?? tangentDist) / radius);
   return (height / length) * falloff;
 }
 

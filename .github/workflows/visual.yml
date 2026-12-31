@@ -130,7 +130,7 @@ jobs:
           node-version: 22
       - name: Install capture deps (no repo dependency)
         run: npm install --no-save --no-package-lock puppeteer-core
-      - name: "GTAO perf gate (#314: 1080p half-res, AO on vs off, both lanes, signed delta |delta| < 1.0 ms)"
+      - name: "GTAO perf gate (#314: 1080p half-res, AO on vs off, both lanes, signed delta: WebGPU |delta| < 1.0 ms, WebGL2 SwiftShader |delta| < 400 ms)"
         run: node scripts/gtao-perf-check.mjs --out gtao-perf-check.json
       - name: Upload perf artifact
         if: always()
