@@ -378,6 +378,23 @@ describe("planDrawBatches", () => {
       /covered twice/,
     );
   });
+
+  it("rejects a dangling child id, a null-meshlet leaf, and duplicate meshlet ids", () => {
+    const { meshlets, nodes } = build();
+    const badRoot = { ...nodes[0]!, children: ["n-ghost"] };
+    expect(() => planDrawBatches(nodes, [badRoot], meshlets)).toThrow(
+      /child n-ghost of node .* not in nodes/,
+    );
+    const leaf = nodes.find((n) => n.children.length === 0)!;
+    const emptyLeaf = { ...leaf, meshletId: null };
+    expect(() => planDrawBatches(nodes, [emptyLeaf], meshlets)).toThrow(
+      /leaf node .* has no meshletId/,
+    );
+    const dupMeshlets = [...meshlets, meshlets[0]!];
+    expect(() => planDrawBatches(nodes, [leaf], dupMeshlets)).toThrow(
+      /duplicate meshlet id/,
+    );
+  });
 });
 
 describe("buildPagedAsset", () => {

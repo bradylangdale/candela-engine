@@ -424,7 +424,8 @@ export interface DrawBatchPlan {
  * WebGL2 multi-draw or WebGPU indirect wiring. `drawnTriangles` vs
  * `sourceTriangles` reports how much of the source the cut actually
  * draws; a frustum-culled cut draws 0. Throws on a cut node not in
- * `nodes` or on a leaf covered by two cut nodes.
+ * `nodes`, on a child id not in `nodes`, on a leaf with no meshlet,
+ * on a leaf covered by two cut nodes, or on duplicate meshlet ids.
  */
 export function planDrawBatches(
   nodes: readonly DagNode[],
@@ -433,16 +434,31 @@ export function planDrawBatches(
 ): DrawBatchPlan {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const meshletById = new Map(meshlets.map((m) => [m.id, m]));
+  const seenMeshletIds = new Set<string>();
+  for (const m of meshlets) {
+    if (seenMeshletIds.has(m.id))
+      throw new Error(`planDrawBatches: duplicate meshlet id ${m.id}`);
+    seenMeshletIds.add(m.id);
+  }
   const seenLeaves = new Set<string>();
   const batchesByMaterial = new Map<string, DrawBatch>();
   let drawnTriangles = 0;
   const collect = (node: DagNode): string[] => {
-    if (node.children.length === 0)
-      return node.meshletId ? [node.meshletId] : [];
+    if (node.children.length === 0) {
+      if (!node.meshletId)
+        throw new Error(
+          `planDrawBatches: leaf node ${node.id} has no meshletId`,
+        );
+      return [node.meshletId];
+    }
     const out: string[] = [];
     for (const childId of node.children) {
       const child = byId.get(childId);
-      if (child) out.push(...collect(child));
+      if (!child)
+        throw new Error(
+          `planDrawBatches: child ${childId} of node ${node.id} not in nodes`,
+        );
+      out.push(...collect(child));
     }
     return out;
   };
