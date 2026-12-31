@@ -670,7 +670,8 @@ export interface WebGPUDrawSurface {
  * submission asks for multi-draw and the surface offers it (falls back
  * to per-range `drawElements` when the extension is absent — the ranges
  * are identical either way, only the call count changes). Returns the
- * number of GL API calls made. Throws on a non-WebGL2 submission or a
+ * number of GL API calls made. Throws on a non-WebGL2 submission, a
+ * submission with no draws, an `indexSize` other than 1, 2, or 4, or a
  * range whose count is not a positive multiple of 3.
  */
 export function executeWebGL2Submissions(
@@ -680,10 +681,14 @@ export function executeWebGL2Submissions(
 ): number {
   const indexSize = opts.indexSize ?? 2;
   const indexType = opts.indexType ?? GL_UNSIGNED_SHORT;
+  if (indexSize !== 1 && indexSize !== 2 && indexSize !== 4)
+    throw new Error(`executeWebGL2Submissions: bad indexSize ${indexSize}`);
   let calls = 0;
   for (const sub of submissions) {
     if (sub.lane !== "webgl2")
       throw new Error(`executeWebGL2Submissions: ${sub.lane} submission`);
+    if (sub.draws.length === 0)
+      throw new Error("executeWebGL2Submissions: no draws");
     for (const range of sub.draws) {
       if (!Number.isInteger(range.first) || range.first < 0)
         throw new Error(`executeWebGL2Submissions: bad first ${range.first}`);
@@ -722,7 +727,10 @@ export function executeWebGL2Submissions(
  * Encode one WebGPU submission's indirect-args blocks as a `Uint32Array`
  * of `count, instanceCount, first, baseVertex` quads (16 bytes/block —
  * the `drawIndexedIndirect` argument layout). Throws on a non-WebGPU
- * submission or a block whose count is not a positive multiple of 3.
+ * submission or a block whose count is not a positive multiple of 3, or
+ * whose `instanceCount`/`first` is not a non-negative integer, or whose
+ * `baseVertex` is not an integer (a `Uint32Array` would otherwise
+ * silently wrap/truncate each field).
  */
 export function encodeIndirectArgs(
   submission: WebGPUIndirectSubmission,
@@ -737,6 +745,14 @@ export function encodeIndirectArgs(
       args.count % 3 !== 0
     )
       throw new Error(`encodeIndirectArgs: bad count ${args.count}`);
+    if (!Number.isInteger(args.instanceCount) || args.instanceCount < 0)
+      throw new Error(
+        `encodeIndirectArgs: bad instanceCount ${args.instanceCount}`,
+      );
+    if (!Number.isInteger(args.first) || args.first < 0)
+      throw new Error(`encodeIndirectArgs: bad first ${args.first}`);
+    if (!Number.isInteger(args.baseVertex))
+      throw new Error(`encodeIndirectArgs: bad baseVertex ${args.baseVertex}`);
     out[i * 4] = args.count;
     out[i * 4 + 1] = args.instanceCount;
     out[i * 4 + 2] = args.first;
@@ -825,9 +841,14 @@ export function drawSubmissionReport(
             count: a.count,
             triangleCount: a.count / 3,
           }));
+    if (ranges.length === 0) throw new Error("drawSubmissionReport: no ranges");
     for (const r of ranges) {
       if (!Number.isInteger(r.count) || r.count <= 0 || r.count % 3 !== 0)
         throw new Error(`drawSubmissionReport: bad count ${r.count}`);
+      if (sub.lane === "webgl2" && r.triangleCount !== r.count / 3)
+        throw new Error(
+          `drawSubmissionReport: bad triangleCount ${r.triangleCount} for count ${r.count}`,
+        );
     }
     const apiCalls = sub.lane === "webgl2" && sub.multiDraw ? 1 : ranges.length;
     entry.draws += apiCalls;

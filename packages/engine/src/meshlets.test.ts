@@ -823,6 +823,60 @@ describe("draw submission executors (#320 follow-on)", () => {
       /no submissions/,
     );
   });
+
+  it("guards every indirect-arg field, empty draws, indexSize, and report triangleCount", () => {
+    const mkWebgpu = (args: object) => ({
+      lane: "webgpu" as const,
+      materialId: "flat",
+      indirectArgs: [
+        { count: 6, instanceCount: 1, first: 0, baseVertex: 0, ...args },
+      ],
+    });
+    expect(() => encodeIndirectArgs(mkWebgpu({ first: -1 }))).toThrow(
+      /bad first -1/,
+    );
+    expect(() => encodeIndirectArgs(mkWebgpu({ instanceCount: 1.5 }))).toThrow(
+      /bad instanceCount 1.5/,
+    );
+    expect(() => encodeIndirectArgs(mkWebgpu({ baseVertex: 0.5 }))).toThrow(
+      /bad baseVertex 0.5/,
+    );
+    const empty = {
+      lane: "webgl2" as const,
+      materialId: "flat",
+      draws: [],
+      multiDraw: true,
+    };
+    expect(() =>
+      executeWebGL2Submissions([empty], { drawElements: () => {} }),
+    ).toThrow(/no draws/);
+    const meshlets = build();
+    const valid = {
+      lane: "webgl2" as const,
+      materialId: "flat",
+      draws: [{ materialId: "flat", first: 0, count: 6, triangleCount: 2 }],
+      multiDraw: false,
+    };
+    expect(() =>
+      executeWebGL2Submissions(
+        [valid],
+        { drawElements: () => {} },
+        {
+          indexSize: 3,
+        },
+      ),
+    ).toThrow(/bad indexSize 3/);
+    const mismatch = {
+      ...valid,
+      draws: [{ materialId: "flat", first: 0, count: 6, triangleCount: 99 }],
+    };
+    expect(() => drawSubmissionReport([mismatch], fullPlan(meshlets))).toThrow(
+      /bad triangleCount 99/,
+    );
+    expect(() => drawSubmissionReport([empty], fullPlan(meshlets))).toThrow(
+      /no ranges/,
+    );
+  });
 });
 
 describe("buildPagedAsset", () => {
