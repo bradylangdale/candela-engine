@@ -437,7 +437,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  self-serve-landing:
+  self-serve-landing-hero:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: self-serve-build-docs
@@ -464,15 +464,56 @@ jobs:
           name: self-serve-build-docs
           path: _site
       - run: |
-          node scripts/landing-check.mjs --site _site --out landing-check.json --screenshot landing.png
-          cat landing-check.json
+          node scripts/landing-check.mjs --site _site --only hero,audit,order --out landing-hero-check.json --screenshot landing-hero.png
+          cat landing-hero-check.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: self-serve-landing
+          name: self-serve-landing-hero
           path: |
-            landing-check.json
-            landing.png
+            landing-hero-check.json
+            landing-hero.png
+          if-no-files-found: warn
+          retention-days: 14
+
+
+
+  self-serve-landing-embeds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: self-serve-build-docs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
+      - run: |
+          if command -v google-chrome-stable >/dev/null; then
+            google-chrome-stable --version
+          else
+            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+            sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+            which google-chrome-stable && google-chrome-stable --version
+          fi
+      # #267: landing gate — prove the homepage live embeds (hero
+      # GI/shadows, Python-first, drag orbits) in Chrome against the
+      # _site tree built by self-serve-build-docs. pngjs installed above.
+      - uses: actions/download-artifact@v4
+        with:
+          name: self-serve-build-docs
+          path: _site
+      - run: |
+          node scripts/landing-check.mjs --site _site --only python,typescript,atrium,audit,order --out landing-embeds-check.json --screenshot landing-embeds.png
+          cat landing-embeds-check.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-serve-landing-embeds
+          path: |
+            landing-embeds-check.json
+            landing-embeds.png
           if-no-files-found: warn
           retention-days: 14
 

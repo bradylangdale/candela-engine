@@ -25,6 +25,11 @@ const opt = (name, dflt) => {
 const site = resolve(opt('site', '_site'));
 const screenshot = opt('screenshot', null);
 const out = opt('out', 'landing-check.json');
+// --only hero,python,...: run just those sections (CI splits the gate
+// into parallel legs, #340). Default: every section.
+const only = new Set((opt('only', '') || '').split(',')
+  .map((s) => s.trim()).filter(Boolean));
+const runSection = (name) => only.size === 0 || only.has(name);
 
 if (!existsSync(join(site, 'index.html'))) {
   console.error(
@@ -85,6 +90,26 @@ page.on('response', (r) => {
 try {
   await page.goto(`${base}/lumen-engine/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
+  // Drag-orbit camera helper: real pointer drag on the canvas.
+  // Scroll the canvas into view first: toggle clicks (e.g. the hero
+  // orbit toggle) scroll the page to the button, leaving the canvas
+  // off-viewport (center y < 0) so the drag lands off-screen.
+  const dragCanvas = async (selector) => {
+    await page.evaluate((sel) => {
+      document.querySelector(sel)?.scrollIntoView(
+        { block: 'center', behavior: 'instant' });
+    }, selector);
+    await new Promise((r) => setTimeout(r, 300));
+    const box = await (await page.$(selector)).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 120,
+      box.y + box.height / 2 + 40, { steps: 8 });
+    await page.mouse.up();
+    await new Promise((r) => setTimeout(r, 400));
+  };
+
+  if (runSection('hero')) {
   // Hero Cornell GI live + toggle (scroll in: embeds pause offscreen).
   await page.evaluate(() => {
     document.querySelector('[data-candela-hero]')
@@ -160,24 +185,6 @@ try {
   check('hero shadow toggle on', true);
   await page.click('[data-candela-hero] [data-orbit-toggle]');
 
-  // Drag-orbit camera helper: real pointer drag on the canvas.
-  // Scroll the canvas into view first: toggle clicks (e.g. the hero
-  // orbit toggle) scroll the page to the button, leaving the canvas
-  // off-viewport (center y < 0) so the drag lands off-screen.
-  const dragCanvas = async (selector) => {
-    await page.evaluate((sel) => {
-      document.querySelector(sel)?.scrollIntoView(
-        { block: 'center', behavior: 'instant' });
-    }, selector);
-    await new Promise((r) => setTimeout(r, 300));
-    const box = await (await page.$(selector)).boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2 + 120,
-      box.y + box.height / 2 + 40, { steps: 8 });
-    await page.mouse.up();
-    await new Promise((r) => setTimeout(r, 400));
-  };
   const heroCamBefore = await page.evaluate(
     () => window.__candelaLanding.hero.camera);
   await dragCanvas('[data-candela-hero] canvas');
@@ -193,7 +200,9 @@ try {
     await page.screenshot({ path: screenshot });
     console.log(`screenshot -> ${screenshot}`);
   }
+  }
 
+  if (runSection('audit')) {
   // Font / brand audit.
   const audit = await page.evaluate(() => {
     const wordmark = document.querySelector('.candela-wordmark');
@@ -280,7 +289,9 @@ try {
     /editable/.test(audit.editableBadge ?? '') &&
       /Run/.test(audit.runLabel ?? ''),
     `${audit.editableBadge} / ${audit.runLabel}`);
+  }
 
+  if (runSection('python')) {
   // Python first: scroll into view, wait for Pyodide auto-run, then
   // edit + Run and prove the scene responds (body count changes).
   await page.evaluate(() => {
@@ -331,7 +342,9 @@ try {
   check('python camera drag-orbits',
     Math.abs(pyCamAfter.yaw - pyCamBefore.yaw) > 0.1,
     `yaw ${pyCamBefore.yaw} -> ${pyCamAfter.yaw}`);
+  }
 
+  if (runSection('typescript')) {
   // TypeScript tumbling box: falls, rotates, settles.
   await page.evaluate(() => {
     document.querySelector('[data-candela-typescript]')
@@ -399,7 +412,9 @@ try {
   check('typescript camera drag-orbits',
     Math.abs(tsCamAfter.yaw - tsCamBefore.yaw) > 0.1,
     `yaw ${tsCamBefore.yaw} -> ${tsCamAfter.yaw}`);
+  }
 
+  if (runSection('atrium')) {
   // Atrium GI toggle.
   await page.evaluate(() => {
     document.querySelector('[data-candela-atrium]')
@@ -450,7 +465,9 @@ try {
   check('atrium camera drag-orbits',
     Math.abs(atriumCamAfter.yaw - atriumCamBefore.yaw) > 0.1,
     `yaw ${atriumCamBefore.yaw} -> ${atriumCamAfter.yaw}`);
+  }
 
+  if (runSection('order')) {
   // Order: Python section before TypeScript section.
   const order = await page.evaluate(() => {
     const py = document.querySelector('[data-candela-python]');
@@ -459,6 +476,7 @@ try {
       Node.DOCUMENT_POSITION_FOLLOWING);
   });
   check('python example before typescript', order);
+  }
 } catch (e) {
   check('landing-check completed', false, e.message);
 }
