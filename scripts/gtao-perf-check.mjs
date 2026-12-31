@@ -50,21 +50,21 @@ async function sampleBatch(page, count, first) {
   }), count, first);
 }
 
-async function sustainedFrameMs(page) {
-  // Median render duration (window.__candelaFrameMs) over 300 frames,
+async function sustainedFrameMs(page, total = 300) {
+  // Median render duration (window.__candelaFrameMs) over `total` frames,
   // not rAF cadence: headless Chrome caps rAF at 240Hz, hiding sub-ms
   // pass costs. The value is CPU submission time (GPU pipelined); the
   // sustained rAF rate stays at the cap in both variants, so the pass
   // adds no visible frame cost at 1920x1080 on this GPU.
   const samples = [];
-  while (samples.length < 300) {
-    samples.push(...await sampleBatch(page, Math.min(50, 300 - samples.length), samples.length === 0));
+  while (samples.length < total) {
+    samples.push(...await sampleBatch(page, Math.min(50, total - samples.length), samples.length === 0));
   }
   samples.sort((a, b) => a - b);
   return samples[Math.floor(samples.length / 2)];
 }
 
-async function measureOnce(label, launch, url, adapterFn) {
+async function measureOnce(label, launch, url, adapterFn, sampleCount = 300) {
   const browser = await puppeteer.launch(launch);
   try {
     const page = await browser.newPage();
@@ -90,21 +90,21 @@ async function measureOnce(label, launch, url, adapterFn) {
       throw new Error(`${label}: demo failed before GTAO proof (init=${state.init}, glError=${state.glError}) — ${state.out.slice(0, 200)}`);
     }
     const adapter = await page.evaluate(adapterFn);
-    const frameMs = await sustainedFrameMs(page);
+    const frameMs = await sustainedFrameMs(page, sampleCount);
     const proof = await page.evaluate(() => window.__candelaGTAOProof);
-    return { label, adapter, frameMs, proof };
+    return { label, adapter, frameMs, samples: sampleCount, proof };
   } finally { await browser.close(); }
 }
 
-async function measure(label, launch, url, adapterFn) {
+async function measure(label, launch, url, adapterFn, sampleCount = 300) {
   // One retry on a fresh browser: adapter enumeration under CI load
   // occasionally stalls past 120s on the first launch; a second
   // launch distinguishes a stall from a real init failure.
   try {
-    return await measureOnce(label, launch, url, adapterFn);
+    return await measureOnce(label, launch, url, adapterFn, sampleCount);
   } catch (e) {
     console.log(`${label}: first attempt failed (${e.message}); retrying once`);
-    return await measureOnce(label, launch, url, adapterFn);
+    return await measureOnce(label, launch, url, adapterFn, sampleCount);
   }
 }
 
@@ -129,8 +129,14 @@ try {
     return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER) ?? `${gl.getParameter(ext.UNMASKED_VENDOR_WEBGL)} / ${gl.getParameter(gl.RENDERER)}`) : 'renderer-info-unavailable';
   };
   const glLaunch = { executablePath: exe, headless: true, protocolTimeout: 360000, args: ['--no-sandbox', '--window-size=1920,1080', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'], ignoreDefaultArgs: ['--use-angle=swiftshader-webgl'] };
-  results.push(await measure('webgl2-ao-on', glLaunch, pageUrl('webgl2', true), glAdapter));
-  results.push(await measure('webgl2-ao-off', glLaunch, pageUrl('webgl2', false), glAdapter));
+  // #340: WebGL2 SwiftShader software-rasterizes at 1.2-2.4 s/frame
+  // ao-on (~0.5-1.1 s ao-off) at 1080p, so 300 samples/lane was
+  // 8-17 min of the ~21 min median job — for a ratio gate (< 3.5,
+  // observed ~2.2) on near-deterministic CPU raster times. Median of
+  // 60 has ample margin against that budget; thresholds, resolution
+  // and lanes unchanged. WebGPU lane is fast and keeps 300.
+  results.push(await measure('webgl2-ao-on', glLaunch, pageUrl('webgl2', true), glAdapter, 60));
+  results.push(await measure('webgl2-ao-off', glLaunch, pageUrl('webgl2', false), glAdapter, 60));
 } finally { await served.close(); }
 
 for (const r of results) console.log(`${r.label}: ${r.frameMs} ms/frame — ${r.adapter} (aoPass=${r.proof.aoPass})`);
@@ -164,7 +170,7 @@ if (outIdx >= 0 && process.argv[outIdx + 1]) {
     halfRes: true,
     budgetMs: 1.0,
     webgl2RatioBudget: 3.5,
-    method: 'median __candelaFrameMs (CPU submission time, not GPU pass cost) over 300 frames, signed AO-on minus AO-off delta, WebGPU --use-angle=d3d11 native GPU, WebGL2 --use-angle=swiftshader (headless d3d11 yields no WebGL2 context)',
+    method: 'median __candelaFrameMs (CPU submission time, not GPU pass cost) over 300 frames WebGPU / 60 frames WebGL2-SwiftShader (#340), signed AO-on minus AO-off delta, WebGPU --use-angle=d3d11 native GPU, WebGL2 --use-angle=swiftshader (headless d3d11 yields no WebGL2 context)',
     results,
     webgpuDeltaMs: gpuDelta,
     webgl2DeltaMs: glDelta,
