@@ -725,11 +725,13 @@ export function executeWebGL2Submissions(
 
 /**
  * Encode one WebGPU submission's indirect-args blocks as a `Uint32Array`
- * of `count, instanceCount, first, baseVertex` quads (16 bytes/block —
- * the `drawIndexedIndirect` argument layout). Throws on a non-WebGPU
- * submission or a block whose count is not a positive multiple of 3, or
- * whose `instanceCount`/`first` is not a non-negative integer, or whose
- * `baseVertex` is not an integer (a `Uint32Array` would otherwise
+ * of `count, instanceCount, first, baseVertex, firstInstance` quintets
+ * (20 bytes/block — the `drawIndexedIndirect` argument layout, W3C
+ * WD-webgpu §23.2; `firstInstance` is always 0, `baseVertex` signed,
+ * rest unsigned). Throws on a non-WebGPU submission, empty
+ * `indirectArgs`, or a block whose count is not a positive multiple of
+ * 3, or whose `instanceCount`/`first` is not a non-negative integer, or
+ * whose `baseVertex` is not an integer (a `Uint32Array` would otherwise
  * silently wrap/truncate each field).
  */
 export function encodeIndirectArgs(
@@ -737,7 +739,9 @@ export function encodeIndirectArgs(
 ): Uint32Array {
   if (submission.lane !== "webgpu")
     throw new Error(`encodeIndirectArgs: ${submission.lane} submission`);
-  const out = new Uint32Array(submission.indirectArgs.length * 4);
+  if (submission.indirectArgs.length === 0)
+    throw new Error("encodeIndirectArgs: no indirectArgs");
+  const out = new Uint32Array(submission.indirectArgs.length * 5);
   submission.indirectArgs.forEach((args, i) => {
     if (
       !Number.isInteger(args.count) ||
@@ -753,10 +757,11 @@ export function encodeIndirectArgs(
       throw new Error(`encodeIndirectArgs: bad first ${args.first}`);
     if (!Number.isInteger(args.baseVertex))
       throw new Error(`encodeIndirectArgs: bad baseVertex ${args.baseVertex}`);
-    out[i * 4] = args.count;
-    out[i * 4 + 1] = args.instanceCount;
-    out[i * 4 + 2] = args.first;
-    out[i * 4 + 3] = args.baseVertex;
+    out[i * 5] = args.count;
+    out[i * 5 + 1] = args.instanceCount;
+    out[i * 5 + 2] = args.first;
+    out[i * 5 + 3] = args.baseVertex;
+    out[i * 5 + 4] = 0;
   });
   return out;
 }
@@ -765,7 +770,7 @@ export function encodeIndirectArgs(
  * Dispatch WebGPU submissions (#320 follow-on): encode each submission
  * once, then one `drawIndexedIndirect(buffer, blockOffset)` per args
  * block. Returns the number of API calls made. Throws on a non-WebGPU
- * submission.
+ * submission or a submission with no `indirectArgs`.
  */
 export function executeWebGPUSubmissions(
   submissions: readonly DrawSubmission[],
@@ -775,9 +780,11 @@ export function executeWebGPUSubmissions(
   for (const sub of submissions) {
     if (sub.lane !== "webgpu")
       throw new Error(`executeWebGPUSubmissions: ${sub.lane} submission`);
+    if (sub.indirectArgs.length === 0)
+      throw new Error("executeWebGPUSubmissions: no indirectArgs");
     const buffer = encodeIndirectArgs(sub);
     sub.indirectArgs.forEach((_args, i) => {
-      surface.drawIndexedIndirect(buffer, i * 16);
+      surface.drawIndexedIndirect(buffer, i * 20);
       calls += 1;
     });
   }

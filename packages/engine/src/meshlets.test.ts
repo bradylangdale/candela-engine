@@ -743,7 +743,7 @@ describe("draw submission executors (#320 follow-on)", () => {
     expect(singles).toBe(2);
   });
 
-  it("encodes WebGPU indirect args as 16-byte blocks and dispatches per block", () => {
+  it("encodes WebGPU indirect args as 20-byte blocks and dispatches per block", () => {
     const meshlets = build();
     const subs = planDrawSubmissions(gapPlan(meshlets), meshlets, "webgpu");
     const sub = subs[0]!;
@@ -753,9 +753,11 @@ describe("draw submission executors (#320 follow-on)", () => {
       1,
       meshlets[0]!.triStart * 3,
       0,
+      0,
       meshlets[2]!.triCount * 3,
       1,
       meshlets[2]!.triStart * 3,
+      0,
       0,
     ]);
     const offsets: number[] = [];
@@ -764,7 +766,19 @@ describe("draw submission executors (#320 follow-on)", () => {
         offsets.push(offset),
     };
     expect(executeWebGPUSubmissions(subs, surface)).toBe(2);
-    expect(offsets).toEqual([0, 16]);
+    expect(offsets).toEqual([0, 20]);
+  });
+
+  it("throws on empty WebGPU indirectArgs in both encode and dispatch", () => {
+    const empty = {
+      lane: "webgpu" as const,
+      materialId: "flat",
+      indirectArgs: [],
+    };
+    expect(() => encodeIndirectArgs(empty)).toThrow(/no indirectArgs/);
+    expect(() =>
+      executeWebGPUSubmissions([empty], { drawIndexedIndirect: () => {} }),
+    ).toThrow(/no indirectArgs/);
   });
 
   it("reports drawn-vs-source and draw calls per lane", () => {
