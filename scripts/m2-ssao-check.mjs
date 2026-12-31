@@ -87,7 +87,7 @@ async function sustainedFps(page, timeout) {
   })).catch((e) => ({ error: String(e.message || e) }));
 }
 
-async function loadVariant(browser, api, extra, timeout) {
+async function loadVariant(browser, api, extra, timeout, measureFps = true) {
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
   const entry = { candela: null, proof: null, creviceLum: null, openLum: null, fps: null, errors: pageErrors };
@@ -100,7 +100,9 @@ async function loadVariant(browser, api, extra, timeout) {
       const sample = await page.evaluate(() => window.__candelaSample());
       entry.creviceLum = await lumAt(page, sample, 0.75, -0.5, 0, api);
       entry.openLum = await lumAt(page, sample, 2.5, -0.5, 0, api);
-      entry.fps = await sustainedFps(page, timeout);
+      // #340: bounce variant's fps is never read or asserted; its
+      // 120-frame window was pure CI time on both lanes.
+      if (measureFps) entry.fps = await sustainedFps(page, timeout);
     }
   } catch (e) { entry.errors.push(`exception: ${e.message}`); }
   await page.close();
@@ -171,7 +173,7 @@ async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) 
     entry.fpsOff = off.fps;
     if (entry.fpsOn?.msPerFrame != null && off.fps?.msPerFrame != null)
       entry.aoPassMs = +(entry.fpsOn.msPerFrame - off.fps.msPerFrame).toFixed(2);
-    const bnc = await loadVariant(browser, api, 'bounce=1', timeout);
+    const bnc = await loadVariant(browser, api, 'bounce=1', timeout, false);
     entry.bounce = { candela: bnc.candela, proof: bnc.proof, creviceLum: bnc.creviceLum, openLum: bnc.openLum };
     if (bnc.errors.length) entry.failures.push(`bounce=1: ${bnc.errors.join('; ')}`);
     if (bnc.proof?.multiBounce !== true) entry.failures.push(`bounce=1 multiBounce=${bnc.proof?.multiBounce} != true`);
