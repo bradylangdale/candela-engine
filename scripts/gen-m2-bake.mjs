@@ -4,7 +4,8 @@
 // env gradient, 4 manually placed probes, and the CSM key light.
 // JS twin of packages/engine/src/bake.ts (same probe layout, splits,
 // lightmap rule); regenerate with: node scripts/gen-m2-bake.mjs
-import { mkdirSync, writeFileSync } from 'node:fs';
+//   node scripts/gen-m2-bake.mjs --check  # fail if out of sync
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 const root = resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
@@ -141,6 +142,16 @@ const manifest = {
   checksum: fnv1a(payload),
 };
 const out = resolve(root, 'apps/web/data/m2-bake.json');
-mkdirSync(dirname(out), { recursive: true });
-writeFileSync(out, JSON.stringify({ manifest, payloadBase64: Buffer.from(payload).toString('base64') }, null, 2) + '\n');
-console.log(`wrote ${out}: ${baked.length} probes, ${payload.length} payload bytes, checksum ${manifest.checksum}`);
+const generated = JSON.stringify({ manifest, payloadBase64: Buffer.from(payload).toString('base64') }, null, 2) + '\n';
+if (process.argv.includes('--check')) {
+  const current = existsSync(out) ? readFileSync(out, 'utf8').replace(/\r\n/g, '\n') : '';
+  if (current !== generated) {
+    console.error('gen-m2-bake: apps/web/data/m2-bake.json is out of sync — run node scripts/gen-m2-bake.mjs');
+    process.exit(1);
+  }
+  console.log('gen-m2-bake: apps/web/data/m2-bake.json in sync');
+} else {
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, generated);
+  console.log(`wrote ${out}: ${baked.length} probes, ${payload.length} payload bytes, checksum ${manifest.checksum}`);
+}

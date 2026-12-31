@@ -23,7 +23,7 @@ here deletes code. LOC counts are from `wc -l` on `main` at audit time.
 | `apps/web/physics.js` (61,299 B) | `node scripts/build-physics-web.mjs` (from `packages/physics/src/physics.ts`) | **was missing — added in this PR** (`ci.yml` check lane) | hand-appended comment → `--check` exit 1; restore → exit 0, `git diff` empty |
 | `apps/web/shared.js` (13,779 B) | none — hand-maintained M2 demo helpers | none needed; `demo-engine-gate.mjs` forbids new demos importing it (twin guard) | n/a |
 | `apps/web/vendor/rapier3d/` (3,840,383 B) | third-party Rapier bundle, `build-vendor.mjs` | pinned by `git ls-files`; not generated from engine source | n/a |
-| `apps/web/data/m2-bake.json` (1,134 B) | `scripts/gen-m2-bake.mjs` | no `--check` mode | gap, low priority (bake fixture; regen only on bake change) |
+| `apps/web/data/m2-bake.json` (1,134 B) | `scripts/gen-m2-bake.mjs` | `ci.yml` check lane: `node scripts/gen-m2-bake.mjs --check` (added in deletion slice 3) | append newline → `--check` exit 1; restore → exit 0, `git diff` empty |
 
 ## Bundle-size audit (bytes, `main`)
 
@@ -58,7 +58,9 @@ large engine-owned artifact; its size is dominated by `submission.ts`
    `export` declarations.
 3. `shared.js` retirement: only if a demo still imports it (none do —
    `demo-engine-gate` forbids it); keep as the M2 historical helper.
-4. `m2-bake.json` `--check` mode, if bake changes recur.
+4. `m2-bake.json` `--check` mode: DONE — generator gained `--check`
+   (byte compare, exit 1 on drift) + `ci.yml` check-lane step; verified
+   clean exit 0 / mutated exit 1 / restored exit 0, regen diff empty.
 
 ## Parity / negative list
 
