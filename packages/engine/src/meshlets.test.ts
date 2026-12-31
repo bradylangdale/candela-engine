@@ -99,9 +99,9 @@ describe("partitionMeshlets", () => {
     expect(() =>
       partitionMeshlets(positions, [{ materialId: "x", indices: [0, 1] }]),
     ).toThrow(RangeError);
-    expect(() =>
-      partitionMeshlets(positions, [], { maxTriangles: 0 }),
-    ).toThrow(RangeError);
+    expect(() => partitionMeshlets(positions, [], { maxTriangles: 0 })).toThrow(
+      RangeError,
+    );
     // Bogus / negative index: RangeError, not a raw TypeError.
     expect(() =>
       partitionMeshlets(positions, [{ materialId: "x", indices: [0, 1, 99] }]),
