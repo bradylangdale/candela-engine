@@ -152,6 +152,7 @@ export interface OctahedralBudgetReport {
   raysPerFrameMax: number;
 }
 
+/** Budget report: probe count, cache bytes, budget, and rays-per-frame envelope for a probe count. */
 export function octahedralBudgetReport(
   probeCount: number,
 ): OctahedralBudgetReport {
