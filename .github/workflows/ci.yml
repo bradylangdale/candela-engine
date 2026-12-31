@@ -183,6 +183,11 @@ jobs:
   # or its own staging server) and exits non-zero on failure; same
   # puppeteer-core + Chrome driver as the integration job. python-bridge
   # has a 120s Pyodide budget, hence the 20-minute job timeout.
+  # #340: self-serve-checks split into five parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
+  # the slowest leg + setup, not the sum. No check, threshold, lane, or
+  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
+  # where the leg stages it) is repeated per leg, as before in one job.
   self-serve-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -196,14 +201,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # #340: staged Sponza derivative (135 MB release zip) — cache the
-      # extracted tree so sponza-check's idempotent staging skips the
-      # download on repeat runs; keyed on the release, never the sha.
-      - uses: actions/cache@v4
-        with:
-          path: apps/web/sponza
-          key: sponza-derivative-v1
-          restore-keys: sponza-derivative-
       - run: npm install --no-save --no-package-lock puppeteer-core pngjs
       - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
@@ -227,14 +224,177 @@ jobs:
       - run: |
           node scripts/shadow-contact-check.mjs --out shadow-contact-check.json
           cat shadow-contact-check.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-serve-checks
+          path: |
+            tumbling-box-check.json
+            python-bridge-check.json
+            shadow-coverage-check.json
+            shadow-contact-check.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  # #340: self-serve-checks split into five parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
+  # the slowest leg + setup, not the sum. No check, threshold, lane, or
+  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
+  # where the leg stages it) is repeated per leg, as before in one job.
+  self-serve-cornell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
+      - run: |
+          if command -v google-chrome-stable >/dev/null; then
+            google-chrome-stable --version
+          else
+            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+            sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+            which google-chrome-stable && google-chrome-stable --version
+          fi
       - run: |
           node scripts/cornell-box-check.mjs --out cornell-box-check.json
           cat cornell-box-check.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-serve-cornell
+          path: |
+            cornell-box-check.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  # #340: self-serve-checks split into five parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
+  # the slowest leg + setup, not the sum. No check, threshold, lane, or
+  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
+  # where the leg stages it) is repeated per leg, as before in one job.
+  self-serve-sponza-webgl2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # #340: staged Sponza derivative (135 MB release zip) — cache the
+      # extracted tree so sponza-check's idempotent staging skips the
+      # download on repeat runs; keyed on the release, never the sha.
+      - uses: actions/cache@v4
+        with:
+          path: apps/web/sponza
+          key: sponza-derivative-v1
+          restore-keys: sponza-derivative-
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
+      - run: |
+          if command -v google-chrome-stable >/dev/null; then
+            google-chrome-stable --version
+          else
+            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+            sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+            which google-chrome-stable && google-chrome-stable --version
+          fi
       - run: |
           node scripts/sponza-check.mjs --out sponza-check.json
           cat sponza-check.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-serve-sponza-webgl2
+          path: |
+            sponza-check.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  # #340: self-serve-checks split into five parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
+  # the slowest leg + setup, not the sum. No check, threshold, lane, or
+  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
+  # where the leg stages it) is repeated per leg, as before in one job.
+  self-serve-sponza-webgpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # #340: staged Sponza derivative (135 MB release zip) — cache the
+      # extracted tree so sponza-check's idempotent staging skips the
+      # download on repeat runs; keyed on the release, never the sha.
+      - uses: actions/cache@v4
+        with:
+          path: apps/web/sponza
+          key: sponza-derivative-v1
+          restore-keys: sponza-derivative-
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
+      - run: |
+          if command -v google-chrome-stable >/dev/null; then
+            google-chrome-stable --version
+          else
+            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+            sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+            which google-chrome-stable && google-chrome-stable --version
+          fi
+      - run: |
           node scripts/sponza-check.mjs --profile webgpu-vulkan --out sponza-check-webgpu.json
           cat sponza-check-webgpu.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-serve-sponza-webgpu
+          path: |
+            sponza-check-webgpu.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  # #340: self-serve-checks split into five parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
+  # the slowest leg + setup, not the sum. No check, threshold, lane, or
+  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
+  # where the leg stages it) is repeated per leg, as before in one job.
+  self-serve-landing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
+      - run: |
+          if command -v google-chrome-stable >/dev/null; then
+            google-chrome-stable --version
+          else
+            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+            sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+            which google-chrome-stable && google-chrome-stable --version
+          fi
       # #267: landing gate — build the docs site, then prove the
       # homepage live embeds (hero GI/shadows, Python-first, drag
       # orbits) in Chrome. pngjs already installed above.
@@ -245,19 +405,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: self-serve-checks
+          name: self-serve-landing
           path: |
-            tumbling-box-check.json
-            python-bridge-check.json
-            shadow-coverage-check.json
-            shadow-contact-check.json
-            cornell-box-check.json
-            sponza-check.json
-            sponza-check-webgpu.json
             landing-check.json
             landing.png
           if-no-files-found: warn
           retention-days: 14
+
 
   alpha:
     runs-on: ubuntu-latest
