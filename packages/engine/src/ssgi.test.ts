@@ -7,6 +7,7 @@ import {
   type SSGIProjector,
   ssgiBlend,
   ssgiBounceSample,
+  ssgiComposite,
   ssgiCompute,
   ssgiConfidence,
   ssgiFeedback,
@@ -302,5 +303,108 @@ describe("#315 SSGI slice 2 — perspective projector", () => {
       maxDist: 3,
     });
     expect(miss.hit).toBe(false);
+  });
+});
+
+describe("#315 SSGI slice 3 — final-image composite", () => {
+  it("returns direct exactly with a zero indirect term and no history", () => {
+    const direct = new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    const { composite, deltaMean, deltaMax } = ssgiComposite(
+      new Float32Array(6),
+      2,
+      1,
+      direct,
+      2,
+      1,
+    );
+    expect([...composite]).toEqual([...direct]);
+    expect(deltaMean).toBe(0);
+    expect(deltaMax).toBe(0);
+  });
+
+  it("adds a constant indirect term to every full-res pixel", () => {
+    const indirect = new Float32Array(6);
+    for (let i = 0; i < 2; i++) {
+      indirect[i * 3] = 0.2;
+      indirect[i * 3 + 1] = 0.4;
+      indirect[i * 3 + 2] = 0.6;
+    }
+    const { composite, deltaMean, deltaMax } = ssgiComposite(
+      indirect,
+      2,
+      1,
+      new Float32Array(12),
+      2,
+      2,
+    );
+    for (let px = 0; px < 4; px++) {
+      expect(composite[px * 3]).toBeCloseTo(0.2, 6);
+      expect(composite[px * 3 + 1]).toBeCloseTo(0.4, 6);
+      expect(composite[px * 3 + 2]).toBeCloseTo(0.6, 6);
+    }
+    expect(deltaMean).toBeCloseTo(0.6, 6);
+    expect(deltaMax).toBeCloseTo(0.6, 6);
+  });
+
+  it("upscales a 2x2 half-res gradient with left red, right green", () => {
+    const indirect = new Float32Array(12);
+    // Row 0: left red, right green. Row 1: same.
+    for (const row of [0, 1]) {
+      indirect[row * 6] = 1; // left red
+      indirect[row * 6 + 3 + 1] = 1; // right green
+    }
+    const { composite } = ssgiComposite(
+      indirect,
+      2,
+      2,
+      new Float32Array(48),
+      4,
+      4,
+    );
+    expect(composite[0] ?? 0).toBeGreaterThan(composite[1] ?? 0);
+    expect(composite[15 * 3 + 1] ?? 0).toBeGreaterThan(composite[15 * 3] ?? 0);
+  });
+
+  it("never propagates NaN/Infinity from either buffer", () => {
+    const indirect = new Float32Array([
+      Number.NaN,
+      0.1,
+      Number.POSITIVE_INFINITY,
+      0,
+      0,
+      0,
+    ]);
+    const direct = new Float32Array([Number.NaN, 0.5, 0.25, 0.1, 0.2, 0.3]);
+    const { composite } = ssgiComposite(indirect, 2, 1, direct, 2, 1);
+    for (const v of composite) expect(Number.isFinite(v)).toBe(true);
+    expect(composite[0]).toBe(0);
+    expect(composite[1]).toBeCloseTo(0.6, 6);
+    expect(composite[2]).toBeCloseTo(0.25, 6);
+  });
+
+  it("blends toward prevComposite with the default feedback weight", () => {
+    const prev = new Float32Array([1, 1, 1, 1, 1, 1]);
+    const { composite } = ssgiComposite(
+      new Float32Array(6),
+      2,
+      1,
+      new Float32Array(6),
+      2,
+      1,
+      { prevComposite: prev },
+    );
+    for (const v of composite) expect(v).toBeCloseTo(0.85, 6);
+  });
+
+  it("validates dimensions and buffer sizes", () => {
+    expect(() =>
+      ssgiComposite(new Float32Array(12), 2, 2, new Float32Array(12), 1, 2),
+    ).toThrow("full-res grid must be >= half-res grid");
+    expect(() =>
+      ssgiComposite(new Float32Array(3), 2, 1, new Float32Array(6), 2, 1),
+    ).toThrow("indirect buffer too small");
+    expect(() =>
+      ssgiComposite(new Float32Array(6), 2, 1, new Float32Array(3), 2, 1),
+    ).toThrow("direct buffer too small");
   });
 });
