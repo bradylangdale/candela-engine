@@ -391,6 +391,28 @@ describe("directional sun in the GI direct term (#319 slice 2)", () => {
       /intensity/,
     );
   });
+
+  it("setSun rejects NaN/Infinity color", () => {
+    const gi = createGIProbeGrid({ ...base, hysteresis: 0 });
+    expect(() =>
+      gi.setSun({
+        ...sun,
+        color: [Number.NaN, 0.8, 0.5] as [number, number, number],
+      }),
+    ).toThrow(/color/);
+    expect(() =>
+      gi.setSun({
+        ...sun,
+        color: [1, Number.POSITIVE_INFINITY, 0.5] as [number, number, number],
+      }),
+    ).toThrow(/color/);
+    expect(() =>
+      gi.setSun({
+        ...sun,
+        color: [1, 0.8, Number.NEGATIVE_INFINITY] as [number, number, number],
+      }),
+    ).toThrow(/color/);
+  });
 });
 
 describe("real-time dynamic-light GI (cached-hit relighting)", () => {

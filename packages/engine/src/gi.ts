@@ -1177,6 +1177,12 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
       throw new Error("setSun: direction must be finite and non-zero");
     if (!Number.isFinite(sun.intensity) || sun.intensity < 0)
       throw new Error("setSun: intensity must be finite and non-negative");
+    if (
+      !Number.isFinite(sun.color[0]) ||
+      !Number.isFinite(sun.color[1]) ||
+      !Number.isFinite(sun.color[2])
+    )
+      throw new Error("setSun: color must be finite");
     sunFlat.set([
       sun.direction[0] / len,
       sun.direction[1] / len,
