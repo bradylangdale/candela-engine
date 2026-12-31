@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   aoCone,
+  aoConeClipmap,
   assertSDFBudget,
   bakeSDF,
   boxSDF,
@@ -13,6 +14,7 @@ import {
   sdfBudgetReport,
   sdfDistance,
   softShadow,
+  softShadowClipmap,
   sphereTrace,
   sphereTraceClipmap,
   updateClipmapProxies,
@@ -341,6 +343,30 @@ describe("SDFClipmap", () => {
     ).toThrow(/near bounds/);
     expect(() => buildSDFClipmap([], nearBounds, farBounds, 16, 16)).toThrow(
       /at least one static/,
+    );
+  });
+
+  it("softShadowClipmap matches the field backend: blocked and open paths", () => {
+    expect(softShadowClipmap(map, [0, -2.5, 0], [0, 5, 0])).toBeLessThan(0.1);
+    expect(softShadowClipmap(map, [3.5, 2.5, 0], [3.5, 5, 0])).toBeGreaterThan(
+      0.9,
+    );
+    expect(() => softShadowClipmap(map, [0, -2.5, 0], [0, 5, 0], 0)).toThrow(
+      /k must be finite and positive/,
+    );
+    expect(() => softShadowClipmap(map, [Number.NaN, 0, 0], [0, 5, 0])).toThrow(
+      /from must be finite/,
+    );
+  });
+
+  it("aoConeClipmap matches the field backend: open above, enclosed inside", () => {
+    expect(aoConeClipmap(map, [0, 1.1, 0], [0, 1, 0], 0.5)).toBe(1);
+    expect(aoConeClipmap(map, [0, 0.9, 0], [0, 1, 0], 0.5)).toBe(0);
+    expect(() => aoConeClipmap(map, [0, 1.1, 0], [0, 2, 0], 0.5)).toThrow(
+      /unit vector/,
+    );
+    expect(() => aoConeClipmap(map, [0, 1.1, 0], [0, 1, 0], 0.5, 1)).toThrow(
+      /samples/,
     );
   });
 
