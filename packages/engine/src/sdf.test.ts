@@ -4,12 +4,18 @@ import {
   assertSDFBudget,
   bakeSDF,
   boxSDF,
+  buildSDFClipmap,
+  clipmapBudgetReport,
+  clipmapDistance,
   SDF_BUDGET_BYTES,
   type SDFInstance,
+  sampleClipmap,
   sdfBudgetReport,
   sdfDistance,
   softShadow,
   sphereTrace,
+  sphereTraceClipmap,
+  updateClipmapProxies,
 } from "./sdf";
 
 const unitBox: SDFInstance = {
@@ -262,5 +268,88 @@ describe("aoCone", () => {
     expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 2.5)).toThrow(
       /samples/,
     );
+  });
+});
+
+describe("SDFClipmap", () => {
+  const nearBounds = { min: [-2, -2, -2] as const, max: [2, 2, 2] as const };
+  const farBounds = { min: [-8, -8, -8] as const, max: [8, 8, 8] as const };
+  const map = buildSDFClipmap([unitBox], nearBounds, farBounds, 32, 16);
+
+  it("bakes two cascades and reports combined budget", () => {
+    expect(map.near.resolution).toBe(32);
+    expect(map.far.resolution).toBe(16);
+    expect(map.proxies).toEqual([]);
+    expect(map.lastUpdateMs).toBe(0);
+    const report = clipmapBudgetReport(map);
+    expect(report.bytes).toBe(32 ** 3 * 4 + 16 ** 3 * 4);
+    expect(report.budgetBytes).toBe(SDF_BUDGET_BYTES);
+    expect(report.withinBudget).toBe(true);
+    expect(report.nearBytes).toBe(32 ** 3 * 4);
+    expect(report.farBytes).toBe(16 ** 3 * 4);
+  });
+
+  it("uses the fine near cascade inside near bounds, coarse far outside", () => {
+    // Near: voxel 4/32=0.125, distance at x=2.5 (outside near? no, 2.5>2)
+    // Use a point inside near bounds: x=1.5 -> exact 0.5 from unit box face.
+    expect(sampleClipmap(map, [1.5, 0, 0])).toBeCloseTo(0.5, 1);
+    // Outside near bounds the far cascade (voxel 1.0) is used; at x=3.5
+    // trilinear interpolation is still within a voxel of the true 2.5.
+    const far = sampleClipmap(map, [3.5, 0, 0]);
+    expect(far).toBeGreaterThan(1.5);
+    expect(far).toBeLessThan(3.5);
+    expect(clipmapDistance(map, [1.5, 0, 0])).toBeCloseTo(0.5, 1);
+  });
+
+  it("sphere traces across the near/far boundary", () => {
+    const hit = sphereTraceClipmap(map, [3.5, 0, 0], [-1, 0, 0], 10);
+    expect(hit.distance).toBeGreaterThan(2.2);
+    expect(hit.distance).toBeLessThan(2.8);
+    expect(sphereTraceClipmap(map, [3.5, 0, 0], [1, 0, 0], 10).distance).toBe(
+      -1,
+    );
+    expect(() => sphereTraceClipmap(map, [3.5, 0, 0], [0, 0, 0], 10)).toThrow(
+      /direction/,
+    );
+    expect(() => sampleClipmap(map, [Number.NaN, 0, 0])).toThrow(/finite/);
+  });
+
+  it("re-bakes only the near cascade when proxies update", () => {
+    const proxy: SDFInstance = {
+      name: "proxy",
+      box: { center: [0, 0, 0], halfExtents: [0.5, 0.5, 0.5] },
+      offset: [1.5, 0, 0],
+    };
+    const before = sampleClipmap(map, [1.5, 0, 0]);
+    const updated = updateClipmapProxies(map, [proxy]);
+    expect(updated.far.data).toBe(map.far.data);
+    expect(updated.proxies).toEqual([proxy]);
+    expect(Number.isFinite(updated.lastUpdateMs)).toBe(true);
+    expect(updated.lastUpdateMs).toBeGreaterThanOrEqual(0);
+    // Inside the proxy (half-extent 0.5 around x=1.5): distance now negative.
+    expect(sampleClipmap(updated, [1.5, 0, 0])).toBeLessThan(0);
+    expect(sampleClipmap(updated, [1.5, 0, 0])).toBeLessThan(before);
+    // Far cascade unchanged: outside near bounds, same value as before.
+    expect(sampleClipmap(updated, [3.5, 0, 0])).toBe(
+      sampleClipmap(map, [3.5, 0, 0]),
+    );
+  });
+
+  it("rejects near bounds outside far bounds and empty statics", () => {
+    expect(() =>
+      buildSDFClipmap([unitBox], farBounds, nearBounds, 16, 16),
+    ).toThrow(/near bounds/);
+    expect(() => buildSDFClipmap([], nearBounds, farBounds, 16, 16)).toThrow(
+      /at least one static/,
+    );
+  });
+
+  it("rejects nearResolution below farResolution instead of baking a coarser near cascade", () => {
+    expect(() =>
+      buildSDFClipmap([unitBox], nearBounds, farBounds, 16, 32),
+    ).toThrow(/nearResolution/);
+    expect(() =>
+      buildSDFClipmap([unitBox], nearBounds, farBounds, 16, 16),
+    ).not.toThrow();
   });
 });

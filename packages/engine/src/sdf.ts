@@ -4,8 +4,8 @@
  *
  * WebGPU has no hardware RT and no mesh shaders, so Lumen traces
  * against signed distance fields (iq / Shadertoy lineage) instead.
- * This slice is the bake + query core; the global clipmap, dynamic
- * proxies and the visible soft-shadow feature are follow-on slices.
+ * This slice is the bake + query core; the global clipmap (slice 2,
+ * below) and the visible soft-shadow feature are follow-on slices.
  *
  * Bake: voxelize a set of axis-aligned box instances (the engine's
  * capture geometry — see gi.ts) on a uniform grid of voxel centres,
@@ -275,6 +275,198 @@ export function sampleSDF(field: SDFField, point: Vec3): number {
 
 /** Alias used by callers that name the query by intent. */
 export const sdfDistance = sampleSDF;
+
+/**
+ * Global SDF clipmap (#316 slice 2, ADR-009 §3.2): two cascades
+ * composited from the same mesh instances. The near cascade covers a
+ * small region around the focus at fine resolution; the far cascade
+ * covers the whole scene coarsely. Sampling inside the near bounds
+ * uses the near cascade, everything else the far cascade — the same
+ * Lumen clipmap shape, without pretending one grid is both fine and
+ * scene-wide. Dynamic objects enter as proxies re-baked into the
+ * near cascade only (the far cascade is static-only by design).
+ */
+export interface SDFClipmap {
+  /** Fine cascade around the focus. */
+  near: SDFField;
+  /** Coarse cascade covering the whole scene. */
+  far: SDFField;
+  /** Static instances both cascades were baked from. */
+  staticInstances: readonly SDFInstance[];
+  /** Dynamic proxy instances currently in the near cascade. */
+  proxies: readonly SDFInstance[];
+  /** Near-cascade bounds used for the last bake (focus region). */
+  nearBounds: SDFBounds;
+  /** Far-cascade bounds used for the last bake. */
+  farBounds: SDFBounds;
+  /** Near/far resolutions used for the last bake. */
+  nearResolution: number;
+  farResolution: number;
+  /** Milliseconds spent re-baking the near cascade on the last update. */
+  lastUpdateMs: number;
+}
+
+/** Combined atlas size report for a clipmap against the ADR budget. */
+export interface SDFClipmapBudgetReport {
+  bytes: number;
+  budgetBytes: number;
+  withinBudget: boolean;
+  nearBytes: number;
+  farBytes: number;
+}
+
+/** Sum both cascades and check the combined atlas against the budget. */
+export function clipmapBudgetReport(map: SDFClipmap): SDFClipmapBudgetReport {
+  const bytes = map.near.data.byteLength + map.far.data.byteLength;
+  return {
+    bytes,
+    budgetBytes: SDF_BUDGET_BYTES,
+    withinBudget: bytes <= SDF_BUDGET_BYTES,
+    nearBytes: map.near.data.byteLength,
+    farBytes: map.far.data.byteLength,
+  };
+}
+
+/**
+ * Build a two-cascade clipmap from static instances. Near bounds must
+ * lie inside far bounds (a clipmap's fine region is a sub-region of
+ * the coarse one); both cascades are baked deterministically.
+ */
+export function buildSDFClipmap(
+  staticInstances: readonly SDFInstance[],
+  nearBounds: SDFBounds,
+  farBounds: SDFBounds,
+  nearResolution: number = SDF_DEFAULT_RESOLUTION,
+  farResolution: number = 16,
+): SDFClipmap {
+  if (staticInstances.length === 0) {
+    throw new Error("SDF clipmap requires at least one static instance");
+  }
+  if (nearResolution < farResolution) {
+    throw new Error(
+      `SDF clipmap nearResolution (${nearResolution}) must be >= farResolution (${farResolution})`,
+    );
+  }
+  for (let i = 0; i < 3; i++) {
+    const nLo = nearBounds.min[i];
+    const nHi = nearBounds.max[i];
+    const fLo = farBounds.min[i];
+    const fHi = farBounds.max[i];
+    if (
+      nLo === undefined ||
+      nHi === undefined ||
+      fLo === undefined ||
+      fHi === undefined ||
+      !(nLo >= fLo && nHi <= fHi)
+    ) {
+      throw new Error(
+        `SDF clipmap near bounds must lie inside far bounds (axis ${i})`,
+      );
+    }
+  }
+  const far = bakeSDF(staticInstances, farBounds, farResolution);
+  const near = bakeSDF(staticInstances, nearBounds, nearResolution);
+  return {
+    near,
+    far,
+    staticInstances,
+    proxies: [],
+    nearBounds,
+    farBounds,
+    nearResolution,
+    farResolution,
+    lastUpdateMs: 0,
+  };
+}
+
+/**
+ * Re-bake the near cascade from static instances plus `proxies`
+ * (dynamic objects, translation-only as in the bake). The far
+ * cascade is returned unchanged. Measures the update cost.
+ */
+export function updateClipmapProxies(
+  map: SDFClipmap,
+  proxies: readonly SDFInstance[],
+): SDFClipmap {
+  const t0 = performance.now();
+  const near = bakeSDF(
+    [...map.staticInstances, ...proxies],
+    map.nearBounds,
+    map.nearResolution,
+  );
+  return {
+    ...map,
+    near,
+    proxies,
+    lastUpdateMs: performance.now() - t0,
+  };
+}
+
+/**
+ * Signed distance via the clipmap: near cascade inside the near
+ * bounds, far cascade elsewhere. Points outside the far bounds
+ * clamp to the far edge voxel (documented, as in sampleSDF).
+ */
+export function sampleClipmap(map: SDFClipmap, point: Vec3): number {
+  if (!point.every((v) => Number.isFinite(v))) {
+    throw new Error(`sampleClipmap point must be finite, got [${point}]`);
+  }
+  const insideNear = point.every((v, i) => {
+    const lo = map.nearBounds.min[i];
+    const hi = map.nearBounds.max[i];
+    return lo !== undefined && hi !== undefined && v >= lo && v <= hi;
+  });
+  return insideNear ? sampleSDF(map.near, point) : sampleSDF(map.far, point);
+}
+
+/** Alias used by callers that name the query by intent. */
+export const clipmapDistance = sampleClipmap;
+
+/** Sphere trace against the clipmap (near/far selection per step). */
+export function sphereTraceClipmap(
+  map: SDFClipmap,
+  origin: Vec3,
+  direction: Vec3,
+  maxDist: number,
+  maxSteps: number = 64,
+): SphereTraceResult {
+  const len = Math.hypot(direction[0], direction[1], direction[2]);
+  if (!Number.isInteger(maxSteps) || maxSteps < 1)
+    throw new Error(
+      `sphereTraceClipmap maxSteps must be an integer >= 1, got ${maxSteps}`,
+    );
+  if (!Number.isFinite(maxDist) || !(maxDist > 0))
+    throw new Error(
+      `sphereTraceClipmap maxDist must be finite and positive, got ${maxDist}`,
+    );
+  if (!origin.every((v) => Number.isFinite(v)))
+    throw new Error(
+      `sphereTraceClipmap origin must be finite, got [${origin}]`,
+    );
+  if (!(len > 0) || !Number.isFinite(len))
+    throw new Error(
+      "sphereTraceClipmap direction must be a finite non-zero vector",
+    );
+  const dir: Vec3 = [
+    direction[0] / len,
+    direction[1] / len,
+    direction[2] / len,
+  ];
+  let t = 0;
+  let steps = 0;
+  for (; steps < maxSteps; steps++) {
+    const p: Vec3 = [
+      origin[0] + dir[0] * t,
+      origin[1] + dir[1] * t,
+      origin[2] + dir[2] * t,
+    ];
+    const d = sampleClipmap(map, p);
+    if (d < 1e-4) return { distance: t, steps };
+    t += d;
+    if (t > maxDist) return { distance: -1, steps };
+  }
+  return { distance: -1, steps };
+}
 
 /** Result of a sphere trace: hit distance, or -1 on miss. */
 export interface SphereTraceResult {
