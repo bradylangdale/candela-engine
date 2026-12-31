@@ -96,7 +96,10 @@ export function gtaoDirections(count: number): Float32Array {
 export function gtaoHorizonAngle(ratios: readonly number[]): number {
   let maxRatio = 0;
   for (const r of ratios) if (r > maxRatio) maxRatio = r;
-  return Math.min(Math.atan(Math.max(0, maxRatio)) * GTAO_HORIZON_SCALE, Math.PI / 2);
+  return Math.min(
+    Math.atan(Math.max(0, maxRatio)) * GTAO_HORIZON_SCALE,
+    Math.PI / 2,
+  );
 }
 
 /**
