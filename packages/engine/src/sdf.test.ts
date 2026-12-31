@@ -113,6 +113,14 @@ describe("sphereTrace", () => {
     expect(sphereTrace(field, [3.5, 0, 0], [-1, 0, 0], 1).distance).toBe(-1);
   });
 
+  it("rejects non-integer or < 1 maxSteps instead of silently returning -1", () => {
+    for (const maxSteps of [0, -1, Number.NaN, 2.5, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        sphereTrace(field, [3.5, 0, 0], [-1, 0, 0], 10, maxSteps),
+      ).toThrow(/maxSteps must be an integer >= 1/);
+    }
+  });
+
   it("rejects a zero direction", () => {
     expect(() => sphereTrace(field, [3.5, 0, 0], [0, 0, 0], 10)).toThrow(
       /direction/,

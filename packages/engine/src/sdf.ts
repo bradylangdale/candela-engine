@@ -266,6 +266,10 @@ export function sphereTrace(
   maxSteps: number = 64,
 ): SphereTraceResult {
   const len = Math.hypot(direction[0], direction[1], direction[2]);
+  if (!Number.isInteger(maxSteps) || maxSteps < 1)
+    throw new Error(
+      `sphereTrace maxSteps must be an integer >= 1, got ${maxSteps}`,
+    );
   if (!(len > 0) || !Number.isFinite(len)) {
     throw new Error("sphereTrace direction must be a finite non-zero vector");
   }
