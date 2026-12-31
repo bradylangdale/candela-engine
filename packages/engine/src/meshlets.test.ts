@@ -16,6 +16,7 @@ import {
   meshletReport,
   parsePagedAsset,
   partitionMeshlets,
+  planDrawBatches,
   selectCut,
   simplifyMeshlet,
   validateDag,
@@ -270,6 +271,112 @@ describe("selectCut", () => {
       errorThresholdPx: 1e9,
     });
     expect(cut).toHaveLength(0);
+  });
+});
+
+describe("planDrawBatches", () => {
+  const fovY = Math.PI / 3;
+  function frustumFor(cameraZ: number) {
+    const view = mat4Translation([0, 0, -cameraZ]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    return frustumFromMatrix(mat4Multiply(proj, view));
+  }
+  function build() {
+    const { positions, indices } = gridMesh(6, 6);
+    const meshlets = partitionMeshlets(
+      positions,
+      [{ materialId: "flat", indices }],
+      { maxTriangles: 8 },
+    );
+    return { meshlets, nodes: buildDag(meshlets) };
+  }
+  const at = {
+    cameraPosition: [0, 0, 10] as Vec3,
+    fovY,
+    viewportHeight: 480,
+  };
+
+  it("plans one batch for a coarse root cut, drawing all source triangles", () => {
+    const { meshlets, nodes } = build();
+    const cut = selectCut(nodes, frustumFor(10), {
+      ...at,
+      errorThresholdPx: 1e9,
+    });
+    const plan = planDrawBatches(nodes, cut, meshlets);
+    expect(plan.drawCalls).toBe(1);
+    expect(plan.batches).toHaveLength(1);
+    expect(plan.batches[0]!.materialId).toBe("flat");
+    expect(plan.batches[0]!.nodeIds).toEqual([cut[0]!.id]);
+    expect(plan.drawnTriangles).toBe(TRI_COUNT(6, 6));
+    expect(plan.sourceTriangles).toBe(TRI_COUNT(6, 6));
+    expect(plan.coveredLeafCount).toBe(plan.leafCount);
+    expect(plan.leafCount).toBe(9);
+  });
+
+  it("keeps one per-material batch on a fine leaf cut", () => {
+    const { meshlets, nodes } = build();
+    const cut = selectCut(nodes, frustumFor(10), {
+      ...at,
+      errorThresholdPx: 0,
+    });
+    const plan = planDrawBatches(nodes, cut, meshlets);
+    expect(plan.drawCalls).toBe(1);
+    expect(plan.batches[0]!.meshletIds.sort()).toEqual(
+      meshlets.map((m) => m.id).sort(),
+    );
+    expect(plan.batches[0]!.nodeIds).toHaveLength(9);
+    expect(plan.drawnTriangles).toBe(TRI_COUNT(6, 6));
+  });
+
+  it("draws nothing for a frustum-culled cut", () => {
+    const { meshlets, nodes } = build();
+    const cut = selectCut(nodes, frustumFor(-10), {
+      cameraPosition: [0, 0, -10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+    });
+    const plan = planDrawBatches(nodes, cut, meshlets);
+    expect(plan.batches).toEqual([]);
+    expect(plan.drawCalls).toBe(0);
+    expect(plan.drawnTriangles).toBe(0);
+    expect(plan.sourceTriangles).toBe(TRI_COUNT(6, 6));
+    expect(plan.coveredLeafCount).toBe(0);
+  });
+
+  it("splits batches per material, in first-seen order", () => {
+    const { positions, indices } = gridMesh(6, 6);
+    const meshlets = partitionMeshlets(
+      positions,
+      [
+        { materialId: "flat", indices: indices.slice(0, 24) },
+        { materialId: "other", indices: indices.slice(24) },
+      ],
+      { maxTriangles: 8 },
+    );
+    const nodes = buildDag(meshlets);
+    const cut = selectCut(nodes, frustumFor(10), {
+      ...at,
+      errorThresholdPx: 1e9,
+    });
+    const plan = planDrawBatches(nodes, cut, meshlets);
+    expect(plan.drawCalls).toBe(2);
+    expect(plan.batches.map((b) => b.materialId)).toEqual(["flat", "other"]);
+    expect(plan.batches[0]!.triangleTotal).toBe(8);
+    expect(plan.drawnTriangles).toBe(TRI_COUNT(6, 6));
+    expect(plan.coveredLeafCount).toBe(plan.leafCount);
+  });
+
+  it("rejects an unknown cut node and a double-covered leaf", () => {
+    const { meshlets, nodes } = build();
+    const ghost = { ...nodes[0]!, id: "n-ghost" };
+    expect(() => planDrawBatches(nodes, [ghost], meshlets)).toThrow(
+      /cut node n-ghost not in nodes/,
+    );
+    const leaf = nodes.find((n) => n.children.length === 0)!;
+    expect(() => planDrawBatches(nodes, [leaf, leaf], meshlets)).toThrow(
+      /covered twice/,
+    );
   });
 });
 

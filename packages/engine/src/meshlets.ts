@@ -389,6 +389,103 @@ export function cutLeaves(
   return out;
 }
 
+/** One per-material draw batch from a DAG cut (ADR §4.2 Tier 0). */
+export interface DrawBatch {
+  materialId: string;
+  /** Cut node ids contributing to this batch, in cut order. */
+  nodeIds: string[];
+  /** Leaf meshlet ids covered by this batch, in cut order. */
+  meshletIds: string[];
+  /** Triangles drawn for this batch (sum of covered leaf triCounts). */
+  triangleTotal: number;
+}
+
+/** Draw-batch plan for a DAG cut: the CPU reference for GPU culling. */
+export interface DrawBatchPlan {
+  /** One batch per material, in first-seen cut order. */
+  batches: DrawBatch[];
+  /** Number of batches == number of per-material draw submissions. */
+  drawCalls: number;
+  /** Triangles drawn by the cut. */
+  drawnTriangles: number;
+  /** Triangles in the whole meshlet set (source). */
+  sourceTriangles: number;
+  /** Leaf meshlets covered by the cut. */
+  coveredLeafCount: number;
+  /** Leaf meshlets in the whole meshlet set. */
+  leafCount: number;
+}
+
+/**
+ * Plan per-material draw batches from a `selectCut` result. Each cut
+ * node expands to the leaf meshlets it covers (via `cutLeaves`
+ * semantics); leaves are grouped by material into one batch per
+ * material — the Tier 0 per-material batching of ADR §4.2, before any
+ * WebGL2 multi-draw or WebGPU indirect wiring. `drawnTriangles` vs
+ * `sourceTriangles` reports how much of the source the cut actually
+ * draws; a frustum-culled cut draws 0. Throws on a cut node not in
+ * `nodes` or on a leaf covered by two cut nodes.
+ */
+export function planDrawBatches(
+  nodes: readonly DagNode[],
+  cut: readonly DagNode[],
+  meshlets: readonly Meshlet[],
+): DrawBatchPlan {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const meshletById = new Map(meshlets.map((m) => [m.id, m]));
+  const seenLeaves = new Set<string>();
+  const batchesByMaterial = new Map<string, DrawBatch>();
+  let drawnTriangles = 0;
+  const collect = (node: DagNode): string[] => {
+    if (node.children.length === 0)
+      return node.meshletId ? [node.meshletId] : [];
+    const out: string[] = [];
+    for (const childId of node.children) {
+      const child = byId.get(childId);
+      if (child) out.push(...collect(child));
+    }
+    return out;
+  };
+  for (const node of cut) {
+    if (!byId.has(node.id))
+      throw new Error(`planDrawBatches: cut node ${node.id} not in nodes`);
+    const leafIds = collect(node);
+    let batch = batchesByMaterial.get(node.materialId);
+    if (!batch) {
+      batch = {
+        materialId: node.materialId,
+        nodeIds: [],
+        meshletIds: [],
+        triangleTotal: 0,
+      };
+      batchesByMaterial.set(node.materialId, batch);
+    }
+    batch.nodeIds.push(node.id);
+    for (const leafId of leafIds) {
+      if (seenLeaves.has(leafId))
+        throw new Error(`planDrawBatches: leaf ${leafId} covered twice`);
+      seenLeaves.add(leafId);
+      const meshlet = meshletById.get(leafId);
+      if (!meshlet)
+        throw new Error(
+          `planDrawBatches: leaf meshlet ${leafId} not in meshlets`,
+        );
+      batch.meshletIds.push(leafId);
+      batch.triangleTotal += meshlet.triCount;
+      drawnTriangles += meshlet.triCount;
+    }
+  }
+  const batches = [...batchesByMaterial.values()];
+  return {
+    batches,
+    drawCalls: batches.length,
+    drawnTriangles,
+    sourceTriangles: meshlets.reduce((s, m) => s + m.triCount, 0),
+    coveredLeafCount: seenLeaves.size,
+    leafCount: meshlets.length,
+  };
+}
+
 /** Triangle-count distribution over meshlets (builder report, ADR §4.1). */
 export function meshletReport(
   meshlets: readonly Meshlet[],
