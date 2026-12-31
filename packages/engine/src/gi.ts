@@ -74,6 +74,20 @@ export interface GILight {
   intensity: number;
 }
 
+/** Directional sun driving the direct term (#319 slice 2).
+ *  `direction` is unit, pointing TOWARD the sun (from a surface
+ *  toward the light source). Unlike a point light there is no
+ *  distance attenuation: contribution is `ndl * colour * intensity`
+ *  when a shadow ray toward the sun is unoccluded. */
+export interface GISun {
+  /** Unit direction toward the sun. */
+  direction: readonly [number, number, number];
+  /** Sun colour RGB. */
+  color: readonly [number, number, number];
+  /** Intensity multiplier. */
+  intensity: number;
+}
+
 /** Sky radiance for probe rays that miss every box (#319 slice 1).
  *  Miss radiance interpolates horizon -> zenith by the ray's
  *  vertical component (clamp(dirY, 0, 1)): rays at/below the horizon
@@ -94,6 +108,8 @@ export interface GIBakeInput {
   boxes: GIBox[];
   /** Direct light. */
   light: GILight;
+  /** Directional sun in the direct term (#319 slice 2). */
+  sun?: GISun;
   /** Grid origin: position of probe (0,0,0). */
   origin: readonly [number, number, number];
   /** Probe spacing per axis. */
@@ -122,6 +138,8 @@ export interface GIProbeGridInput {
   lights?: GILight[];
   /** Single-light shorthand for `lights: [light]`. */
   light?: GILight;
+  /** Directional sun in the direct term (#319 slice 2). */
+  sun?: GISun;
   /** Grid origin: position of probe (0,0,0). */
   origin: readonly [number, number, number];
   /** Probe spacing per axis. */
@@ -215,6 +233,10 @@ export interface DynamicGIProbeGrid {
    *  refresh); takes effect on the next `update`, like `setLights`.
    *  Pass `undefined` to fall back to the `envRadiance` flat value. */
   setSky(sky: GISkyRadiance | undefined): void;
+  /** Replace the directional sun. Takes effect on the next
+   *  `update` (call it once per frame after moving the sun);
+   *  pass `undefined` for no sun. */
+  setSun(sun: GISun | undefined): void;
   /** Relight cached hits under the current lights: direct
    *  (shadow-ray occluded) + previous-grid indirect, SH2-projected
    *  with hysteresis. `dtSeconds` scales hysteresis to the frame
@@ -471,6 +493,10 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
   // Dynamic lights, flattened: position xyz, colour x intensity rgb.
   let lightFlat = new Float32Array(0);
   let lightCount = 0;
+  // Directional sun: [dx, dy, dz, r, g, b] (direction normalised,
+  // colour pre-scaled by intensity); hasSun=false when unset.
+  let sunFlat = new Float32Array(6);
+  let hasSun = false;
   let cursor = 0; // round-robin start for probesPerFrame < all
 
   function capture(boxes: GIBox[]): void {
@@ -941,6 +967,35 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
             directG += lightFlat[lo + 4]! * atten;
             directB += lightFlat[lo + 5]! * atten;
           }
+          // Directional sun: no distance attenuation, shadow ray
+          // to infinity (ndl is the signed axis component, since
+          // the normal is axis-aligned).
+          if (hasSun) {
+            const sx = sunFlat[0]!;
+            const sy = sunFlat[1]!;
+            const sz = sunFlat[2]!;
+            const sundl =
+              nx !== 0 ? nx * sx : ny !== 0 ? ny * sy : nz * sz;
+            if (sundl > 0) {
+              shadowRays++;
+              if (
+                !occluded(
+                  hx + nx * 1e-4,
+                  hy + ny * 1e-4,
+                  hz + nz * 1e-4,
+                  sx === 0 ? 1e9 : 1 / sx,
+                  sy === 0 ? 1e9 : 1 / sy,
+                  sz === 0 ? 1e9 : 1 / sz,
+                  Number.POSITIVE_INFINITY,
+                  hitBox[hit]!,
+                )
+              ) {
+                directR += sunFlat[3]! * sundl;
+                directG += sunFlat[4]! * sundl;
+                directB += sunFlat[5]! * sundl;
+              }
+            }
+          }
           // Indirect: previous grid at the hit point (temporal
           // feedback). Clamp after the blend, like sampleGIProbeGrid.
           let indR = 0;
@@ -1109,12 +1164,32 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
     stats.lightCount = lightCount;
   }
 
+  function setSun(sun: GISun | undefined): void {
+    if (sun === undefined) {
+      hasSun = false;
+      return;
+    }
+    const len = Math.hypot(sun.direction[0], sun.direction[1], sun.direction[2]);
+    if (len < 1e-12)
+      throw new Error("setSun: direction must be non-zero");
+    sunFlat.set([
+      sun.direction[0] / len,
+      sun.direction[1] / len,
+      sun.direction[2] / len,
+      sun.color[0] * sun.intensity,
+      sun.color[1] * sun.intensity,
+      sun.color[2] * sun.intensity,
+    ]);
+    hasSun = true;
+  }
+
   function setSky(sky: GISkyRadiance | undefined): void {
     recomputeMissRadiance(sky);
   }
 
   capture(input.boxes);
   setLights(input.lights ?? (input.light ? [input.light] : []));
+  setSun(input.sun);
   solveSynchronously();
 
   return {
@@ -1122,6 +1197,7 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
     stats,
     setLights,
     setSky,
+    setSun,
     update(dtSeconds?: number): DynamicGIStats {
       const t0 = giNow();
       // Hysteresis is specified per 60 Hz frame; scale to dt so
@@ -1169,6 +1245,7 @@ export function bakeGIProbeGrid(input: GIBakeInput): GIProbeGrid {
     ...(input.skyRadiance !== undefined
       ? { skyRadiance: input.skyRadiance }
       : {}),
+    ...(input.sun !== undefined ? { sun: input.sun } : {}),
     hysteresis: 0,
   }).grid;
 }
