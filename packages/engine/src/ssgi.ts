@@ -91,9 +91,13 @@ export function ssgiPerspectiveProjector(
   fovY: number,
 ): SSGIProjector {
   if (!Number.isInteger(width) || width <= 0)
-    throw new Error("ssgiPerspectiveProjector: width must be a positive integer");
+    throw new Error(
+      "ssgiPerspectiveProjector: width must be a positive integer",
+    );
   if (!Number.isInteger(height) || height <= 0)
-    throw new Error("ssgiPerspectiveProjector: height must be a positive integer");
+    throw new Error(
+      "ssgiPerspectiveProjector: height must be a positive integer",
+    );
   if (!Number.isFinite(fovY) || fovY <= 0 || fovY >= Math.PI)
     throw new Error("ssgiPerspectiveProjector: fovY must be in (0, PI)");
   const tanHalf = Math.tan(fovY / 2);

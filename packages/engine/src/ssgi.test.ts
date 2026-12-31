@@ -271,8 +271,12 @@ describe("#315 SSGI slice 2 — perspective projector", () => {
   });
 
   it("validates width, height, and fovY", () => {
-    expect(() => ssgiPerspectiveProjector(0, 10, fovY)).toThrow("positive integer");
-    expect(() => ssgiPerspectiveProjector(10, 1.5, fovY)).toThrow("positive integer");
+    expect(() => ssgiPerspectiveProjector(0, 10, fovY)).toThrow(
+      "positive integer",
+    );
+    expect(() => ssgiPerspectiveProjector(10, 1.5, fovY)).toThrow(
+      "positive integer",
+    );
     expect(() => ssgiPerspectiveProjector(10, 10, 0)).toThrow("(0, PI)");
     expect(() => ssgiPerspectiveProjector(10, 10, Math.PI)).toThrow("(0, PI)");
   });
