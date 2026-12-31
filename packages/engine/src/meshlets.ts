@@ -19,14 +19,10 @@ import {
   type AABB,
   aabbCenter,
   aabbFromPoints,
-  frustumIntersectsSphere,
   type Frustum,
+  frustumIntersectsSphere,
 } from "./bounds";
-import {
-  type Vec3,
-  vec3Length,
-  vec3Normalize,
-} from "./math";
+import { type Vec3, vec3Length, vec3Normalize } from "./math";
 
 /** One triangle's worth of geometry, indexed into shared positions. */
 export interface TriangleGroup {
@@ -36,6 +32,7 @@ export interface TriangleGroup {
   indices: readonly number[];
 }
 
+/** Options for partitioning triangles into meshlets. */
 export interface MeshletOptions {
   /** Max triangles per meshlet (default 128, ADR §4.1). */
   maxTriangles?: number;
@@ -128,7 +125,9 @@ export function partitionMeshlets(
 ): Meshlet[] {
   const maxTriangles = options.maxTriangles ?? 128;
   if (!Number.isInteger(maxTriangles) || maxTriangles <= 0)
-    throw new RangeError(`maxTriangles must be a positive integer, got ${maxTriangles}`);
+    throw new RangeError(
+      `maxTriangles must be a positive integer, got ${maxTriangles}`,
+    );
   const out: Meshlet[] = [];
   for (const group of groups) {
     if (group.indices.length % 3 !== 0)
@@ -152,7 +151,7 @@ export function partitionMeshlets(
       const bounds = aabbFromPoints(pts);
       // Normal cone: axis = normalised sum of face normals; half-angle
       // = widest deviation from that axis.
-      let axis: [number, number, number] = [0, 0, 0];
+      const axis: [number, number, number] = [0, 0, 0];
       for (const nrm of normals) {
         axis[0] += nrm[0];
         axis[1] += nrm[1];
@@ -276,6 +275,7 @@ export function validateDag(nodes: readonly DagNode[]): boolean {
   return true;
 }
 
+/** Camera and error-threshold options for DAG cut selection. */
 export interface CutOptions {
   /** Camera position in world space. */
   cameraPosition: Vec3;
@@ -302,11 +302,16 @@ export function selectCut(
   if (!(options.fovY > 0 && options.fovY < Math.PI))
     throw new RangeError(`fovY must be in (0, pi), got ${options.fovY}`);
   if (!(options.viewportHeight > 0))
-    throw new RangeError(`viewportHeight must be > 0, got ${options.viewportHeight}`);
+    throw new RangeError(
+      `viewportHeight must be > 0, got ${options.viewportHeight}`,
+    );
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const emitted: DagNode[] = [];
   const visit = (node: DagNode): void => {
-    if (!frustumIntersectsSphere(frustum, node.sphere.center, node.sphere.radius)) return;
+    if (
+      !frustumIntersectsSphere(frustum, node.sphere.center, node.sphere.radius)
+    )
+      return;
     const dist = Math.hypot(
       node.sphere.center[0] - options.cameraPosition[0],
       node.sphere.center[1] - options.cameraPosition[1],

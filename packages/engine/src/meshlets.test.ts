@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { frustumFromMatrix } from "./bounds";
 import {
+  mat4Multiply,
+  mat4Perspective,
+  mat4Translation,
+  type Vec3,
+} from "./math";
+import {
   buildDag,
   cutLeaves,
   dagRoots,
@@ -9,12 +15,6 @@ import {
   selectCut,
   validateDag,
 } from "./meshlets";
-import {
-  mat4Multiply,
-  mat4Perspective,
-  mat4Translation,
-  type Vec3,
-} from "./math";
 
 /** Flat XY grid of quads (two tris each), normals +Z. */
 function gridMesh(
@@ -165,7 +165,11 @@ describe("selectCut", () => {
 
   it("emits the root for a generous threshold and leaves for zero", () => {
     const { nodes } = build();
-    const at = { cameraPosition: [0, 0, 10] as Vec3, fovY, viewportHeight: 480 };
+    const at = {
+      cameraPosition: [0, 0, 10] as Vec3,
+      fovY,
+      viewportHeight: 480,
+    };
     const coarse = selectCut(nodes, frustumFor(10), {
       ...at,
       errorThresholdPx: 1e9,
@@ -190,9 +194,7 @@ describe("selectCut", () => {
         errorThresholdPx: threshold,
       });
       const leaves = cutLeaves(nodes, cut).sort();
-      expect(leaves).toEqual(
-        meshlets.map((m) => m.id).sort(),
-      );
+      expect(leaves).toEqual(meshlets.map((m) => m.id).sort());
     }
   });
 
