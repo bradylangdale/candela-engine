@@ -130,6 +130,14 @@ describe("softShadow", () => {
   it("returns ~1 in open space", () => {
     expect(softShadow(field, [3.5, 2.5, 0], [3.5, 5, 0])).toBeGreaterThan(0.9);
   });
+
+  it("rejects a non-positive or NaN k", () => {
+    for (const k of [0, -1, Number.NaN]) {
+      expect(() => softShadow(field, [3.5, 2.5, 0], [3.5, 5, 0], k)).toThrow(
+        /k must be positive/,
+      );
+    }
+  });
 });
 
 describe("aoCone", () => {
