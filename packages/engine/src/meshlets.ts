@@ -677,11 +677,34 @@ export function buildPagedAsset(
     meshlets: serializeMeshlets,
     dag: serializeDag,
   };
-  // Two-pass: measure the serialized form, then stamp the byte counts.
-  const probe = JSON.stringify(asset);
-  const serializedBytes = new TextEncoder().encode(probe).length;
-  asset.header.serializedBytes = serializedBytes;
-  asset.header.bytesPerTriangle = serializedBytes / triangleTotal;
+  // Fixed-point stamping: find a byte count `c` such that serializing
+  // with header.serializedBytes = c and bytesPerTriangle = c /
+  // triangleTotal yields exactly `c` bytes. Stamping changes the
+  // header's digit counts — and bytesPerTriangle's repr flips digit
+  // count too (8.805 vs 8.81) — so a single two-pass probe measures a
+  // placeholder, and a plain iterate can oscillate. Probe candidate
+  // counts around the measured length instead.
+  const encoder = new TextEncoder();
+  const measured = encoder.encode(JSON.stringify(asset)).length;
+  let stamped = false;
+  for (let delta = 0; delta <= 5 && !stamped; delta++) {
+    const candidates =
+      delta === 0 ? [measured] : [measured - delta, measured + delta];
+    for (const c of candidates) {
+      asset.header.serializedBytes = c;
+      asset.header.bytesPerTriangle = c / triangleTotal;
+      if (encoder.encode(JSON.stringify(asset)).length === c) {
+        stamped = true;
+        break;
+      }
+    }
+  }
+  if (!stamped) {
+    // No fixed point in range (unreachable for realistic sizes): stamp
+    // the measured length of the current form so the header is close.
+    asset.header.serializedBytes = encoder.encode(JSON.stringify(asset)).length;
+    asset.header.bytesPerTriangle = asset.header.serializedBytes / triangleTotal;
+  }
   return asset;
 }
 
@@ -732,9 +755,21 @@ export function parsePagedAsset(json: string): PagedClusterAsset {
         `parsePagedAsset: page ${page.index} range [${start}, ${end}] does not tile`,
       );
     nextStart = end + 1;
+    const pageTriangles = asset.meshlets
+      .slice(start, end + 1)
+      .reduce((sum, m) => sum + m.triCount, 0);
+    if (page.triangleTotal !== pageTriangles)
+      throw new Error(
+        `parsePagedAsset: page ${page.index} triangleTotal ${page.triangleTotal} != meshlet sum ${pageTriangles}`,
+      );
   }
   if (nextStart !== asset.meshlets.length)
     throw new Error("parsePagedAsset: pages do not cover every meshlet");
+  const meshletTriangles = asset.meshlets.reduce((s, m) => s + m.triCount, 0);
+  if (asset.header.triangleTotal !== meshletTriangles)
+    throw new Error(
+      `parsePagedAsset: header triangleTotal ${asset.header.triangleTotal} != meshlet sum ${meshletTriangles}`,
+    );
   const nodeIds = new Set(asset.dag.map((n) => n.id));
   for (const n of asset.dag) {
     for (const child of n.children)

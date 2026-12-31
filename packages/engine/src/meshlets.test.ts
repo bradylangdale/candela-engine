@@ -292,6 +292,11 @@ describe("buildPagedAsset", () => {
     expect(asset.pages[1]!.triangleTotal).toBe(72);
     expect(asset.header.pageCount).toBe(2);
     expect(asset.header.serializedBytes).toBeGreaterThan(0);
+    // Fixed-point stamp: the header must measure the final JSON, not a
+    // pre-stamp probe.
+    expect(asset.header.serializedBytes).toBe(
+      new TextEncoder().encode(JSON.stringify(asset)).length,
+    );
     expect(asset.header.bytesPerTriangle).toBeCloseTo(
       asset.header.serializedBytes / asset.header.triangleTotal,
     );
@@ -333,6 +338,16 @@ describe("buildPagedAsset", () => {
     const dup = JSON.parse(JSON.stringify(asset)) as typeof asset;
     dup.meshlets[1]!.id = dup.meshlets[0]!.id;
     expect(() => parsePagedAsset(JSON.stringify(dup))).toThrow(/duplicate/);
+    const headerTampered = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    headerTampered.header.triangleTotal = asset.header.triangleTotal + 1;
+    expect(() => parsePagedAsset(JSON.stringify(headerTampered))).toThrow(
+      /header triangleTotal/,
+    );
+    const pageTampered = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    pageTampered.pages[0]!.triangleTotal += 1;
+    expect(() => parsePagedAsset(JSON.stringify(pageTampered))).toThrow(
+      /page .* triangleTotal/,
+    );
     expect(() => parsePagedAsset("not json")).toThrow(/invalid JSON/);
     expect(() => parsePagedAsset("{}")).toThrow(/v1/);
   });
