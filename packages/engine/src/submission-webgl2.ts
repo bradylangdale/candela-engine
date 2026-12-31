@@ -156,7 +156,9 @@ export class WebGL2Renderer implements EngineRenderer {
         data[dst] = gi.coefficients[probe * 27 + k * 3] ?? 0;
         data[dst + 1] = gi.coefficients[probe * 27 + k * 3 + 1] ?? 0;
         data[dst + 2] = gi.coefficients[probe * 27 + k * 3 + 2] ?? 0;
-        data[dst + 3] = 1;
+        // Alpha = visibility moment k (#252 L1); -1 sentinel
+        // when absent (shaders then weight corners by 1).
+        data[dst + 3] = gi.visibility?.[probe * 9 + k] ?? -1;
       }
     if (!tex) tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);

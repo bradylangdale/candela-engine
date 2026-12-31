@@ -104,15 +104,20 @@ describe("scene-capture GI probe grid (#234)", () => {
     const grid = bakeCornell(1);
     const data = packGIProbeTexture(grid);
     expect(data.length).toBe(9 * 8 * 6 * 8 * 4);
-    expect(data[3]).toBe(1);
+    // Alpha texel 0 = probe 0 visibility mean distance toward -x
+    // (#252 L1), a real capture distance, not the old constant 1.
+    expect(data[3]).toBe(grid.visibility?.[0]);
+    expect(data[3]).toBeGreaterThan(0);
   });
 
   it("packGIProbeTexture: exact channel order, stride and values (#255)", () => {
     // Hand-built grid: dims [2,1,1] => 2 probes, coefficient i = i.
     // Each packed RGBA texel is one SH coefficient (k) for one probe
     // (p), in coefficient-major order: RGB = coefficients[p*27 +
-    // k*3 .. +2], A = 1. A channel swap or off-by-one stride in the
-    // packer breaks this even when length/data[3] still pass.
+    // k*3 .. +2], A = visibility[p*9 + k] (#252 L1), or the -1
+    // no-weighting sentinel when the grid has no visibility. A
+    // channel swap or off-by-one stride in the packer breaks this
+    // even when length/data[3] still pass.
     const coeffs = new Float32Array(2 * 27);
     for (let i = 0; i < coeffs.length; i++) coeffs[i] = i;
     const grid = {
@@ -130,9 +135,83 @@ describe("scene-capture GI probe grid (#234)", () => {
         expect(data[dst]).toBe(p * 27 + k * 3);
         expect(data[dst + 1]).toBe(p * 27 + k * 3 + 1);
         expect(data[dst + 2]).toBe(p * 27 + k * 3 + 2);
-        expect(data[dst + 3]).toBe(1);
+        expect(data[dst + 3]).toBe(-1); // absent-visibility sentinel
       }
     }
+    // With visibility present the alpha channel is the exact
+    // moment layout: texel k alpha = visibility[p*9 + k], k 0..5
+    // axis-bin means, k 6..8 axis-pair variances.
+    const visibility = new Float32Array(2 * 9);
+    for (let i = 0; i < visibility.length; i++) visibility[i] = 100 + i;
+    const packed = packGIProbeTexture({ ...grid, visibility });
+    for (let p = 0; p < 2; p++)
+      for (let k = 0; k < 9; k++)
+        expect(packed[(p * 9 + k) * 4 + 3]).toBe(100 + p * 9 + k);
+  });
+
+  it("probe visibility cuts the doorway leak (#252 L1)", () => {
+    // Two rooms split by a thin divider at x=0 with a doorway at
+    // the far (+z) end; light only in the left room. The dark
+    // sample sits just behind the divider, far from the doorway,
+    // where plain trilinear interpolation pulls the bright-side
+    // probe across the wall (the GI glow/leak symptom on #252).
+    const wall: [number, number, number] = [0.85, 0.85, 0.85];
+    const boxes: GIBox[] = [
+      { min: [-2 - T, -T, -2], max: [2 + T, 0, 2], albedo: wall },
+      { min: [-2 - T, 3, -2], max: [2 + T, 3 + T, 2], albedo: wall },
+      { min: [-2 - T, 0, -2 - T], max: [2 + T, 3, -2], albedo: wall },
+      { min: [-2 - T, 0, 2], max: [2 + T, 3, 2 + T], albedo: wall },
+      { min: [-2 - T, 0, -2], max: [-2, 3, 2], albedo: wall },
+      { min: [2, 0, -2], max: [2 + T, 3, 2], albedo: wall },
+      // Divider with doorway gap z in [1, 2], y in [0, 2.1].
+      { min: [-0.05, 0, -2], max: [0.05, 3, 1], albedo: wall },
+      { min: [-0.05, 2.1, 1], max: [0.05, 3, 2], albedo: wall },
+    ];
+    const grid = bakeGIProbeGrid({
+      boxes,
+      light: { position: [-1, 2.5, -0.5], color: [1, 1, 1], intensity: 3 },
+      origin: [-1.75, 0.25, -1.75],
+      spacing: [0.5, 0.5, 0.5],
+      dims: [8, 6, 8],
+      bounces: 3,
+      samples: 256,
+    });
+    expect(grid.visibility?.length).toBe(8 * 6 * 8 * 9);
+    const total = (v: [number, number, number]) => v[0] + v[1] + v[2];
+    const bright = total(sampleGIProbeGrid(grid, [-0.15, 0.02, -1], [0, 1, 0]));
+    const dark = total(sampleGIProbeGrid(grid, [0.15, 0.02, -1], [0, 1, 0]));
+    const ratio = dark / bright;
+    // Mutation leg: the same coefficients sampled without
+    // visibility (plain trilinear, the pre-L1 behaviour) must
+    // leak materially more. Disabling visibility weighting in
+    // sampleGIProbeGrid makes ratio == ratioBefore and fails
+    // both assertions below — that is the mutation check.
+    const stripped = {
+      origin: grid.origin,
+      spacing: grid.spacing,
+      dims: grid.dims,
+      coefficients: grid.coefficients,
+      bounces: grid.bounces,
+    };
+    const darkBefore = total(
+      sampleGIProbeGrid(stripped, [0.15, 0.02, -1], [0, 1, 0]),
+    );
+    const brightBefore = total(
+      sampleGIProbeGrid(stripped, [-0.15, 0.02, -1], [0, 1, 0]),
+    );
+    const ratioBefore = darkBefore / brightBefore;
+    expect(
+      ratio,
+      `doorway leak ratio after=${ratio} before=${ratioBefore}`,
+    ).toBeLessThanOrEqual(0.2);
+    expect(
+      ratioBefore,
+      `doorway leak ratio after=${ratio} before=${ratioBefore}`,
+    ).toBeGreaterThan(ratio * 2);
+    // No black crush on the bright side: renormalization keeps
+    // bright-room irradiance at least the plain-trilinear level
+    // (occluded dark corners are downweighted, not subtracted).
+    expect(bright).toBeGreaterThanOrEqual(brightBefore * 0.9);
   });
 
   it("rejects degenerate grids loudly", () => {
@@ -292,6 +371,10 @@ describe("real-time dynamic-light GI (cached-hit relighting)", () => {
     expect(stats.hitsShaded).toBeLessThanOrEqual(96 * 96);
     expect(stats.hitsShaded).toBeGreaterThan(96 * 96 * 0.5);
     expect(stats.shadowRays).toBeLessThanOrEqual(stats.hitsShaded);
+    // Measured on head d7bb7f6 (local, full 384-probe grid, 96
+    // samples): captureMs 67.10 (incl. the #313 moments pass),
+    // full-grid updateMs 15.28. The bound here is a sanity check,
+    // not a timing gate — CI runners vary.
     expect(stats.updateMs).toBeLessThan(1000); // generous sanity bound
     // Four amortized frames cover the grid and track a light move.
     gi.setLights([

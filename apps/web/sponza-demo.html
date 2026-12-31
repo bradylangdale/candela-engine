@@ -279,7 +279,8 @@ async function main() {
     const giStats = gi.update(1 / 60);
     lastGiMs = giStats?.updateMs ?? null;
     const giSub = { origin: gi.grid.origin, spacing: gi.grid.spacing, dims: gi.grid.dims,
-                    coefficients: gi.grid.coefficients, version: gi.grid.version, intensity: giOn ? 1.5 : 0 };
+                    coefficients: gi.grid.coefficients, visibility: gi.grid.visibility,
+                    version: gi.grid.version, intensity: giOn ? 1.5 : 0 };
     const dynamic = [];
     for (const id of crates) {
       const st = world.getBodyState(id);

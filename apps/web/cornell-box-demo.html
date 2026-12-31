@@ -135,7 +135,8 @@ const grid = gi.grid;
 // object must not be recreated per frame.
 const giSubmission = {
   origin: grid.origin, spacing: grid.spacing, dims: grid.dims,
-  coefficients: grid.coefficients, version: grid.version, intensity: 1,
+  coefficients: grid.coefficients, visibility: grid.visibility,
+  version: grid.version, intensity: 1,
 };
 
 // White vertex colours so mesh colour = albedo exactly.
