@@ -4398,6 +4398,28 @@ export function createGIProbeGrid(input) {
                 basisW[i * 9 + k] = tmp[k] * dOmega * GI_CONVOLUTION[k];
         }
     }
+    // Per-sample miss radiance: horizon->zenith gradient by ray
+    // vertical component when skyRadiance is set (#319), else the
+    // flat envRadiance. Precomputed once; relight reads it by s.
+    const missRad = new Float32Array(samples * 3);
+    const missZero = new Uint8Array(samples);
+    {
+        const horizon = input.skyRadiance?.horizon ?? env;
+        const zenith = input.skyRadiance?.zenith ?? env;
+        for (let i = 0; i < samples; i++) {
+            const t = Math.min(Math.max(dirs[i * 3 + 1], 0), 1);
+            for (let c = 0; c < 3; c++) {
+                missRad[i * 3 + c] =
+                    horizon[c] + (zenith[c] - horizon[c]) * t;
+            }
+            missZero[i] =
+                missRad[i * 3] === 0 &&
+                    missRad[i * 3 + 1] === 0 &&
+                    missRad[i * 3 + 2] === 0
+                    ? 1
+                    : 0;
+        }
+    }
     // SH basis for the 6 axis normals (box faces): indirect irradiance
     // per probe is precomputed for these once per update, so a hit's
     // indirect term is an 8-corner trilinear blend, not a 27-float
@@ -4825,10 +4847,6 @@ export function createGIProbeGrid(input) {
     function relight(start, count, blend, useIndirect) {
         refreshProbeIrradiance(useIndirect);
         const coeffs = grid.coefficients;
-        const envR = env[0];
-        const envG = env[1];
-        const envB = env[2];
-        const envBlack = envR === 0 && envG === 0 && envB === 0;
         let shadowRays = 0;
         let hitsShaded = 0;
         for (let i = 0; i < count; i++) {
@@ -4845,11 +4863,11 @@ export function createGIProbeGrid(input) {
                 let radG;
                 let radB;
                 if (hitBox[hit] < 0) {
-                    if (envBlack)
+                    if (missZero[s])
                         continue; // zero radiance projects to zero
-                    radR = envR;
-                    radG = envG;
-                    radB = envB;
+                    radR = missRad[s * 3];
+                    radG = missRad[s * 3 + 1];
+                    radB = missRad[s * 3 + 2];
                 }
                 else {
                     hitsShaded++;
@@ -5109,6 +5127,9 @@ export function bakeGIProbeGrid(input) {
         ...(input.samples !== undefined ? { samples: input.samples } : {}),
         ...(input.envRadiance !== undefined
             ? { envRadiance: input.envRadiance }
+            : {}),
+        ...(input.skyRadiance !== undefined
+            ? { skyRadiance: input.skyRadiance }
             : {}),
         hysteresis: 0,
     }).grid;
