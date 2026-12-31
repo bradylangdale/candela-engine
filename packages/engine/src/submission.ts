@@ -28,6 +28,7 @@ import {
 
 export type { SubmissionTexture } from "./textures";
 
+import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math";
 import {
   IDENTITY,
   modelDeterminantSign,
@@ -38,7 +39,6 @@ import {
   resolvePointShadow,
 } from "./submission-uniforms";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
-import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math";
 
 export {
   modelDeterminantSign,

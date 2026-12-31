@@ -150,11 +150,7 @@ export function mat4Perspective(
  * looks down -Z, the right axis is column 0 and up is column 1.
  * `up` must not be parallel to the view direction.
  */
-export function mat4LookAt(
-  eye: Vec3,
-  target: Vec3,
-  up: Vec3,
-): Mat4 {
+export function mat4LookAt(eye: Vec3, target: Vec3, up: Vec3): Mat4 {
   const f = vec3Normalize([
     target[0] - eye[0],
     target[1] - eye[1],
