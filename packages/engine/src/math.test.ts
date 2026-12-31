@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   mat4FromTRS,
   mat4Identity,
+  mat4LookAt,
   mat4Multiply,
   mat4Perspective,
   mat4Rotation,
@@ -24,6 +25,19 @@ function expectPoint(
   expect(near(actual[1], expected[1])).toBe(true);
   expect(near(actual[2], expected[2])).toBe(true);
 }
+
+describe("mat4LookAt", () => {
+  it("looking down -Z from +Z gives rotation identity with z translation", () => {
+    const m = mat4LookAt([0, 0, 5], [0, 0, 0], [0, 1, 0]);
+    expect(near(m[0] ?? 0, 1)).toBe(true);
+    expect(near(m[5] ?? 0, 1)).toBe(true);
+    expect(near(m[10] ?? 0, 1)).toBe(true);
+    expect(near(m[14] ?? 0, -5)).toBe(true);
+    expect(near(m[15] ?? 0, 1)).toBe(true);
+    expectPoint(transformPoint(m, [0, 0, 5]), [0, 0, 0]);
+    expectPoint(transformPoint(m, [1, 2, 5]), [1, 2, 0]);
+  });
+});
 
 describe("mat4", () => {
   it("identity leaves points unchanged", () => {
