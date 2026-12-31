@@ -238,13 +238,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # #340: self-serve-checks split into six parallel legs (checks /
-  # cornell / sponza-webgl2 / sponza-webgpu / build-docs / landing) so
-  # wall clock is the slowest leg + setup, not the sum. Landing waits
-  # on build-docs (needs:) for the _site tree; the other five run
-  # independently. No check, threshold, lane, or resolution changed;
-  # setup (pnpm cache, Chrome reuse, Sponza cache where the leg stages
-  # it) is repeated per leg, as before in one job.
+  # #340: cornell check split into two parallel halves (webgl2
+  # readback legs / webgpu presented leg) — the single check step
+  # ran 5m08s + ~1m54s setup = 7m02s, over the ≤6m leg target.
+  # Each half keeps identical setup and assertions.
   self-serve-cornell:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -267,7 +264,7 @@ jobs:
             which google-chrome-stable && google-chrome-stable --version
           fi
       - run: |
-          node scripts/cornell-box-check.mjs --out cornell-box-check.json
+          node scripts/cornell-box-check.mjs --skip-webgpu-presented --out cornell-box-check.json
           cat cornell-box-check.json
       - uses: actions/upload-artifact@v4
         if: always()
@@ -275,6 +272,39 @@ jobs:
           name: self-serve-cornell
           path: |
             cornell-box-check.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  self-serve-cornell-webgpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
+      - run: |
+          if command -v google-chrome-stable >/dev/null; then
+            google-chrome-stable --version
+          else
+            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+            sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+            which google-chrome-stable && google-chrome-stable --version
+          fi
+      - run: |
+          node scripts/cornell-box-check.mjs --webgpu-presented-only --out cornell-webgpu-presented.json
+          cat cornell-webgpu-presented.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-serve-cornell-webgpu
+          path: |
+            cornell-webgpu-presented.json
           if-no-files-found: warn
           retention-days: 14
 
