@@ -7,8 +7,8 @@ import {
   type SSGIProjector,
   ssgiBlend,
   ssgiBounceSample,
-  ssgiCompute,
   ssgiComposite,
+  ssgiCompute,
   ssgiConfidence,
   ssgiFeedback,
   ssgiHalfResDimensions,
@@ -366,7 +366,14 @@ describe("#315 SSGI slice 3 — final-image composite", () => {
   });
 
   it("never propagates NaN/Infinity from either buffer", () => {
-    const indirect = new Float32Array([Number.NaN, 0.1, Number.POSITIVE_INFINITY, 0, 0, 0]);
+    const indirect = new Float32Array([
+      Number.NaN,
+      0.1,
+      Number.POSITIVE_INFINITY,
+      0,
+      0,
+      0,
+    ]);
     const direct = new Float32Array([Number.NaN, 0.5, 0.25, 0.1, 0.2, 0.3]);
     const { composite } = ssgiComposite(indirect, 2, 1, direct, 2, 1);
     for (const v of composite) expect(Number.isFinite(v)).toBe(true);
