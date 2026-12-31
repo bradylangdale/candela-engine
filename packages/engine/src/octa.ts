@@ -1,3 +1,7 @@
+import type { Vec3 } from "./math";
+import { fibonacciDirections } from "./probes";
+import { type SDFField, sphereTrace } from "./sdf";
+
 /**
  * Octahedral radiance cache (#318 slice 1, Tier 2 GPU probe update).
  *
@@ -12,6 +16,9 @@
  * no compute re-trace, no screen cache, no glossy/SSR. Those are
  * follow-on slices; this one must prove the binning, the Chebyshev
  * weighting, and the memory budget before any GPU work hangs off it.
+ * Slice 3 (below) adds the CPU re-trace aggregation over the baked
+ * SDF (`sphereTrace` + Fibonacci directions): still no GPU, no
+ * screen cache, no glossy/SSR.
  *
  * Binning: classic octahedral projection. A direction first maps
  * to the L1-projected point p = (x, y) / (|x| + |y| + |z|), then
@@ -52,6 +59,8 @@ export const OCTA_MAX_BYTES = 8 * 1024 * 1024;
 export const OCTA_UPDATE_MIN = 256;
 /** Maximum probes re-traced per frame (#318 acceptance: 256-512/frame). */
 export const OCTA_UPDATE_MAX = 512;
+/** Rays per probe in a re-trace pass (#318 acceptance: 128 rays). */
+export const OCTA_RAYS_PER_PROBE = 128;
 
 /**
  * Round-robin probe-update planner (#318 slice 2, scheduling only).
@@ -285,4 +294,128 @@ export class OctahedralCache {
       (this.data[o + 2] ?? 0) * w,
     ];
   }
+}
+
+/**
+ * Re-trace one probe (#318 slice 3): cast `rays` deterministic
+ * Fibonacci directions from `origin` against the baked SDF
+ * (`sphereTrace`), aggregating per octahedral bin the mean
+ * radiance and depth mean/variance, then storing each touched bin
+ * once. A miss records `maxDist` (far moment, environment
+ * radiance) so sky/emissive changes re-light without a
+ * `refreshCapture`. Probes not re-traced keep their previous
+ * moments (hysteresis). Returns the ray count actually cast.
+ */
+export function retraceOctahedralProbe(
+  cache: OctahedralCache,
+  probe: number,
+  origin: Vec3,
+  field: SDFField,
+  radiance: (dir: Vec3) => readonly [number, number, number],
+  options: { maxDist: number; rays?: number } = { maxDist: 32 },
+): number {
+  const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
+  if (!Number.isInteger(rays) || rays < 2)
+    throw new Error(
+      `retraceOctahedralProbe: rays must be an integer >= 2, got ${rays}`,
+    );
+  if (!Number.isFinite(options.maxDist) || !(options.maxDist > 0))
+    throw new Error(
+      `retraceOctahedralProbe: maxDist must be finite and positive, got ${options.maxDist}`,
+    );
+  if (!origin.every((v) => Number.isFinite(v)))
+    throw new Error(
+      `retraceOctahedralProbe: origin must be finite, got [${origin}]`,
+    );
+
+  interface Acc {
+    dir: Vec3;
+    count: number;
+    sumDist: number;
+    sumDistSq: number;
+    sumRad: [number, number, number];
+  }
+  const bins = new Map<number, Acc>();
+  for (const dir of fibonacciDirections(rays)) {
+    const hit = sphereTrace(field, origin, dir, options.maxDist);
+    const dist = hit.distance >= 0 ? hit.distance : options.maxDist;
+    const rad = radiance(dir);
+    const bin = octahedralBin(dir);
+    let acc = bins.get(bin);
+    if (!acc) {
+      acc = { dir, count: 0, sumDist: 0, sumDistSq: 0, sumRad: [0, 0, 0] };
+      bins.set(bin, acc);
+    }
+    acc.count += 1;
+    acc.sumDist += dist;
+    acc.sumDistSq += dist * dist;
+    acc.sumRad[0] += rad[0] ?? 0;
+    acc.sumRad[1] += rad[1] ?? 0;
+    acc.sumRad[2] += rad[2] ?? 0;
+  }
+  for (const acc of bins.values()) {
+    const mean = acc.sumDist / acc.count;
+    const variance = Math.max(0, acc.sumDistSq / acc.count - mean * mean);
+    cache.store(
+      probe,
+      acc.dir,
+      [
+        acc.sumRad[0] / acc.count,
+        acc.sumRad[1] / acc.count,
+        acc.sumRad[2] / acc.count,
+      ],
+      mean,
+      variance,
+    );
+  }
+  return rays;
+}
+
+/**
+ * One budgeted frame of probe updates (#318 slice 3): take the
+ * planner's next batch (<= `budget`, <= `OCTA_UPDATE_MAX`) and
+ * re-trace each probe from `positions`. Returns the batch and the
+ * total rays cast; probes outside the batch are left untouched.
+ */
+export function updateOctahedralBatch(
+  cache: OctahedralCache,
+  planner: OctahedralUpdatePlanner,
+  positions: readonly Vec3[],
+  field: SDFField,
+  radiance: (dir: Vec3) => readonly [number, number, number],
+  options: { budget: number; maxDist: number; rays?: number },
+): { probes: number[]; raysTraced: number } {
+  if (!Number.isInteger(options.budget) || options.budget < 1)
+    throw new Error(
+      `updateOctahedralBatch: budget must be a positive integer, got ${options.budget}`,
+    );
+  if (options.budget > OCTA_UPDATE_MAX)
+    throw new Error(
+      `updateOctahedralBatch: budget ${options.budget} exceeds per-frame max ${OCTA_UPDATE_MAX}`,
+    );
+  if (positions.length !== cache.probeCount)
+    throw new Error(
+      `updateOctahedralBatch: positions length ${positions.length} != probeCount ${cache.probeCount}`,
+    );
+  const batch = planner.nextBatch(options.budget);
+  let raysTraced = 0;
+  for (const probe of batch) {
+    const origin = positions[probe];
+    if (!origin)
+      throw new Error(
+        `updateOctahedralBatch: missing position for probe ${probe}`,
+      );
+    raysTraced += retraceOctahedralProbe(
+      cache,
+      probe,
+      origin,
+      field,
+      radiance,
+      {
+        maxDist: options.maxDist,
+        ...(options.rays === undefined ? {} : { rays: options.rays }),
+      },
+    );
+  }
+  return { probes: batch, raysTraced };
 }
