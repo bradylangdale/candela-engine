@@ -192,16 +192,29 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: pnpm
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # #340: staged Sponza derivative (135 MB release zip) — cache the
+      # extracted tree so sponza-check's idempotent staging skips the
+      # download on repeat runs; keyed on the release, never the sha.
+      - uses: actions/cache@v4
+        with:
+          path: apps/web/sponza
+          key: sponza-derivative-v1
+          restore-keys: sponza-derivative-
       - run: npm install --no-save --no-package-lock puppeteer-core pngjs
       - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
       - run: |
-          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
-          sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
-          which google-chrome-stable && google-chrome-stable --version
+          if command -v google-chrome-stable >/dev/null; then
+            google-chrome-stable --version
+          else
+            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+            sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+            which google-chrome-stable && google-chrome-stable --version
+          fi
       - run: |
           node scripts/tumbling-box-check.mjs --out tumbling-box-check.json
           cat tumbling-box-check.json
