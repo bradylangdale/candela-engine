@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import {
+  OCTA_BINS,
+  OCTA_MAX_PROBES,
+  OctahedralCache,
+  octaCacheBytes,
+  octaChebyshevWeight,
+  octahedralBin,
+  octaWithinBudget,
+} from "./octa";
+
+describe("#318 octahedral radiance cache (slice 1)", () => {
+  it("binning is deterministic and scale-invariant", () => {
+    const a = octahedralBin([1, 0.5, -0.25]);
+    expect(octahedralBin([1, 0.5, -0.25])).toBe(a);
+    expect(octahedralBin([10, 5, -2.5])).toBe(a);
+    expect(a).toBeGreaterThanOrEqual(0);
+    expect(a).toBeLessThan(OCTA_BINS);
+  });
+
+  it("axis directions land in distinct bins, poles do not collide with equator", () => {
+    const dirs: Array<readonly [number, number, number]> = [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ];
+    const bins = dirs.map((d) => octahedralBin(d));
+    expect(new Set(bins).size).toBe(dirs.length);
+  });
+
+  it("zero direction throws", () => {
+    expect(() => octahedralBin([0, 0, 0])).toThrow(/zero/);
+  });
+
+  it("Chebyshev weight is 1 inside the mean and decays beyond it", () => {
+    expect(octaChebyshevWeight(2, 0.5, 1)).toBe(1);
+    expect(octaChebyshevWeight(2, 0.5, 2)).toBe(1);
+    const far = octaChebyshevWeight(2, 0.5, 4);
+    expect(far).toBeLessThan(1);
+    expect(far).toBeGreaterThan(0);
+    // Larger variance keeps more visibility at the same distance.
+    expect(octaChebyshevWeight(2, 2, 4)).toBeGreaterThan(far);
+    // Absent sentinel: no attenuation.
+    expect(octaChebyshevWeight(-1, 0, 100)).toBe(1);
+  });
+
+  it("store/sample round-trips radiance, attenuated by Chebyshev distance", () => {
+    const cache = new OctahedralCache(4);
+    cache.store(1, [0, 0, 1], [2, 1, 0.5], 3, 1);
+    expect(cache.sample(1, [0, 0, 1], 1)).toEqual([2, 1, 0.5]);
+    const attenuated = cache.sample(1, [0, 0, 1], 5);
+    expect(attenuated[0]).toBeLessThan(2);
+    expect(attenuated[1]).toBeLessThan(1);
+    // Unwritten probe/bin reads black.
+    expect(cache.sample(2, [0, 0, 1], 1)).toEqual([0, 0, 0]);
+  });
+
+  it("constructor rejects out-of-range probes and over-budget counts", () => {
+    expect(() => new OctahedralCache(0)).toThrow(/positive/);
+    expect(() => new OctahedralCache(OCTA_MAX_PROBES + 1)).toThrow(/budget/);
+    const cache = new OctahedralCache(2);
+    expect(() => cache.store(2, [1, 0, 0], [1, 1, 1], 1, 0)).toThrow(
+      /out of range/,
+    );
+  });
+
+  it("budget: 8192 probes fit in 8 MiB; 16384 exceeds the probe cap", () => {
+    expect(octaWithinBudget(OCTA_MAX_PROBES)).toBe(true);
+    expect(octaCacheBytes(OCTA_MAX_PROBES)).toBe(8192 * 16 * 5 * 4); // 2.62 MiB
+    expect(octaWithinBudget(16384)).toBe(false);
+    expect(octaCacheBytes(16384)).toBeGreaterThan(
+      octaCacheBytes(OCTA_MAX_PROBES),
+    );
+  });
+});

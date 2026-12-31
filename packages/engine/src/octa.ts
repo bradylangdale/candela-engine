@@ -1,0 +1,178 @@
+/**
+ * Octahedral radiance cache (#318 slice 1, Tier 2 GPU probe update).
+ *
+ * DDGI/RTXGI shape: per probe, radiance and depth moments stored per
+ * octahedral direction bin instead of the reduced 6-axis-bin moments
+ * in gi.ts (#252 L1). Sampling is Chebyshev-weighted against the
+ * stored depth moments — same sampling contract as the CPU grid
+ * (position + normal -> irradiance + visibility), so tiers differ in
+ * update path, not shading forks.
+ *
+ * Slice 1 is the CPU-side cache + binning + sampling core only:
+ * no compute re-trace, no screen cache, no glossy/SSR. Those are
+ * follow-on slices; this one must prove the binning, the Chebyshev
+ * weighting, and the memory budget before any GPU work hangs off it.
+ *
+ * Binning: classic octahedral projection. A unit direction maps to
+ * the octahedron surface as
+ *   uv = (x, y) / (|x| + |y| + |z|)            (front, z >= 0)
+ *   uv = (1 - |x|, 1 - |y|) * sign(x, y)      (back, z < 0, folded)
+ * then quantizes to a RES x RES grid (RES = 4 -> 16 bins). The fold
+ * is the standard octahedral unwrap; it is continuous except at the
+ * octahedron vertices, which is acceptable for a cache bin.
+ *
+ * Per bin: RGB radiance + depth mean + depth variance (5 floats).
+ * Budget (ADR-009): <= 8192 probes, cache <= 8 MiB.
+ */
+
+export const OCTA_RES = 4;
+export const OCTA_BINS = OCTA_RES * OCTA_RES;
+export const OCTA_FLOATS_PER_BIN = 5; // RGB radiance, mean, variance
+export const OCTA_MAX_PROBES = 8192;
+export const OCTA_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Bytes a cache of `probeCount` probes occupies. */
+export function octaCacheBytes(probeCount: number): number {
+  if (!Number.isInteger(probeCount) || probeCount < 0)
+    throw new Error(
+      `octaCacheBytes: probeCount must be a non-negative integer, got ${probeCount}`,
+    );
+  return (
+    probeCount *
+    OCTA_BINS *
+    OCTA_FLOATS_PER_BIN *
+    Float32Array.BYTES_PER_ELEMENT
+  );
+}
+
+/** True when `probeCount` fits the ADR-009 cache budget. */
+export function octaWithinBudget(probeCount: number): boolean {
+  return (
+    probeCount <= OCTA_MAX_PROBES &&
+    octaCacheBytes(probeCount) <= OCTA_MAX_BYTES
+  );
+}
+
+/**
+ * Octahedral bin index for a direction. Accepts any non-zero vector
+ * (normalized internally). Throws on a zero vector.
+ */
+export function octahedralBin(dir: readonly [number, number, number]): number {
+  const [x, y, z] = dir;
+  const len = Math.hypot(x, y, z);
+  if (!(len > 0)) throw new Error(`octahedralBin: zero direction`);
+  const nx = x / len;
+  const ny = y / len;
+  const nz = z / len;
+  let u: number;
+  let v: number;
+  if (nz >= 0) {
+    const d = Math.abs(nx) + Math.abs(ny) + Math.abs(nz);
+    u = nx / d;
+    v = ny / d;
+  } else {
+    // Fold the back hemisphere onto the front: (1-|x|)*sign(x),
+    // (1-|y|)*sign(y) — the standard octahedral unwrap for z < 0.
+    u = (1 - Math.abs(nx)) * Math.sign(nx || 1);
+    v = (1 - Math.abs(ny)) * Math.sign(ny || 1);
+  }
+  const gx = Math.min(
+    OCTA_RES - 1,
+    Math.max(0, Math.floor(((u + 1) / 2) * OCTA_RES)),
+  );
+  const gy = Math.min(
+    OCTA_RES - 1,
+    Math.max(0, Math.floor(((v + 1) / 2) * OCTA_RES)),
+  );
+  return gy * OCTA_RES + gx;
+}
+
+/**
+ * Chebyshev visibility weight for a sample at distance `dist` from a
+ * probe whose bin stored depth `mean`/`variance`. Mirrors
+ * giVisibilityWeight (gi.ts): 1 inside the mean, else
+ * (var / (var + diff^2))^2. Negative mean is the absent sentinel.
+ */
+export function octaChebyshevWeight(
+  mean: number,
+  variance: number,
+  dist: number,
+): number {
+  if (mean < 0 || dist <= mean) return 1;
+  const diff = dist - mean;
+  const cheb = variance / (variance + diff * diff);
+  return cheb * cheb;
+}
+
+/**
+ * Per-probe octahedral radiance cache. Flat Float32Array:
+ * probe * (OCTA_BINS * 5) + bin * 5 + {0,1,2: RGB, 3: mean, 4: variance}.
+ * Unwritten bins read as black radiance with absent visibility.
+ */
+export class OctahedralCache {
+  readonly probeCount: number;
+  readonly data: Float32Array;
+
+  constructor(probeCount: number) {
+    if (!Number.isInteger(probeCount) || probeCount < 1)
+      throw new Error(
+        `OctahedralCache: probeCount must be a positive integer, got ${probeCount}`,
+      );
+    if (!octaWithinBudget(probeCount))
+      throw new Error(
+        `OctahedralCache: ${probeCount} probes exceeds budget (<=${OCTA_MAX_PROBES} probes, <=${OCTA_MAX_BYTES} bytes)`,
+      );
+    this.probeCount = probeCount;
+    this.data = new Float32Array(probeCount * OCTA_BINS * OCTA_FLOATS_PER_BIN);
+    // Absent-visibility sentinel: mean = -1 everywhere by default.
+    for (let i = 3; i < this.data.length; i += OCTA_FLOATS_PER_BIN)
+      this.data[i] = -1;
+  }
+
+  private offset(probe: number, bin: number): number {
+    if (probe < 0 || probe >= this.probeCount)
+      throw new Error(
+        `OctahedralCache: probe ${probe} out of range [0, ${this.probeCount})`,
+      );
+    return (probe * OCTA_BINS + bin) * OCTA_FLOATS_PER_BIN;
+  }
+
+  /** Store RGB radiance + depth moments for `dir` at `probe`. */
+  store(
+    probe: number,
+    dir: readonly [number, number, number],
+    radiance: readonly [number, number, number],
+    mean: number,
+    variance: number,
+  ): void {
+    const o = this.offset(probe, octahedralBin(dir));
+    this.data[o] = radiance[0];
+    this.data[o + 1] = radiance[1];
+    this.data[o + 2] = radiance[2];
+    this.data[o + 3] = mean;
+    this.data[o + 4] = variance;
+  }
+
+  /**
+   * Sample radiance for `dir` at `probe`, attenuated by the
+   * Chebyshev weight at distance `dist` (distance from probe to
+   * the shading point). Returns black for unwritten bins.
+   */
+  sample(
+    probe: number,
+    dir: readonly [number, number, number],
+    dist: number,
+  ): [number, number, number] {
+    const o = this.offset(probe, octahedralBin(dir));
+    const w = octaChebyshevWeight(
+      this.data[o + 3] ?? -1,
+      this.data[o + 4] ?? 0,
+      dist,
+    );
+    return [
+      (this.data[o] ?? 0) * w,
+      (this.data[o + 1] ?? 0) * w,
+      (this.data[o + 2] ?? 0) * w,
+    ];
+  }
+}
