@@ -24,6 +24,8 @@ const params = new URLSearchParams(location.search);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 const { eye, view, vp } = fixedCameraMatrices(null);
 const canvas = document.querySelector('#gl');
+const canvasSize = /^(\d+)x(\d+)$/.exec(params.get('canvas') ?? '');
+if (canvasSize) { canvas.width = Number(canvasSize[1]); canvas.height = Number(canvasSize[2]); }
 window.__candelaProject = (x, y, z) => {
   const clip = [vp[0]*x+vp[4]*y+vp[8]*z+vp[12], vp[1]*x+vp[5]*y+vp[9]*z+vp[13], vp[2]*x+vp[6]*y+vp[10]*z+vp[14], vp[3]*x+vp[7]*y+vp[11]*z+vp[15]];
   if (clip[3] <= 0) return null;
@@ -47,7 +49,7 @@ try {
     // bounce term returns ambient to ~1 and erases contact darkening;
     // the bounce curve itself is unit-tested in gtao.test.ts.
     ...(aoOff ? {} : { gtao: { invProj: invert(proj), proj,
-      radius: GTAO_RADIUS, bias: GTAO_BIAS, intensity: GTAO_INTENSITY, multiBounce: bounce } }),
+      radius: GTAO_RADIUS, bias: GTAO_BIAS, intensity: GTAO_INTENSITY, multiBounce: bounce, halfRes: params.get('halfres') === '1' } }),
   };
   window.__candelaGTAOProof = { api, aoPass: !aoOff, aoOff, multiBounce: bounce, directions: GTAO_DIRECTIONS,
     radius: GTAO_RADIUS, intensity: GTAO_INTENSITY };
@@ -55,7 +57,9 @@ try {
   window.__candelaSample = () => renderer.sample();
   let frame = 0;
   const render = () => {
+    const t0 = performance.now();
     const stats = renderer.render(scene);
+    window.__candelaFrameMs = Math.round((performance.now() - t0) * 1000) / 1000;
     frame++;
     window.__candelaFrame = frame;
     window.__candela = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
