@@ -375,7 +375,10 @@ describe("directional sun in the GI direct term (#319 slice 2)", () => {
   it("setSun rejects NaN/Infinity directions and bad intensity", () => {
     const gi = createGIProbeGrid({ ...base, hysteresis: 0 });
     expect(() =>
-      gi.setSun({ ...sun, direction: [Number.NaN, 1, 0] as [number, number, number] }),
+      gi.setSun({
+        ...sun,
+        direction: [Number.NaN, 1, 0] as [number, number, number],
+      }),
     ).toThrow(/finite/);
     expect(() =>
       gi.setSun({
@@ -384,7 +387,9 @@ describe("directional sun in the GI direct term (#319 slice 2)", () => {
       }),
     ).toThrow(/finite/);
     expect(() => gi.setSun({ ...sun, intensity: -1 })).toThrow(/intensity/);
-    expect(() => gi.setSun({ ...sun, intensity: Number.NaN })).toThrow(/intensity/);
+    expect(() => gi.setSun({ ...sun, intensity: Number.NaN })).toThrow(
+      /intensity/,
+    );
   });
 });
 
