@@ -111,10 +111,38 @@ export function bakeSDF(
   for (let i = 0; i < 3; i++) {
     const lo = bounds.min[i];
     const hi = bounds.max[i];
-    if (lo === undefined || hi === undefined || !(hi > lo)) {
+    if (
+      lo === undefined ||
+      hi === undefined ||
+      !Number.isFinite(lo) ||
+      !Number.isFinite(hi) ||
+      !(hi > lo)
+    ) {
       throw new Error(
-        `SDF bounds must increase on every axis (axis ${i}: min ${lo} max ${hi})`,
+        `SDF bounds must be finite and increase on every axis (axis ${i}: min ${lo} max ${hi})`,
       );
+    }
+  }
+  for (const inst of instances) {
+    for (let i = 0; i < 3; i++) {
+      const h = inst.box.halfExtents[i];
+      const c = inst.box.center[i];
+      const o = inst.offset[i];
+      if (h === undefined || !Number.isFinite(h) || !(h > 0)) {
+        throw new Error(
+          `SDF instance ${inst.name} half-extents must be finite and positive (axis ${i}: ${h})`,
+        );
+      }
+      if (c === undefined || !Number.isFinite(c)) {
+        throw new Error(
+          `SDF instance ${inst.name} center must be finite (axis ${i}: ${c})`,
+        );
+      }
+      if (o === undefined || !Number.isFinite(o)) {
+        throw new Error(
+          `SDF instance ${inst.name} offset must be finite (axis ${i}: ${o})`,
+        );
+      }
     }
   }
   const extent = Math.max(
@@ -236,6 +264,9 @@ function sampleGrid(
  * baked AABB clamp to the edge voxel (documented behaviour).
  */
 export function sampleSDF(field: SDFField, point: Vec3): number {
+  if (!point.every((v) => Number.isFinite(v))) {
+    throw new Error(`sampleSDF point must be finite, got [${point}]`);
+  }
   const gx = (point[0] - field.origin[0]) / field.voxelSize - 0.5;
   const gy = (point[1] - field.origin[1]) / field.voxelSize - 0.5;
   const gz = (point[2] - field.origin[2]) / field.voxelSize - 0.5;
@@ -270,6 +301,12 @@ export function sphereTrace(
     throw new Error(
       `sphereTrace maxSteps must be an integer >= 1, got ${maxSteps}`,
     );
+  if (!Number.isFinite(maxDist) || !(maxDist > 0))
+    throw new Error(
+      `sphereTrace maxDist must be finite and positive, got ${maxDist}`,
+    );
+  if (!origin.every((v) => Number.isFinite(v)))
+    throw new Error(`sphereTrace origin must be finite, got [${origin}]`);
   if (!(len > 0) || !Number.isFinite(len)) {
     throw new Error("sphereTrace direction must be a finite non-zero vector");
   }
@@ -307,7 +344,8 @@ export function softShadow(
   k: number = 0.08,
   maxSteps: number = 64,
 ): number {
-  if (!(k > 0)) throw new Error(`softShadow k must be positive, got ${k}`);
+  if (!Number.isFinite(k) || !(k > 0))
+    throw new Error(`softShadow k must be finite and positive, got ${k}`);
   if (!Number.isInteger(maxSteps) || maxSteps < 1)
     throw new Error(
       `softShadow maxSteps must be an integer >= 1, got ${maxSteps}`,
@@ -347,7 +385,8 @@ export function aoCone(
   radius: number,
   samples: number = 16,
 ): number {
-  if (!(radius > 0)) throw new Error("aoCone radius must be positive");
+  if (!Number.isFinite(radius) || !(radius > 0))
+    throw new Error(`aoCone radius must be finite and positive, got ${radius}`);
   if (!Number.isInteger(samples) || samples < 2)
     throw new Error(`aoCone samples must be an integer >= 2, got ${samples}`);
   let open = 0;

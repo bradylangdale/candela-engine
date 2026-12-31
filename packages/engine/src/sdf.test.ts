@@ -67,6 +67,37 @@ describe("bakeSDF", () => {
     ).toThrow(/bounds/);
   });
 
+  it("rejects non-finite bounds and negative/NaN half-extents instead of baking silently", () => {
+    expect(() =>
+      bakeSDF([unitBox], { min: [Number.NaN, -4, -4], max: [4, 4, 4] }, 8),
+    ).toThrow(/bounds/);
+    expect(() =>
+      bakeSDF(
+        [unitBox],
+        { min: [-4, -4, -4], max: [Number.POSITIVE_INFINITY, 4, 4] },
+        8,
+      ),
+    ).toThrow(/bounds/);
+    const badHalf: SDFInstance = {
+      name: "bad",
+      box: { center: [0, 0, 0], halfExtents: [-1, 1, 1] },
+      offset: [0, 0, 0],
+    };
+    expect(() => bakeSDF([badHalf], bounds4, 8)).toThrow(/half-extents/);
+    const nanHalf: SDFInstance = {
+      name: "nan",
+      box: { center: [0, 0, 0], halfExtents: [Number.NaN, 1, 1] },
+      offset: [0, 0, 0],
+    };
+    expect(() => bakeSDF([nanHalf], bounds4, 8)).toThrow(/half-extents/);
+    const infCenter: SDFInstance = {
+      name: "inf",
+      box: { center: [Number.POSITIVE_INFINITY, 0, 0], halfExtents: [1, 1, 1] },
+      offset: [0, 0, 0],
+    };
+    expect(() => bakeSDF([infCenter], bounds4, 8)).toThrow(/center/);
+  });
+
   it("samples known distances exact-ish (within a voxel)", () => {
     const field = bakeSDF([unitBox], bounds4, 32);
     expect(sdfDistance(field, [2.5, 0, 0])).toBeCloseTo(1.5, 2);
@@ -80,6 +111,14 @@ describe("bakeSDF", () => {
     const field = bakeSDF([unitBox], bounds4, 16);
     expect(Number.isFinite(sdfDistance(field, [100, 0, 0]))).toBe(true);
     expect(sdfDistance(field, [100, 0, 0])).toBe(sdfDistance(field, [4, 0, 0]));
+  });
+
+  it("rejects a non-finite sample point instead of returning silent NaN", () => {
+    const field = bakeSDF([unitBox], bounds4, 16);
+    expect(() => sdfDistance(field, [Number.NaN, 0, 0])).toThrow(/finite/);
+    expect(() => sdfDistance(field, [Number.POSITIVE_INFINITY, 0, 0])).toThrow(
+      /finite/,
+    );
   });
 
   it("measures the thin-plate resolution limit instead of hiding it", () => {
@@ -126,6 +165,20 @@ describe("sphereTrace", () => {
       /direction/,
     );
   });
+
+  it("rejects non-finite or non-positive maxDist instead of marching unbounded", () => {
+    for (const maxDist of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        sphereTrace(field, [3.5, 0, 0], [-1, 0, 0], maxDist),
+      ).toThrow(/maxDist must be finite and positive/);
+    }
+  });
+
+  it("rejects a non-finite origin", () => {
+    expect(() =>
+      sphereTrace(field, [Number.NaN, 0, 0], [-1, 0, 0], 10),
+    ).toThrow(/origin must be finite/);
+  });
 });
 
 describe("softShadow", () => {
@@ -140,9 +193,9 @@ describe("softShadow", () => {
   });
 
   it("rejects a non-positive or NaN k", () => {
-    for (const k of [0, -1, Number.NaN]) {
+    for (const k of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => softShadow(field, [3.5, 2.5, 0], [3.5, 5, 0], k)).toThrow(
-        /k must be positive/,
+        /k must be finite and positive/,
       );
     }
   });
@@ -162,6 +215,14 @@ describe("aoCone", () => {
   it("is open above the surface and enclosed inside the box", () => {
     expect(aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5)).toBe(1);
     expect(aoCone(field, [0, 0.9, 0], [0, 1, 0], 0.5)).toBe(0);
+  });
+
+  it("rejects a non-finite or non-positive radius instead of returning all-open", () => {
+    for (const radius of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], radius)).toThrow(
+        /radius must be finite and positive/,
+      );
+    }
   });
 
   it("rejects samples < 2 (fibonacci divide-by-(count-1))", () => {
