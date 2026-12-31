@@ -99,6 +99,20 @@ describe("#318 octahedral radiance cache (slice 1)", () => {
     expect(cache.sample(2, [0, 0, 1], 1)).toEqual([0, 0, 0]);
   });
 
+  it("non-integer probe index throws in store and sample instead of silently no-oping", () => {
+    const cache = new OctahedralCache(2);
+    expect(() => cache.store(1.5, [1, 0, 0], [9, 9, 9], 1, 0)).toThrow(
+      /out of range/,
+    );
+    expect(() => cache.store(Number.NaN, [1, 0, 0], [9, 9, 9], 1, 0)).toThrow(
+      /out of range/,
+    );
+    expect(() => cache.sample(1.5, [1, 0, 0], 1)).toThrow(/out of range/);
+    expect(() => cache.sample(Number.NaN, [1, 0, 0], 1)).toThrow(
+      /out of range/,
+    );
+  });
+
   it("constructor rejects out-of-range probes and over-budget counts", () => {
     expect(() => new OctahedralCache(0)).toThrow(/positive/);
     expect(() => new OctahedralCache(OCTA_MAX_PROBES + 1)).toThrow(/budget/);

@@ -149,7 +149,7 @@ export class OctahedralCache {
   }
 
   private offset(probe: number, bin: number): number {
-    if (probe < 0 || probe >= this.probeCount)
+    if (!Number.isInteger(probe) || probe < 0 || probe >= this.probeCount)
       throw new Error(
         `OctahedralCache: probe ${probe} out of range [0, ${this.probeCount})`,
       );
