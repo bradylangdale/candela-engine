@@ -26,28 +26,41 @@ const served = await serveRepo();
 const base = served.base;
 const results = [];
 
+async function sampleBatch(page, count, first) {
+  // Collect `count` frame durations in one page.evaluate. One evaluate
+  // for all 300 samples outlived the CDP protocolTimeout on the CI
+  // SwiftShader runner: webgl2-ao-on takes >1.2 s/frame there (run
+  // 52911171312: 360 s cap hit on both attempts, ~7 min each), so a
+  // single 300-frame call needs >360 s. Batches of 50 keep each call
+  // well under the cap while the sample count stays 300.
+  return page.evaluate((count, first) => new Promise((resolve) => {
+    const samples = [];
+    let started = false;
+    const tick = () => {
+      if (!started) {
+        if (first && (window.__candelaFrame ?? 0) < 30) { requestAnimationFrame(tick); return; }
+        started = true;
+      }
+      samples.push(window.__candelaFrameMs);
+      if (samples.length >= count) resolve(samples);
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }), count, first);
+}
+
 async function sustainedFrameMs(page) {
   // Median render duration (window.__candelaFrameMs) over 300 frames,
   // not rAF cadence: headless Chrome caps rAF at 240Hz, hiding sub-ms
   // pass costs. The value is CPU submission time (GPU pipelined); the
   // sustained rAF rate stays at the cap in both variants, so the pass
   // adds no visible frame cost at 1920x1080 on this GPU.
-  return page.evaluate(() => new Promise((resolve) => {
-    const samples = [];
-    let started = false;
-    const tick = () => {
-      if (!started) {
-        if ((window.__candelaFrame ?? 0) < 30) { requestAnimationFrame(tick); return; }
-        started = true;
-      }
-      samples.push(window.__candelaFrameMs);
-      if (samples.length >= 300) {
-        samples.sort((a, b) => a - b);
-        resolve(samples[Math.floor(samples.length / 2)]);
-      } else requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  }));
+  const samples = [];
+  while (samples.length < 300) {
+    samples.push(...await sampleBatch(page, Math.min(50, 300 - samples.length), samples.length === 0));
+  }
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)];
 }
 
 async function measureOnce(label, launch, url, adapterFn) {
@@ -97,10 +110,9 @@ async function measure(label, launch, url, adapterFn) {
 const pageUrl = (api, ao) => `${base}/apps/web/m2-ssao-demo.html?api=${api}&canvas=1920x1080&halfres=1${ao ? '' : '&ao=off'}`;
 
 try {
-  // protocolTimeout: sustainedFrameMs collects 300 rAF samples in one
-  // page.evaluate; on SwiftShader a 1920x1080 half-res frame takes
-  // ~300 ms of raster, so 300 samples outlive the 180 s CDP default; 360 s covers 300 frames at up to ~1 s/frame
-  // (run 52906327486: Runtime.callFunctionOn timed out on both attempts).
+  // protocolTimeout is a backstop only: sustainedFrameMs now collects
+  // 50 samples per page.evaluate (see sampleBatch), so no single CDP
+  // call outlives the 180 s default even at ~1.2 s/frame on CI.
   const gpuLaunch = { executablePath: exe, headless: true, protocolTimeout: 360000, args: ['--no-sandbox', '--window-size=1920,1080', '--use-angle=d3d11', '--enable-unsafe-webgpu', '--use-webgpu-adapter=default', '--enable-features=Vulkan', '--disable-vulkan-surface'], ignoreDefaultArgs: ['--use-angle=swiftshader-webgl'] };
   const gpuAdapter = () => navigator.gpu?.requestAdapter().then((a) => a?.info ? `${a.info.vendor} ${a.info.device} (${a.info.architecture})` : 'adapter-no-info').catch(() => 'adapter-error');
   results.push(await measure('webgpu-ao-on', gpuLaunch, pageUrl('webgpu', true), gpuAdapter));
