@@ -350,6 +350,10 @@ export function softShadow(
     throw new Error(
       `softShadow maxSteps must be an integer >= 1, got ${maxSteps}`,
     );
+  if (!from.every((v) => Number.isFinite(v)))
+    throw new Error(`softShadow from must be finite, got [${from}]`);
+  if (!to.every((v) => Number.isFinite(v)))
+    throw new Error(`softShadow to must be finite, got [${to}]`);
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
   const dz = to[2] - from[2];
@@ -389,6 +393,13 @@ export function aoCone(
     throw new Error(`aoCone radius must be finite and positive, got ${radius}`);
   if (!Number.isInteger(samples) || samples < 2)
     throw new Error(`aoCone samples must be an integer >= 2, got ${samples}`);
+  if (!normal.every((v) => Number.isFinite(v)))
+    throw new Error(`aoCone normal must be finite, got [${normal}]`);
+  const normalLen = Math.hypot(normal[0], normal[1], normal[2]);
+  if (Math.abs(normalLen - 1) > 1e-6)
+    throw new Error(
+      `aoCone normal must be a unit vector, got length ${normalLen}`,
+    );
   let open = 0;
   for (const dir of fibonacciDirections(samples)) {
     // Bias the direction into the hemisphere around the normal:

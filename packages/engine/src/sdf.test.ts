@@ -200,6 +200,18 @@ describe("softShadow", () => {
     }
   });
 
+  it("rejects non-finite from/to instead of returning silent 1", () => {
+    expect(() => softShadow(field, [Number.NaN, 0, 0], [3.5, 5, 0])).toThrow(
+      /from must be finite/,
+    );
+    expect(() =>
+      softShadow(field, [3.5, 2.5, 0], [Number.POSITIVE_INFINITY, 5, 0]),
+    ).toThrow(/to must be finite/);
+    expect(() =>
+      softShadow(field, [3.5, 2.5, 0], [3.5, Number.NaN, 0]),
+    ).toThrow(/to must be finite/);
+  });
+
   it("rejects non-integer or < 1 maxSteps instead of silently returning 1", () => {
     for (const maxSteps of [0, -1, Number.NaN, 2.5, Number.POSITIVE_INFINITY]) {
       expect(() =>
@@ -223,6 +235,21 @@ describe("aoCone", () => {
         /radius must be finite and positive/,
       );
     }
+  });
+
+  it("rejects a non-finite or non-unit normal instead of returning silent 0.5625", () => {
+    expect(() => aoCone(field, [0, 1.1, 0], [Number.NaN, 1, 0], 0.5)).toThrow(
+      /normal must be finite/,
+    );
+    expect(() => aoCone(field, [0, 1.1, 0], [0, 0, 0], 0.5)).toThrow(
+      /unit vector/,
+    );
+    expect(() => aoCone(field, [0, 1.1, 0], [0, 2, 0], 0.5)).toThrow(
+      /unit vector/,
+    );
+    expect(() => aoCone(field, [0, 1.1, 0], [1, 1, 0], 0.5)).toThrow(
+      /unit vector/,
+    );
   });
 
   it("rejects samples < 2 (fibonacci divide-by-(count-1))", () => {
