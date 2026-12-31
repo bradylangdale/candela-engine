@@ -135,7 +135,19 @@ python3 scripts/build-docs.py --check
 
 # Engine gate: every demo must demo the engine
 node scripts/demo-engine-gate.mjs
+
+# Run the PR CI checks locally (mirrors .github/workflows)
+pnpm ci:local:fast   # check + docs jobs only, no browser
+pnpm ci:local        # full PR suite: browser/visual/perf gates too
+node scripts/ci-local.mjs --list        # groups and their workflows
+node scripts/ci-local.mjs --only=orbit,visual-gate
 ```
+
+`ci:local` needs Node >= 20 (CI uses 22), pnpm 10, and python3;
+the full run also needs Chrome/Chromium (`CHROME_PATH` overrides)
+and, on Linux, a Vulkan ICD (`libvulkan1` + `mesa-vulkan-drivers`)
+for the WebGPU lane. Docker/Tauri/Capacitor legs are behind
+`--all`; nightlies and deploy are not PR checks and are excluded.
 
 ## Demos
 

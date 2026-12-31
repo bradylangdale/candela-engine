@@ -23,3 +23,6 @@ apps/docs/src/components/.generated-python-bridge.js
 apps/docs/.astro/
 # #265: Sponza derivative release asset staged by scripts/sponza-check.mjs
 apps/web/sponza/
+
+# ci:local run artifacts (scripts/ci-local.mjs)
+ci-local-out/

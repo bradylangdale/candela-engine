@@ -13,7 +13,9 @@
     "docs:dev": "pnpm --filter @candela/docs dev",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "coverage": "pnpm --filter @candela/engine exec vitest run --coverage --coverage.provider=v8 --coverage.reporter=text-summary --coverage.reporter=json-summary"
+    "coverage": "pnpm --filter @candela/engine exec vitest run --coverage --coverage.provider=v8 --coverage.reporter=text-summary --coverage.reporter=json-summary",
+    "ci:local": "node scripts/ci-local.mjs",
+    "ci:local:fast": "node scripts/ci-local.mjs --fast"
   },
   "engines": {
     "node": ">=20"
