@@ -5799,8 +5799,10 @@ export function createGIProbeGrid(input) {
             return;
         }
         const len = Math.hypot(sun.direction[0], sun.direction[1], sun.direction[2]);
-        if (len < 1e-12)
-            throw new Error("setSun: direction must be non-zero");
+        if (!Number.isFinite(len) || len < 1e-12)
+            throw new Error("setSun: direction must be finite and non-zero");
+        if (!Number.isFinite(sun.intensity) || sun.intensity < 0)
+            throw new Error("setSun: intensity must be finite and non-negative");
         sunFlat.set([
             sun.direction[0] / len,
             sun.direction[1] / len,

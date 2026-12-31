@@ -371,6 +371,21 @@ describe("directional sun in the GI direct term (#319 slice 2)", () => {
       gi.setSun({ ...sun, direction: [0, 0, 0] as [number, number, number] }),
     ).toThrow(/non-zero/);
   });
+
+  it("setSun rejects NaN/Infinity directions and bad intensity", () => {
+    const gi = createGIProbeGrid({ ...base, hysteresis: 0 });
+    expect(() =>
+      gi.setSun({ ...sun, direction: [Number.NaN, 1, 0] as [number, number, number] }),
+    ).toThrow(/finite/);
+    expect(() =>
+      gi.setSun({
+        ...sun,
+        direction: [Number.POSITIVE_INFINITY, 1, 0] as [number, number, number],
+      }),
+    ).toThrow(/finite/);
+    expect(() => gi.setSun({ ...sun, intensity: -1 })).toThrow(/intensity/);
+    expect(() => gi.setSun({ ...sun, intensity: Number.NaN })).toThrow(/intensity/);
+  });
 });
 
 describe("real-time dynamic-light GI (cached-hit relighting)", () => {
