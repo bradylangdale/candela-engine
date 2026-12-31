@@ -415,6 +415,62 @@ describe("directional sun in the GI direct term (#319 slice 2)", () => {
   });
 });
 
+describe("emissive relight without refreshCapture (#319 slice 3)", () => {
+  const white: [number, number, number] = [0.85, 0.85, 0.85];
+  const floor: GIBox = {
+    min: [-2, -0.1, -2],
+    max: [2, 0, 2],
+    albedo: white,
+  };
+  // Panel hovering over the floor centre: captures as an emissive
+  // ceiling light. Box index 1 in every scene below.
+  const panel: GIBox = {
+    min: [-0.5, 1.5, -0.5],
+    max: [0.5, 1.6, 0.5],
+    albedo: white,
+    emissive: [1.6, 1.6, 1.6] as [number, number, number],
+  };
+  const base = {
+    boxes: [floor, panel],
+    origin: [-2, 0, -2] as [number, number, number],
+    spacing: [1, 1, 1] as [number, number, number],
+    dims: [4, 2, 4] as [number, number, number],
+    samples: 64,
+    bounces: 1,
+  };
+  const total = (v: [number, number, number]) => v[0] + v[1] + v[2];
+  const floorUp = (gi: ReturnType<typeof createGIProbeGrid>) =>
+    sampleGIProbeGrid(gi.grid, [0, 0.02, 0], [0, 1, 0]);
+
+  it("setEmissive relights the same grid without a capture refresh", () => {
+    const gi = createGIProbeGrid({ ...base, hysteresis: 0 });
+    const before = floorUp(gi);
+    expect(total(before)).toBeGreaterThan(0.1); // panel bleeds onto floor
+    gi.setEmissive(1, undefined);
+    gi.update(1 / 60);
+    const dark = floorUp(gi);
+    expect(total(dark)).toBeLessThan(total(before) * 0.5);
+    // Colour change: red panel tints the floor red, not just brighter.
+    gi.setEmissive(1, [2.4, 0.2, 0.2]);
+    gi.update(1 / 60);
+    const red = floorUp(gi);
+    expect(total(red)).toBeGreaterThan(total(dark));
+    expect(red[0]).toBeGreaterThan(red[1] * 1.5);
+    expect(red[0]).toBeGreaterThan(red[2] * 1.5);
+  });
+
+  it("setEmissive rejects out-of-range index and non-finite colour", () => {
+    const gi = createGIProbeGrid({ ...base, hysteresis: 0 });
+    expect(() => gi.setEmissive(-1, [1, 1, 1])).toThrow(/out of range/);
+    expect(() => gi.setEmissive(2, [1, 1, 1])).toThrow(/out of range/);
+    expect(() => gi.setEmissive(1.5, [1, 1, 1])).toThrow(/out of range/);
+    expect(() => gi.setEmissive(1, [Number.NaN, 1, 1])).toThrow(/finite/);
+    expect(() => gi.setEmissive(1, [1, Number.POSITIVE_INFINITY, 1])).toThrow(
+      /finite/,
+    );
+  });
+});
+
 describe("real-time dynamic-light GI (cached-hit relighting)", () => {
   const base = {
     boxes: CORNELL_BOXES,
