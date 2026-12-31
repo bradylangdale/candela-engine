@@ -138,6 +138,14 @@ describe("softShadow", () => {
       );
     }
   });
+
+  it("rejects non-integer or < 1 maxSteps instead of silently returning 1", () => {
+    for (const maxSteps of [0, -1, Number.NaN, 2.5, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        softShadow(field, [0, -2.5, 0], [0, 5, 0], 0.08, maxSteps),
+      ).toThrow(/maxSteps must be an integer >= 1/);
+    }
+  });
 });
 
 describe("aoCone", () => {

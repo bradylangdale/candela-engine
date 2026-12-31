@@ -304,6 +304,10 @@ export function softShadow(
   maxSteps: number = 64,
 ): number {
   if (!(k > 0)) throw new Error(`softShadow k must be positive, got ${k}`);
+  if (!Number.isInteger(maxSteps) || maxSteps < 1)
+    throw new Error(
+      `softShadow maxSteps must be an integer >= 1, got ${maxSteps}`,
+    );
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
   const dz = to[2] - from[2];
