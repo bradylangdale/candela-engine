@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import {
+  aoCone,
+  assertSDFBudget,
+  bakeSDF,
+  boxSDF,
+  SDF_BUDGET_BYTES,
+  type SDFInstance,
+  sdfBudgetReport,
+  sdfDistance,
+  softShadow,
+  sphereTrace,
+} from "./sdf";
+
+const unitBox: SDFInstance = {
+  name: "unit",
+  box: { center: [0, 0, 0], halfExtents: [1, 1, 1] },
+  offset: [0, 0, 0],
+};
+
+const bounds4 = { min: [-4, -4, -4] as const, max: [4, 4, 4] as const };
+
+describe("boxSDF", () => {
+  it("is exact outside a box", () => {
+    expect(boxSDF([2.5, 0, 0], unitBox.box)).toBeCloseTo(1.5, 10);
+    expect(boxSDF([0, 0, 0], unitBox.box)).toBe(-1);
+    expect(boxSDF([1, 0, 0], unitBox.box)).toBeCloseTo(0, 10);
+  });
+
+  it("honours instance offsets", () => {
+    const shifted: SDFInstance = { ...unitBox, offset: [10, 0, 0] };
+    const field = bakeSDF([shifted], { min: [8, -2, -2], max: [14, 2, 2] }, 16);
+    // world point [12.5, 0, 0] is 1.5 from the shifted box face (x=11)
+    expect(sdfDistance(field, [12.5, 0, 0])).toBeCloseTo(1.5, 1);
+  });
+});
+
+describe("bakeSDF", () => {
+  it("bakes 32^3 float32 within the ADR 16 MiB budget", () => {
+    const field = bakeSDF([unitBox], bounds4);
+    const report = sdfBudgetReport(field);
+    expect(report.resolution).toBe(32);
+    expect(report.voxels).toBe(32 ** 3);
+    expect(report.bytes).toBe(32 ** 3 * 4);
+    expect(report.budgetBytes).toBe(SDF_BUDGET_BYTES);
+    expect(report.withinBudget).toBe(true);
+    expect(() => assertSDFBudget(field)).not.toThrow();
+  });
+
+  it("is deterministic: identical inputs bake byte-identical data", () => {
+    const a = bakeSDF([unitBox], bounds4, 16);
+    const b = bakeSDF([unitBox], bounds4, 16);
+    expect(a.data.length).toBe(b.data.length);
+    for (let i = 0; i < a.data.length; i++) {
+      expect(a.data[i]).toBe(b.data[i]);
+    }
+  });
+
+  it("rejects degenerate bounds and resolutions", () => {
+    expect(() => bakeSDF([unitBox], bounds4, 1)).toThrow(/resolution/);
+    expect(() =>
+      bakeSDF([unitBox], { min: [0, 0, 0], max: [0, 1, 1] }, 8),
+    ).toThrow(/bounds/);
+  });
+
+  it("samples known distances exact-ish (within a voxel)", () => {
+    const field = bakeSDF([unitBox], bounds4, 32);
+    expect(sdfDistance(field, [2.5, 0, 0])).toBeCloseTo(1.5, 2);
+    expect(sdfDistance(field, [3.5, 0, 0])).toBeCloseTo(2.5, 2);
+    const inside = sdfDistance(field, [0, 0, 0]);
+    expect(inside).toBeLessThan(-0.7);
+    expect(inside).toBeGreaterThan(-1.3);
+  });
+
+  it("clamps samples outside the AABB to the edge voxel, finitely", () => {
+    const field = bakeSDF([unitBox], bounds4, 16);
+    expect(Number.isFinite(sdfDistance(field, [100, 0, 0]))).toBe(true);
+    expect(sdfDistance(field, [100, 0, 0])).toBe(sdfDistance(field, [4, 0, 0]));
+  });
+
+  it("measures the thin-plate resolution limit instead of hiding it", () => {
+    const plate: SDFInstance = {
+      name: "plate",
+      box: { center: [0, 0, 0], halfExtents: [1, 0.04, 1] },
+      offset: [0, 0, 0],
+    };
+    const bounds2 = { min: [-2, -2, -2] as const, max: [2, 2, 2] as const };
+    // 64^3: voxel 0.0625 > thickness 0.08? No — voxel centres at
+    // ±0.03125 fall inside the plate (|y| < 0.04), so the plate is seen.
+    const fine = bakeSDF([plate], bounds2, 64);
+    expect(sdfDistance(fine, [0, 0, 0])).toBeLessThan(0);
+    // 32^3: voxel 0.125, nearest centres at ±0.0625 miss the plate.
+    const coarse = bakeSDF([plate], bounds2, 32);
+    expect(sdfDistance(coarse, [0, 0, 0])).toBeGreaterThan(0);
+  });
+});
+
+describe("sphereTrace", () => {
+  const field = bakeSDF([unitBox], bounds4, 32);
+
+  it("hits the box face from outside", () => {
+    const hit = sphereTrace(field, [3.5, 0, 0], [-1, 0, 0], 10);
+    expect(hit.distance).toBeGreaterThan(2.2);
+    expect(hit.distance).toBeLessThan(2.8);
+  });
+
+  it("misses away from geometry and past maxDist", () => {
+    expect(sphereTrace(field, [3.5, 0, 0], [1, 0, 0], 10).distance).toBe(-1);
+    expect(sphereTrace(field, [3.5, 0, 0], [-1, 0, 0], 1).distance).toBe(-1);
+  });
+
+  it("rejects a zero direction", () => {
+    expect(() => sphereTrace(field, [3.5, 0, 0], [0, 0, 0], 10)).toThrow(
+      /direction/,
+    );
+  });
+});
+
+describe("softShadow", () => {
+  const field = bakeSDF([unitBox], bounds4, 32);
+
+  it("returns ~0 when the light path crosses the box", () => {
+    expect(softShadow(field, [0, -2.5, 0], [0, 5, 0])).toBeLessThan(0.1);
+  });
+
+  it("returns ~1 in open space", () => {
+    expect(softShadow(field, [3.5, 2.5, 0], [3.5, 5, 0])).toBeGreaterThan(0.9);
+  });
+});
+
+describe("aoCone", () => {
+  const field = bakeSDF([unitBox], bounds4, 32);
+
+  it("is open above the surface and enclosed inside the box", () => {
+    expect(aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5)).toBe(1);
+    expect(aoCone(field, [0, 0.9, 0], [0, 1, 0], 0.5)).toBe(0);
+  });
+});

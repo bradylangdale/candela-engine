@@ -25,6 +25,7 @@ export * from "./primitives";
 export * from "./probes";
 export * from "./proxies";
 export * from "./renderer";
+export * from "./sdf";
 // scene-helpers.ts is the demo-artifact surface (apps/web/engine.js);
 // not re-exported here — several names intentionally shadow the typed
 // engine modules they were mirrored from (#204 tracks deduping them).
