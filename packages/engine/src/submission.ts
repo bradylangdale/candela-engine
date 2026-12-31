@@ -38,6 +38,7 @@ import {
   resolvePointShadow,
 } from "./submission-uniforms";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
+import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math";
 
 export {
   modelDeterminantSign,
@@ -464,16 +465,16 @@ export function pointShadowFaceVPs(
   far: number,
   remapDepth: boolean,
 ): Float32Array[] {
-  const proj = matPerspective(Math.PI / 2, 1, near, far);
+  const proj = mat4Perspective(Math.PI / 2, 1, near, far);
   if (remapDepth) {
     // z' = 0.5*z + 0.5*w (row 2 of the projection).
-    proj[10] = proj[10] * 0.5 + proj[11] * 0.5;
-    proj[14] = proj[14] * 0.5 + proj[15] * 0.5;
+    proj[10] = proj[10]! * 0.5 + proj[11]! * 0.5;
+    proj[14] = proj[14]! * 0.5 + proj[15]! * 0.5;
   }
   return POINT_SHADOW_FACES.map(({ dir, up }) =>
-    matMul(
+    mat4Multiply(
       proj,
-      matLookAt(
+      mat4LookAt(
         [position[0], position[1], position[2]],
         [position[0] + dir[0], position[1] + dir[1], position[2] + dir[2]],
         [up[0], up[1], up[2]],
@@ -686,64 +687,6 @@ export async function probeWebGPU(): Promise<any> {
  * demo page into the engine (#204).
  */
 
-function matMul(a: any, b: any): any {
-  const o = new Float32Array(16);
-  for (let c = 0; c < 4; c++)
-    for (let r = 0; r < 4; r++) {
-      let v = 0;
-      for (let k = 0; k < 4; k++) v += a[k * 4 + r] * b[c * 4 + k];
-      o[c * 4 + r] = v;
-    }
-  return o;
-}
-function matLookAt(eye: number[], target: number[], up: number[]): any {
-  const sub = (a: number[], b: number[]) => a.map((v, i) => v - b[i]!);
-  const norm = (v: number[]) => {
-    const l = Math.hypot(...v);
-    return v.map((x) => x / l);
-  };
-  const f = norm(sub(target, eye));
-  const r = norm([
-    f[1]! * up[2]! - f[2]! * up[1]!,
-    f[2]! * up[0]! - f[0]! * up[2]!,
-    f[0]! * up[1]! - f[1]! * up[0]!,
-  ]);
-  const u = [
-    r[1]! * f[2]! - r[2]! * f[1]!,
-    r[2]! * f[0]! - r[0]! * f[2]!,
-    r[0]! * f[1]! - r[1]! * f[0]!,
-  ];
-  const m = new Float32Array(16);
-  m[0] = r[0]!;
-  m[4] = r[1]!;
-  m[8] = r[2]!;
-  m[1] = u[0]!;
-  m[5] = u[1]!;
-  m[9] = u[2]!;
-  m[2] = -f[0]!;
-  m[6] = -f[1]!;
-  m[10] = -f[2]!;
-  m[12] = -(r[0]! * eye[0]! + r[1]! * eye[1]! + r[2]! * eye[2]!);
-  m[13] = -(u[0]! * eye[0]! + u[1]! * eye[1]! + u[2]! * eye[2]!);
-  m[14] = f[0]! * eye[0]! + f[1]! * eye[1]! + f[2]! * eye[2]!;
-  m[15] = 1;
-  return m;
-}
-function matPerspective(
-  fovY: number,
-  aspect: number,
-  near: number,
-  far: number,
-): any {
-  const f = 1 / Math.tan(fovY / 2);
-  const m = new Float32Array(16);
-  m[0] = f / aspect;
-  m[5] = f;
-  m[10] = (far + near) / (near - far);
-  m[11] = -1;
-  m[14] = (2 * far * near) / (near - far);
-  return m;
-}
 function boxPositions(h: number): { data: Float32Array; indices: Uint16Array } {
   const faces: [number[], number[][]][] = [
     [
@@ -890,14 +833,14 @@ export async function webgpuShadowProof(): Promise<any> {
       for (const i of [1, 5, 9, 13]) o[i] = -o[i];
       return o;
     };
-    const shadowVP = matMul(
+    const shadowVP = mat4Multiply(
       orthoLocal(-5, 5, -5, 5, 0.1, 20),
-      matLookAt([4, 6, 4], [0, 0, 0], [0, 1, 0]),
+      mat4LookAt([4, 6, 4], [0, 0, 0], [0, 1, 0]),
     );
     const viewProj = flipY(
-      matMul(
-        matPerspective(Math.PI / 3, W / H, 0.1, 100),
-        matLookAt([0, 4.5, 7], [0, 0, 0], [0, 1, 0]),
+      mat4Multiply(
+        mat4Perspective(Math.PI / 3, W / H, 0.1, 100),
+        mat4LookAt([0, 4.5, 7], [0, 0, 0], [0, 1, 0]),
       ),
     );
     // Positions-only cube (cubeGeometry from shared.js is interleaved

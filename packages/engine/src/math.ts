@@ -144,6 +144,49 @@ export function mat4Perspective(
   return m;
 }
 
+/**
+ * View matrix looking from `eye` toward `target` with `up` as the
+ * approximate up direction. Right-handed, column-major: the camera
+ * looks down -Z, the right axis is column 0 and up is column 1.
+ * `up` must not be parallel to the view direction.
+ */
+export function mat4LookAt(
+  eye: Vec3,
+  target: Vec3,
+  up: Vec3,
+): Mat4 {
+  const f = vec3Normalize([
+    target[0] - eye[0],
+    target[1] - eye[1],
+    target[2] - eye[2],
+  ]);
+  const r = vec3Normalize([
+    f[1] * up[2] - f[2] * up[1],
+    f[2] * up[0] - f[0] * up[2],
+    f[0] * up[1] - f[1] * up[0],
+  ]);
+  const u = [
+    r[1] * f[2] - r[2] * f[1],
+    r[2] * f[0] - r[0] * f[2],
+    r[0] * f[1] - r[1] * f[0],
+  ] as MutableVec3;
+  const m = new Float32Array(16);
+  m[0] = r[0];
+  m[4] = r[1];
+  m[8] = r[2];
+  m[1] = u[0];
+  m[5] = u[1];
+  m[9] = u[2];
+  m[2] = -f[0];
+  m[6] = -f[1];
+  m[10] = -f[2];
+  m[12] = -(r[0] * eye[0] + r[1] * eye[1] + r[2] * eye[2]);
+  m[13] = -(u[0] * eye[0] + u[1] * eye[1] + u[2] * eye[2]);
+  m[14] = f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2];
+  m[15] = 1;
+  return m;
+}
+
 /** Transform a point (w = 1). Throws if the result is at infinity (w = 0). */
 export function transformPoint(m: Mat4, p: Vec3): MutableVec3 {
   const x = p[0];
