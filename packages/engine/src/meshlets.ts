@@ -432,7 +432,12 @@ export function planDrawBatches(
   cut: readonly DagNode[],
   meshlets: readonly Meshlet[],
 ): DrawBatchPlan {
-  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const byId = new Map<string, DagNode>();
+  for (const n of nodes) {
+    if (byId.has(n.id))
+      throw new Error(`planDrawBatches: duplicate node id ${n.id}`);
+    byId.set(n.id, n);
+  }
   const meshletById = new Map(meshlets.map((m) => [m.id, m]));
   const seenMeshletIds = new Set<string>();
   for (const m of meshlets) {
@@ -443,7 +448,10 @@ export function planDrawBatches(
   const seenLeaves = new Set<string>();
   const batchesByMaterial = new Map<string, DrawBatch>();
   let drawnTriangles = 0;
+  const onStack = new Set<string>();
   const collect = (node: DagNode): string[] => {
+    if (onStack.has(node.id))
+      throw new Error(`planDrawBatches: cycle at node ${node.id}`);
     if (node.children.length === 0) {
       if (!node.meshletId)
         throw new Error(
@@ -451,32 +459,27 @@ export function planDrawBatches(
         );
       return [node.meshletId];
     }
-    const out: string[] = [];
-    for (const childId of node.children) {
-      const child = byId.get(childId);
-      if (!child)
-        throw new Error(
-          `planDrawBatches: child ${childId} of node ${node.id} not in nodes`,
-        );
-      out.push(...collect(child));
+    onStack.add(node.id);
+    try {
+      const out: string[] = [];
+      for (const childId of node.children) {
+        const child = byId.get(childId);
+        if (!child)
+          throw new Error(
+            `planDrawBatches: child ${childId} of node ${node.id} not in nodes`,
+          );
+        out.push(...collect(child));
+      }
+      return out;
+    } finally {
+      onStack.delete(node.id);
     }
-    return out;
   };
   for (const node of cut) {
-    if (!byId.has(node.id))
+    const resolved = byId.get(node.id);
+    if (!resolved)
       throw new Error(`planDrawBatches: cut node ${node.id} not in nodes`);
-    const leafIds = collect(node);
-    let batch = batchesByMaterial.get(node.materialId);
-    if (!batch) {
-      batch = {
-        materialId: node.materialId,
-        nodeIds: [],
-        meshletIds: [],
-        triangleTotal: 0,
-      };
-      batchesByMaterial.set(node.materialId, batch);
-    }
-    batch.nodeIds.push(node.id);
+    const leafIds = collect(resolved);
     for (const leafId of leafIds) {
       if (seenLeaves.has(leafId))
         throw new Error(`planDrawBatches: leaf ${leafId} covered twice`);
@@ -486,6 +489,17 @@ export function planDrawBatches(
         throw new Error(
           `planDrawBatches: leaf meshlet ${leafId} not in meshlets`,
         );
+      let batch = batchesByMaterial.get(meshlet.materialId);
+      if (!batch) {
+        batch = {
+          materialId: meshlet.materialId,
+          nodeIds: [],
+          meshletIds: [],
+          triangleTotal: 0,
+        };
+        batchesByMaterial.set(meshlet.materialId, batch);
+      }
+      if (!batch.nodeIds.includes(node.id)) batch.nodeIds.push(node.id);
       batch.meshletIds.push(leafId);
       batch.triangleTotal += meshlet.triCount;
       drawnTriangles += meshlet.triCount;

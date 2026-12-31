@@ -20,6 +20,7 @@ import {
   selectCut,
   simplifyMeshlet,
   validateDag,
+  type DagNode,
 } from "./meshlets";
 
 /** Flat XY grid of quads (two tris each), normals +Z. */
@@ -381,18 +382,89 @@ describe("planDrawBatches", () => {
 
   it("rejects a dangling child id, a null-meshlet leaf, and duplicate meshlet ids", () => {
     const { meshlets, nodes } = build();
-    const badRoot = { ...nodes[0]!, children: ["n-ghost"] };
-    expect(() => planDrawBatches(nodes, [badRoot], meshlets)).toThrow(
+    const badNodes = nodes.map((n) =>
+      n.id === nodes[0]!.id ? { ...n, children: ["n-ghost"] } : n,
+    );
+    expect(() => planDrawBatches(badNodes, [badNodes[0]!], meshlets)).toThrow(
       /child n-ghost of node .* not in nodes/,
     );
     const leaf = nodes.find((n) => n.children.length === 0)!;
-    const emptyLeaf = { ...leaf, meshletId: null };
-    expect(() => planDrawBatches(nodes, [emptyLeaf], meshlets)).toThrow(
-      /leaf node .* has no meshletId/,
+    const emptyNodes = nodes.map((n) =>
+      n.id === leaf.id ? { ...n, meshletId: null } : n,
     );
+    expect(() =>
+      planDrawBatches(
+        emptyNodes,
+        [emptyNodes.find((n) => n.id === leaf.id)!],
+        meshlets,
+      ),
+    ).toThrow(/leaf node .* has no meshletId/);
     const dupMeshlets = [...meshlets, meshlets[0]!];
     expect(() => planDrawBatches(nodes, [leaf], dupMeshlets)).toThrow(
       /duplicate meshlet id/,
+    );
+  });
+
+  it("groups a mixed-material parent by leaf meshlet material", () => {
+    const { positions, indices } = gridMesh(6, 6);
+    const meshlets = partitionMeshlets(
+      positions,
+      [
+        { materialId: "flat", indices: indices.slice(0, 24) },
+        { materialId: "other", indices: indices.slice(24) },
+      ],
+      { maxTriangles: 8 },
+    );
+    const nodes = buildDag(meshlets);
+    const flatLeaf = nodes.find(
+      (n) => n.children.length === 0 && n.materialId === "flat",
+    )!;
+    const otherLeaf = nodes.find(
+      (n) => n.children.length === 0 && n.materialId === "other",
+    )!;
+    const mixed: DagNode = {
+      id: "mixed-root",
+      materialId: "flat",
+      children: [flatLeaf.id, otherLeaf.id],
+      meshletId: null,
+      bounds: flatLeaf.bounds,
+      sphere: flatLeaf.sphere,
+      error: 0,
+    };
+    const allNodes = [...nodes, mixed];
+    const plan = planDrawBatches(allNodes, [mixed], meshlets);
+    expect(plan.batches.map((b) => b.materialId)).toEqual(["flat", "other"]);
+    expect(plan.batches[0]!.meshletIds).toEqual([flatLeaf.meshletId]);
+    expect(plan.batches[1]!.meshletIds).toEqual([otherLeaf.meshletId]);
+    expect(plan.batches[0]!.nodeIds).toEqual(["mixed-root"]);
+    expect(plan.batches[1]!.nodeIds).toEqual(["mixed-root"]);
+    expect(plan.coveredLeafCount).toBe(2);
+    expect(plan.drawnTriangles).toBe(
+      meshlets.find((m) => m.id === flatLeaf.meshletId)!.triCount +
+        meshlets.find((m) => m.id === otherLeaf.meshletId)!.triCount,
+    );
+  });
+
+  it("rejects a cycle and duplicate node ids", () => {
+    const { meshlets, nodes } = build();
+    const leaf = nodes.find((n) => n.children.length === 0)!;
+    const a: DagNode = {
+      ...leaf,
+      id: "cyc-a",
+      children: ["cyc-b"],
+      meshletId: null,
+    };
+    const b: DagNode = {
+      ...leaf,
+      id: "cyc-b",
+      children: ["cyc-a"],
+      meshletId: null,
+    };
+    expect(() => planDrawBatches([...nodes, a, b], [a], meshlets)).toThrow(
+      /cycle at node cyc-a/,
+    );
+    expect(() => planDrawBatches([...nodes, leaf], [leaf], meshlets)).toThrow(
+      /duplicate node id/,
     );
   });
 });
