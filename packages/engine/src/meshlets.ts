@@ -551,6 +551,7 @@ export interface WebGPUIndirectSubmission {
   indirectArgs: WebGPUIndirectArgs[];
 }
 
+/** Lane submission for one draw batch: WebGL2 ranges or WebGPU indirect args. */
 export type DrawSubmission = WebGL2DrawSubmission | WebGPUIndirectSubmission;
 
 /**
