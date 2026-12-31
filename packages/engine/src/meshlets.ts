@@ -516,6 +516,122 @@ export function planDrawBatches(
   };
 }
 
+/** One drawable index range: `count` indices starting at index offset `first`. */
+export interface DrawRange {
+  materialId: string;
+  /** Index offset into the material's index buffer (`triStart * 3`). */
+  first: number;
+  /** Index count (`triangleCount * 3`); always a multiple of 3. */
+  count: number;
+  triangleCount: number;
+}
+
+/** WebGL2 submission for one batch: one drawElements per range, or one
+ *  `WEBGL_multi_draw` call when `multiDraw` is set (byte offsets are
+ *  `first * indexSize`, left to the caller). */
+export interface WebGL2DrawSubmission {
+  lane: "webgl2";
+  materialId: string;
+  draws: DrawRange[];
+  multiDraw: boolean;
+}
+
+/** One `drawIndexedIndirect` argument block (WebGPU). */
+export interface WebGPUIndirectArgs {
+  count: number;
+  instanceCount: number;
+  first: number;
+  baseVertex: number;
+}
+
+/** WebGPU submission for one batch: one indirect-args block per range. */
+export interface WebGPUIndirectSubmission {
+  lane: "webgpu";
+  materialId: string;
+  indirectArgs: WebGPUIndirectArgs[];
+}
+
+export type DrawSubmission = WebGL2DrawSubmission | WebGPUIndirectSubmission;
+
+/**
+ * Turn a `planDrawBatches` plan into lane submissions (#320 slice 5).
+ * Each batch's meshlets are resolved to index ranges, sorted by
+ * `triStart`, and coalesced only where ranges are adjacent — a gap
+ * (meshlet not in the cut) stays a separate draw, never a merged span
+ * that would draw triangles the cut excluded. One submission per
+ * batch, in plan order; `drawCalls` from the plan is preserved by
+ * construction (one WebGL2 multi-draw / one WebGPU batch per batch).
+ * Throws on a batch meshlet missing from `meshlets`, on a duplicate
+ * meshlet across batches, or on a non-positive / non-integer range.
+ */
+export function planDrawSubmissions(
+  plan: DrawBatchPlan,
+  meshlets: readonly Meshlet[],
+  lane: "webgl2" | "webgpu",
+  opts: { multiDraw?: boolean } = {},
+): DrawSubmission[] {
+  const byId = new Map(meshlets.map((m) => [m.id, m]));
+  const seen = new Set<string>();
+  const out: DrawSubmission[] = [];
+  for (const batch of plan.batches) {
+    const ranges: DrawRange[] = [];
+    const sorted: Meshlet[] = [];
+    for (const id of batch.meshletIds) {
+      if (seen.has(id))
+        throw new Error(`planDrawSubmissions: meshlet ${id} in two batches`);
+      seen.add(id);
+      const meshlet = byId.get(id);
+      if (!meshlet)
+        throw new Error(`planDrawSubmissions: meshlet ${id} not in meshlets`);
+      if (!Number.isInteger(meshlet.triStart) || meshlet.triStart < 0)
+        throw new Error(
+          `planDrawSubmissions: meshlet ${id} has bad triStart ${meshlet.triStart}`,
+        );
+      if (!Number.isInteger(meshlet.triCount) || meshlet.triCount <= 0)
+        throw new Error(
+          `planDrawSubmissions: meshlet ${id} has bad triCount ${meshlet.triCount}`,
+        );
+      sorted.push(meshlet);
+    }
+    sorted.sort((a, b) => a.triStart - b.triStart);
+    for (const m of sorted) {
+      const first = m.triStart * 3;
+      const last = ranges[ranges.length - 1];
+      if (last && last.first + last.count === first) {
+        last.count += m.triCount * 3;
+        last.triangleCount += m.triCount;
+      } else {
+        ranges.push({
+          materialId: batch.materialId,
+          first,
+          count: m.triCount * 3,
+          triangleCount: m.triCount,
+        });
+      }
+    }
+    if (lane === "webgl2") {
+      out.push({
+        lane: "webgl2",
+        materialId: batch.materialId,
+        draws: ranges,
+        multiDraw: opts.multiDraw ?? false,
+      });
+    } else {
+      out.push({
+        lane: "webgpu",
+        materialId: batch.materialId,
+        indirectArgs: ranges.map((r) => ({
+          count: r.count,
+          instanceCount: 1,
+          first: r.first,
+          baseVertex: 0,
+        })),
+      });
+    }
+  }
+  return out;
+}
+
 /** Triangle-count distribution over meshlets (builder report, ADR §4.1). */
 export function meshletReport(
   meshlets: readonly Meshlet[],

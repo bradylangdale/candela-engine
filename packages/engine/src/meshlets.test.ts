@@ -18,6 +18,7 @@ import {
   parsePagedAsset,
   partitionMeshlets,
   planDrawBatches,
+  planDrawSubmissions,
   selectCut,
   simplifyMeshlet,
   validateDag,
@@ -466,6 +467,140 @@ describe("planDrawBatches", () => {
     expect(() => planDrawBatches([...nodes, leaf], [leaf], meshlets)).toThrow(
       /duplicate node id/,
     );
+  });
+});
+
+describe("planDrawSubmissions", () => {
+  const fovY = Math.PI / 3;
+  function frustumFor(cameraZ: number) {
+    const view = mat4Translation([0, 0, -cameraZ]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    return frustumFromMatrix(mat4Multiply(proj, view));
+  }
+  function build() {
+    const { positions, indices } = gridMesh(6, 6);
+    const meshlets = partitionMeshlets(
+      positions,
+      [{ materialId: "flat", indices }],
+      { maxTriangles: 8 },
+    );
+    return { meshlets, nodes: buildDag(meshlets) };
+  }
+  const at = {
+    cameraPosition: [0, 0, 10] as Vec3,
+    fovY,
+    viewportHeight: 480,
+  };
+
+  it("coalesces a full cut into one WebGL2 range covering the source", () => {
+    const { meshlets, nodes } = build();
+    const cut = selectCut(nodes, frustumFor(10), {
+      ...at,
+      errorThresholdPx: 1e9,
+    });
+    const plan = planDrawBatches(nodes, cut, meshlets);
+    const subs = planDrawSubmissions(plan, meshlets, "webgl2");
+    expect(subs).toHaveLength(1);
+    const sub = subs[0]!;
+    expect(sub.lane).toBe("webgl2");
+    if (sub.lane !== "webgl2") throw new Error("expected webgl2");
+    expect(sub.multiDraw).toBe(false);
+    const draws = sub.draws;
+    expect(draws).toEqual([
+      {
+        materialId: "flat",
+        first: 0,
+        count: TRI_COUNT(6, 6) * 3,
+        triangleCount: TRI_COUNT(6, 6),
+      },
+    ]);
+  });
+
+  it("keeps a gap as separate ranges, never merging across an excluded meshlet", () => {
+    const { meshlets } = build();
+    const plan = {
+      batches: [
+        {
+          materialId: "flat",
+          nodeIds: ["n-a", "n-c"],
+          meshletIds: [meshlets[0]!.id, meshlets[2]!.id],
+          triangleTotal: meshlets[0]!.triCount + meshlets[2]!.triCount,
+        },
+      ],
+      drawCalls: 1,
+      drawnTriangles: meshlets[0]!.triCount + meshlets[2]!.triCount,
+      sourceTriangles: meshlets.reduce((s, m) => s + m.triCount, 0),
+      coveredLeafCount: 2,
+      leafCount: meshlets.length,
+    };
+    const subs = planDrawSubmissions(plan, meshlets, "webgl2", {
+      multiDraw: true,
+    });
+    const sub = subs[0]!;
+    expect(sub.lane).toBe("webgl2");
+    if (sub.lane !== "webgl2") throw new Error("expected webgl2");
+    expect(sub.multiDraw).toBe(true);
+    const draws = sub.draws;
+    expect(draws).toHaveLength(2);
+    expect(draws[0]).toEqual({
+      materialId: "flat",
+      first: meshlets[0]!.triStart * 3,
+      count: meshlets[0]!.triCount * 3,
+      triangleCount: meshlets[0]!.triCount,
+    });
+    expect(draws[1]!.first).toBe(meshlets[2]!.triStart * 3);
+    expect(draws[1]!.count).toBe(meshlets[2]!.triCount * 3);
+  });
+
+  it("emits one WebGPU indirect-args block per range, first = triStart*3", () => {
+    const { meshlets, nodes } = build();
+    const cut = selectCut(nodes, frustumFor(10), {
+      ...at,
+      errorThresholdPx: 1e9,
+    });
+    const plan = planDrawBatches(nodes, cut, meshlets);
+    const subs = planDrawSubmissions(plan, meshlets, "webgpu");
+    expect(subs).toHaveLength(1);
+    const sub = subs[0]!;
+    expect(sub.lane).toBe("webgpu");
+    if (sub.lane !== "webgpu") throw new Error("expected webgpu");
+    const args = sub.indirectArgs;
+    expect(args).toEqual([
+      { count: TRI_COUNT(6, 6) * 3, instanceCount: 1, first: 0, baseVertex: 0 },
+    ]);
+  });
+
+  it("rejects unknown, duplicated, and zero-count meshlets", () => {
+    const { meshlets } = build();
+    const base = {
+      drawCalls: 1,
+      drawnTriangles: 0,
+      sourceTriangles: 0,
+      coveredLeafCount: 0,
+      leafCount: meshlets.length,
+    };
+    const mk = (meshletIds: string[]) => ({
+      ...base,
+      batches: [
+        { materialId: "flat", nodeIds: [], meshletIds, triangleTotal: 0 },
+      ],
+    });
+    expect(() =>
+      planDrawSubmissions(mk(["m-ghost"]), meshlets, "webgl2"),
+    ).toThrow(/meshlet m-ghost not in meshlets/);
+    expect(() =>
+      planDrawSubmissions(
+        mk([meshlets[0]!.id, meshlets[0]!.id]),
+        meshlets,
+        "webgl2",
+      ),
+    ).toThrow(/in two batches/);
+    const zeroed = meshlets.map((m, i) =>
+      i === 0 ? { ...m, triCount: 0 } : m,
+    );
+    expect(() =>
+      planDrawSubmissions(mk([meshlets[0]!.id]), zeroed, "webgl2"),
+    ).toThrow(/bad triCount/);
   });
 });
 
