@@ -14,6 +14,13 @@ import {
   type DagNode,
   dagRoots,
   decodeQuantizedAabb,
+  drawSubmissionReport,
+  encodeIndirectArgs,
+  executeWebGL2Submissions,
+  executeWebGPUSubmissions,
+  GL_TRIANGLES,
+  GL_UNSIGNED_INT,
+  GL_UNSIGNED_SHORT,
   meshletReport,
   parsePagedAsset,
   partitionMeshlets,
@@ -601,6 +608,220 @@ describe("planDrawSubmissions", () => {
     expect(() =>
       planDrawSubmissions(mk([meshlets[0]!.id]), zeroed, "webgl2"),
     ).toThrow(/bad triCount/);
+  });
+});
+
+describe("draw submission executors (#320 follow-on)", () => {
+  const build = () => {
+    const { positions, indices } = gridMesh(6, 6);
+    return partitionMeshlets(positions, [{ materialId: "flat", indices }], {
+      maxTriangles: 8,
+    });
+  };
+  const fullPlan = (meshlets: ReturnType<typeof build>) => ({
+    batches: [
+      {
+        materialId: "flat",
+        nodeIds: [],
+        meshletIds: meshlets.map((m) => m.id),
+        triangleTotal: meshlets.reduce((s, m) => s + m.triCount, 0),
+      },
+    ],
+    drawCalls: 1,
+    drawnTriangles: meshlets.reduce((s, m) => s + m.triCount, 0),
+    sourceTriangles: meshlets.reduce((s, m) => s + m.triCount, 0),
+    coveredLeafCount: meshlets.length,
+    leafCount: meshlets.length,
+  });
+  const gapPlan = (meshlets: ReturnType<typeof build>) => ({
+    ...fullPlan(meshlets),
+    batches: [
+      {
+        materialId: "flat",
+        nodeIds: ["n-a", "n-c"],
+        meshletIds: [meshlets[0]!.id, meshlets[2]!.id],
+        triangleTotal: meshlets[0]!.triCount + meshlets[2]!.triCount,
+      },
+    ],
+    drawnTriangles: meshlets[0]!.triCount + meshlets[2]!.triCount,
+    coveredLeafCount: 2,
+  });
+
+  it("executes a full WebGL2 cut as one drawElements at byte offset 0", () => {
+    const meshlets = build();
+    const subs = planDrawSubmissions(fullPlan(meshlets), meshlets, "webgl2");
+    const calls: [number, number, number, number][] = [];
+    const gl = {
+      drawElements: (
+        mode: number,
+        count: number,
+        type: number,
+        offset: number,
+      ) => calls.push([mode, count, type, offset]),
+    };
+    expect(executeWebGL2Submissions(subs, gl)).toBe(1);
+    expect(calls).toEqual([
+      [GL_TRIANGLES, TRI_COUNT(6, 6) * 3, GL_UNSIGNED_SHORT, 0],
+    ]);
+  });
+
+  it("keeps a gap as separate drawElements with first*indexSize offsets", () => {
+    const meshlets = build();
+    const subs = planDrawSubmissions(gapPlan(meshlets), meshlets, "webgl2");
+    const calls: [number, number, number, number][] = [];
+    const gl = {
+      drawElements: (
+        mode: number,
+        count: number,
+        type: number,
+        offset: number,
+      ) => calls.push([mode, count, type, offset]),
+    };
+    expect(
+      executeWebGL2Submissions(subs, gl, {
+        indexSize: 4,
+        indexType: GL_UNSIGNED_INT,
+      }),
+    ).toBe(2);
+    expect(calls).toEqual([
+      [
+        GL_TRIANGLES,
+        meshlets[0]!.triCount * 3,
+        GL_UNSIGNED_INT,
+        meshlets[0]!.triStart * 12,
+      ],
+      [
+        GL_TRIANGLES,
+        meshlets[2]!.triCount * 3,
+        GL_UNSIGNED_INT,
+        meshlets[2]!.triStart * 12,
+      ],
+    ]);
+  });
+
+  it("multi-draw collapses a submission to one call when the extension is present", () => {
+    const meshlets = build();
+    const subs = planDrawSubmissions(gapPlan(meshlets), meshlets, "webgl2", {
+      multiDraw: true,
+    });
+    const multi: [number, number, Int32Array, Int32Array, number][] = [];
+    let singles = 0;
+    const gl = {
+      drawElements: () => singles++,
+      multiDrawElementsANGLE: (
+        mode: number,
+        type: number,
+        offsets: Int32Array,
+        counts: Int32Array,
+        drawcount: number,
+      ) => multi.push([mode, type, offsets, counts, drawcount]),
+    };
+    expect(executeWebGL2Submissions(subs, gl)).toBe(1);
+    expect(singles).toBe(0);
+    expect(multi).toHaveLength(1);
+    expect(multi[0]![0]).toBe(GL_TRIANGLES);
+    expect(multi[0]![1]).toBe(GL_UNSIGNED_SHORT);
+    expect([...multi[0]![2]]).toEqual([
+      meshlets[0]!.triStart * 6,
+      meshlets[2]!.triStart * 6,
+    ]);
+    expect([...multi[0]![3]]).toEqual([
+      meshlets[0]!.triCount * 3,
+      meshlets[2]!.triCount * 3,
+    ]);
+    expect(multi[0]![4]).toBe(2);
+  });
+
+  it("multi-draw falls back to per-range drawElements without the extension", () => {
+    const meshlets = build();
+    const subs = planDrawSubmissions(gapPlan(meshlets), meshlets, "webgl2", {
+      multiDraw: true,
+    });
+    let singles = 0;
+    const gl = { drawElements: () => singles++ };
+    expect(executeWebGL2Submissions(subs, gl)).toBe(2);
+    expect(singles).toBe(2);
+  });
+
+  it("encodes WebGPU indirect args as 16-byte blocks and dispatches per block", () => {
+    const meshlets = build();
+    const subs = planDrawSubmissions(gapPlan(meshlets), meshlets, "webgpu");
+    const sub = subs[0]!;
+    if (sub.lane !== "webgpu") throw new Error("expected webgpu");
+    expect([...encodeIndirectArgs(sub)]).toEqual([
+      meshlets[0]!.triCount * 3,
+      1,
+      meshlets[0]!.triStart * 3,
+      0,
+      meshlets[2]!.triCount * 3,
+      1,
+      meshlets[2]!.triStart * 3,
+      0,
+    ]);
+    const offsets: number[] = [];
+    const surface = {
+      drawIndexedIndirect: (_buffer: Uint32Array, offset: number) =>
+        offsets.push(offset),
+    };
+    expect(executeWebGPUSubmissions(subs, surface)).toBe(2);
+    expect(offsets).toEqual([0, 16]);
+  });
+
+  it("reports drawn-vs-source and draw calls per lane", () => {
+    const meshlets = build();
+    const plan = gapPlan(meshlets);
+    const webgl2 = planDrawSubmissions(plan, meshlets, "webgl2", {
+      multiDraw: true,
+    });
+    const report = drawSubmissionReport(webgl2, plan);
+    expect(report.lane).toBe("webgl2");
+    expect(report.totalDrawCalls).toBe(1);
+    expect(report.totalRanges).toBe(2);
+    expect(report.drawnTriangles).toBe(
+      meshlets[0]!.triCount + meshlets[2]!.triCount,
+    );
+    expect(report.sourceTriangles).toBe(
+      meshlets.reduce((s, m) => s + m.triCount, 0),
+    );
+    expect(report.perMaterial).toEqual([
+      {
+        materialId: "flat",
+        draws: 1,
+        drawnTriangles: meshlets[0]!.triCount + meshlets[2]!.triCount,
+      },
+    ]);
+    const webgpu = planDrawSubmissions(plan, meshlets, "webgpu");
+    const gpuReport = drawSubmissionReport(webgpu, plan);
+    expect(gpuReport.lane).toBe("webgpu");
+    expect(gpuReport.totalDrawCalls).toBe(2);
+    expect(gpuReport.drawnTriangles).toBe(report.drawnTriangles);
+  });
+
+  it("rejects wrong-lane executors and non-multiple-of-3 counts", () => {
+    const meshlets = build();
+    const webgl2 = planDrawSubmissions(fullPlan(meshlets), meshlets, "webgl2");
+    const webgpu = planDrawSubmissions(fullPlan(meshlets), meshlets, "webgpu");
+    expect(() =>
+      executeWebGL2Submissions(webgpu, { drawElements: () => {} }),
+    ).toThrow(/webgpu submission/);
+    expect(() =>
+      executeWebGPUSubmissions(webgl2, { drawIndexedIndirect: () => {} }),
+    ).toThrow(/webgl2 submission/);
+    const bad = {
+      lane: "webgl2" as const,
+      materialId: "flat",
+      draws: [{ materialId: "flat", first: 0, count: 4, triangleCount: 1 }],
+      multiDraw: false,
+    };
+    expect(() =>
+      executeWebGL2Submissions([bad], { drawElements: () => {} }),
+    ).toThrow(/bad count 4/);
+    expect(() => drawSubmissionReport([bad], fullPlan(meshlets))).toThrow(
+      /bad count 4/,
+    );
+    expect(() => drawSubmissionReport([], fullPlan(meshlets))).toThrow(
+      /no submissions/,
+    );
   });
 });
 

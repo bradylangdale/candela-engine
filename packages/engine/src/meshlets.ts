@@ -633,6 +633,219 @@ export function planDrawSubmissions(
   return out;
 }
 
+/** WebGL2 constant values (spec) used by the submission executors. */
+/** WebGL2 `TRIANGLES` primitive mode. */
+export const GL_TRIANGLES = 0x0004;
+/** WebGL2 16-bit unsigned index type. */
+export const GL_UNSIGNED_SHORT = 0x1401;
+/** WebGL2 32-bit unsigned index type. */
+export const GL_UNSIGNED_INT = 0x1403;
+
+/**
+ * Minimal WebGL2 surface the executor drives. A real
+ * `WebGL2RenderingContext` satisfies `drawElements`; `multiDrawElementsANGLE`
+ * is the `EXT_multi_draw_elements` entry point, present only when the
+ * extension is enabled. `drawElements` offsets are byte offsets
+ * (`first * indexSize`).
+ */
+export interface WebGL2DrawSurface {
+  drawElements(mode: number, count: number, type: number, offset: number): void;
+  multiDrawElementsANGLE?(
+    mode: number,
+    type: number,
+    offsets: Int32Array,
+    counts: Int32Array,
+    drawcount: number,
+  ): void;
+}
+
+/** Minimal WebGPU surface: `drawIndexedIndirect(buffer, byteOffset)`. */
+export interface WebGPUDrawSurface {
+  drawIndexedIndirect(buffer: Uint32Array, offset: number): void;
+}
+
+/**
+ * Dispatch WebGL2 submissions (#320 follow-on): one `drawElements` per
+ * range, or a single `multiDrawElementsANGLE` per submission when the
+ * submission asks for multi-draw and the surface offers it (falls back
+ * to per-range `drawElements` when the extension is absent — the ranges
+ * are identical either way, only the call count changes). Returns the
+ * number of GL API calls made. Throws on a non-WebGL2 submission or a
+ * range whose count is not a positive multiple of 3.
+ */
+export function executeWebGL2Submissions(
+  submissions: readonly DrawSubmission[],
+  gl: WebGL2DrawSurface,
+  opts: { indexSize?: number; indexType?: number } = {},
+): number {
+  const indexSize = opts.indexSize ?? 2;
+  const indexType = opts.indexType ?? GL_UNSIGNED_SHORT;
+  let calls = 0;
+  for (const sub of submissions) {
+    if (sub.lane !== "webgl2")
+      throw new Error(`executeWebGL2Submissions: ${sub.lane} submission`);
+    for (const range of sub.draws) {
+      if (!Number.isInteger(range.first) || range.first < 0)
+        throw new Error(`executeWebGL2Submissions: bad first ${range.first}`);
+      if (
+        !Number.isInteger(range.count) ||
+        range.count <= 0 ||
+        range.count % 3 !== 0
+      )
+        throw new Error(`executeWebGL2Submissions: bad count ${range.count}`);
+    }
+    if (sub.multiDraw && gl.multiDrawElementsANGLE) {
+      gl.multiDrawElementsANGLE(
+        GL_TRIANGLES,
+        indexType,
+        Int32Array.from(sub.draws, (d) => d.first * indexSize),
+        Int32Array.from(sub.draws, (d) => d.count),
+        sub.draws.length,
+      );
+      calls += 1;
+    } else {
+      for (const range of sub.draws) {
+        gl.drawElements(
+          GL_TRIANGLES,
+          range.count,
+          indexType,
+          range.first * indexSize,
+        );
+        calls += 1;
+      }
+    }
+  }
+  return calls;
+}
+
+/**
+ * Encode one WebGPU submission's indirect-args blocks as a `Uint32Array`
+ * of `count, instanceCount, first, baseVertex` quads (16 bytes/block —
+ * the `drawIndexedIndirect` argument layout). Throws on a non-WebGPU
+ * submission or a block whose count is not a positive multiple of 3.
+ */
+export function encodeIndirectArgs(
+  submission: WebGPUIndirectSubmission,
+): Uint32Array {
+  if (submission.lane !== "webgpu")
+    throw new Error(`encodeIndirectArgs: ${submission.lane} submission`);
+  const out = new Uint32Array(submission.indirectArgs.length * 4);
+  submission.indirectArgs.forEach((args, i) => {
+    if (
+      !Number.isInteger(args.count) ||
+      args.count <= 0 ||
+      args.count % 3 !== 0
+    )
+      throw new Error(`encodeIndirectArgs: bad count ${args.count}`);
+    out[i * 4] = args.count;
+    out[i * 4 + 1] = args.instanceCount;
+    out[i * 4 + 2] = args.first;
+    out[i * 4 + 3] = args.baseVertex;
+  });
+  return out;
+}
+
+/**
+ * Dispatch WebGPU submissions (#320 follow-on): encode each submission
+ * once, then one `drawIndexedIndirect(buffer, blockOffset)` per args
+ * block. Returns the number of API calls made. Throws on a non-WebGPU
+ * submission.
+ */
+export function executeWebGPUSubmissions(
+  submissions: readonly DrawSubmission[],
+  surface: WebGPUDrawSurface,
+): number {
+  let calls = 0;
+  for (const sub of submissions) {
+    if (sub.lane !== "webgpu")
+      throw new Error(`executeWebGPUSubmissions: ${sub.lane} submission`);
+    const buffer = encodeIndirectArgs(sub);
+    sub.indirectArgs.forEach((_args, i) => {
+      surface.drawIndexedIndirect(buffer, i * 16);
+      calls += 1;
+    });
+  }
+  return calls;
+}
+
+/** Per-material drawn-vs-source accounting for a submission set. */
+export interface DrawSubmissionReport {
+  lane: "webgl2" | "webgpu";
+  perMaterial: {
+    materialId: string;
+    /** API calls for this material (multi-draw counts once per submission). */
+    draws: number;
+    drawnTriangles: number;
+  }[];
+  /** API calls across all submissions (multi-draw counts once per submission). */
+  totalDrawCalls: number;
+  /** Ranges / indirect-args blocks across all submissions. */
+  totalRanges: number;
+  drawnTriangles: number;
+  sourceTriangles: number;
+}
+
+/**
+ * Report drawn-vs-source + draw calls for a submission set against its
+ * plan (#320 acceptance). All submissions must share one lane. Throws
+ * on an empty set, a mixed lane, or a range/args block whose count is
+ * not a positive multiple of 3.
+ */
+export function drawSubmissionReport(
+  submissions: readonly DrawSubmission[],
+  plan: DrawBatchPlan,
+): DrawSubmissionReport {
+  if (submissions.length === 0)
+    throw new Error("drawSubmissionReport: no submissions");
+  const lane = submissions[0]!.lane;
+  if (submissions.some((s) => s.lane !== lane))
+    throw new Error("drawSubmissionReport: mixed lanes");
+  const perMaterial: DrawSubmissionReport["perMaterial"] = [];
+  const byMaterial = new Map<
+    string,
+    DrawSubmissionReport["perMaterial"][number]
+  >();
+  let totalDrawCalls = 0;
+  let totalRanges = 0;
+  let drawnTriangles = 0;
+  for (const sub of submissions) {
+    let entry = byMaterial.get(sub.materialId);
+    if (!entry) {
+      entry = { materialId: sub.materialId, draws: 0, drawnTriangles: 0 };
+      byMaterial.set(sub.materialId, entry);
+      perMaterial.push(entry);
+    }
+    const ranges =
+      sub.lane === "webgl2"
+        ? sub.draws.map((d) => ({
+            count: d.count,
+            triangleCount: d.triangleCount,
+          }))
+        : sub.indirectArgs.map((a) => ({
+            count: a.count,
+            triangleCount: a.count / 3,
+          }));
+    for (const r of ranges) {
+      if (!Number.isInteger(r.count) || r.count <= 0 || r.count % 3 !== 0)
+        throw new Error(`drawSubmissionReport: bad count ${r.count}`);
+    }
+    const apiCalls = sub.lane === "webgl2" && sub.multiDraw ? 1 : ranges.length;
+    entry.draws += apiCalls;
+    entry.drawnTriangles += ranges.reduce((s, r) => s + r.triangleCount, 0);
+    totalDrawCalls += apiCalls;
+    totalRanges += ranges.length;
+    drawnTriangles += ranges.reduce((s, r) => s + r.triangleCount, 0);
+  }
+  return {
+    lane,
+    perMaterial,
+    totalDrawCalls,
+    totalRanges,
+    drawnTriangles,
+    sourceTriangles: plan.sourceTriangles,
+  };
+}
+
 /** Triangle-count distribution over meshlets (builder report, ADR §4.1). */
 export function meshletReport(
   meshlets: readonly Meshlet[],
