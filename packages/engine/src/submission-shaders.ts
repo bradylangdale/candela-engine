@@ -442,9 +442,9 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
  *  Horizon integration in the tangent plane: reconstruct view
  *  position from depth, estimate the normal from the depth
  *  gradient, then for 16 golden-angle directions x 12 jittered
- *  steps find the steepest occluder (proper horizon tan:
- *  height above the tangent plane over tangent distance,
- *  distance falloff) and take visibility from the horizon
+ * steps find the steepest occluder (sin of elevation:
+ * height over occluder length, step-distance falloff)
+ * and take visibility from the horizon
  *  angle (mirrors gtao.ts). Multi-bounce uses the
  *  scene colour luminance as the bounce albedo. `mode` 0 =
  *  modulate colour in place; 1 = write the AO factor alone
@@ -508,11 +508,12 @@ fn reconstruct(uv: vec2f) -> vec3f {
         let tangentDist = dot(occluder, dir);
         let height = dot(occluder, normal);
         if (tangentDist > 0.000001 && height > 0.0) {
-          let falloff = 1.0 - 0.5 * min(1.0, tangentDist / ao.radius);
-          maxRatio = max(maxRatio, height / tangentDist * falloff); } } }
-    // Proper horizon tan, no x4 saturation: GTAO_HORIZON_SCALE
-    // x2 (gtao.ts) — x4 clamped every hit above ratio 0.414.
-    let horizon = clamp(atan(maxRatio) * 2.0, 0.0, 3.14159265 / 2.0);
+          let falloff = 1.0 - 0.5 * min(1.0, dist / ao.radius);
+          maxRatio = max(maxRatio, height / length(occluder) * falloff); } } }
+    // Sin(elevation) horizon, scale x1: asin(clamp(maxRatio, 0, 1))
+    // (gtao.ts) — x2/x4 tan gains drew the face gradient Brady
+    // rejected on the sweep-08 panel.
+    let horizon = asin(clamp(maxRatio, 0.0, 1.0));
     ambient += cos(clamp(horizon, 0.0, 3.14159265 / 2.0)); }
   ambient /= 16.0;
   // Multi-bounce: bounce albedo from colour luminance.
@@ -980,8 +981,8 @@ void main() {
   gl_Position = vec4(p, 0.0, 1.0); }`;
 
 /** WebGL2 GTAO pass (GLSL, #314): horizon integration mirroring
- *  AO_WGSL / gtao.ts — 12 jittered steps, proper horizon tan
- *  (height over tangent distance, distance falloff), scale x2.
+ *  AO_WGSL / gtao.ts — 12 jittered steps, sin of elevation
+ *  (height over occluder length, step-distance falloff), scale x1.
  *  `uMode` 0 = modulate colour, 1 = write AO
  *  factor alone (half-res buffer for the upsample pass). */
 export const GTAO_FRAG = `#version 300 es
@@ -1031,10 +1032,11 @@ void main() {
         float tangentDist = dot(occluder, dir);
         float height = dot(occluder, normal);
         if (tangentDist > 0.000001 && height > 0.0) {
-          float falloff = 1.0 - 0.5 * min(1.0, tangentDist / uRadius);
-          maxRatio = max(maxRatio, height / tangentDist * falloff); } } }
-    // Proper horizon tan, no x4 saturation: GTAO_HORIZON_SCALE x2.
-    ambient += cos(clamp(atan(maxRatio) * 2.0, 0.0, 3.14159265 / 2.0)); }
+          float falloff = 1.0 - 0.5 * min(1.0, dist / uRadius);
+          maxRatio = max(maxRatio, height / length(occluder) * falloff); } } }
+    // Sin(elevation) horizon, scale x1: asin(clamp(maxRatio, 0, 1))
+    // (gtao.ts) — x2 tan gain drew the face gradient Brady rejected.
+    ambient += cos(asin(clamp(maxRatio, 0.0, 1.0))); }
   ambient /= 16.0;
   float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
   if (uMultiBounce > 0.5) {

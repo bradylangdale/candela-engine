@@ -32,25 +32,32 @@ describe("#314 GTAO — horizon integration reference", () => {
     expect(() => gtaoDirections(0)).toThrow("count must be > 0");
   });
 
-  it("horizon angle is the steepest occluder ratio, scaled like the shaders", () => {
+  it("horizon angle is the steepest occluder ratio, asin at scale x1 like the shaders", () => {
     expect(gtaoHorizonAngle([])).toBe(0);
     expect(gtaoHorizonAngle([-1, -0.5])).toBe(0);
-    // Scale x2 (no x4 saturation): ratio 1 -> atan(1)*2 = pi/2,
-    // ratio 0.2 scales up, ratio 0.5 -> atan(0.5)*2.
+    // Scale x1 (no x2/x4 tan gain): ratio 1 -> asin(1) = pi/2,
+    // ratios above 1 clamp, 0.2 and 0.5 map through asin.
     expect(gtaoHorizonAngle([1])).toBeCloseTo(Math.PI / 2, 6);
     expect(gtaoHorizonAngle([0.2, 1, 0.5])).toBeCloseTo(Math.PI / 2, 6);
-    expect(gtaoHorizonAngle([0.2])).toBeCloseTo(Math.atan(0.2) * 2, 6);
-    expect(gtaoHorizonAngle([0.5])).toBeCloseTo(Math.atan(0.5) * 2, 6);
-    expect(GTAO_HORIZON_SCALE).toBe(2);
+    expect(gtaoHorizonAngle([2])).toBeCloseTo(Math.PI / 2, 6);
+    expect(gtaoHorizonAngle([0.2])).toBeCloseTo(Math.asin(0.2), 6);
+    expect(gtaoHorizonAngle([0.5])).toBeCloseTo(Math.asin(0.5), 6);
+    expect(GTAO_HORIZON_SCALE).toBe(1);
   });
 
-  it("occluder ratio is height above tangent plane over tangent distance, with falloff", () => {
+  it("occluder ratio is height over occluder length (sin), with step-distance falloff", () => {
     const normal: [number, number, number] = [0, 1, 0];
     const dir: [number, number, number] = [1, 0, 0];
-    // Occluder 1 along dir, 0.5 above plane, radius 10:
-    // ratio 0.5 * (1 - 0.5 * 1/10) = 0.475.
+    // Occluder 1 along dir, 0.5 above plane, radius 10, step
+    // distance 1: sin = 0.5 / sqrt(1.25) = 0.4472136, falloff
+    // 1 - 0.5 * 1/10 = 0.95 -> 0.424853.
+    expect(gtaoOccluderRatio([1, 0.5, 0], normal, dir, 10, 1)).toBeCloseTo(
+      (0.5 / Math.sqrt(1.25)) * 0.95,
+      6,
+    );
+    // Omitted stepDistance falls back to the tangent distance.
     expect(gtaoOccluderRatio([1, 0.5, 0], normal, dir, 10)).toBeCloseTo(
-      0.475,
+      (0.5 / Math.sqrt(1.25)) * 0.95,
       6,
     );
     // At/below the tangent plane: no horizon.
@@ -58,8 +65,12 @@ describe("#314 GTAO — horizon integration reference", () => {
     expect(gtaoOccluderRatio([1, -0.5, 0], normal, dir, 10)).toBe(0);
     // Behind the surface point along the direction: no horizon.
     expect(gtaoOccluderRatio([-1, 0.5, 0], normal, dir, 10)).toBe(0);
-    // Far occluder (tangentDist >= radius) falls to half strength.
-    expect(gtaoOccluderRatio([2, 1, 0], normal, dir, 1)).toBeCloseTo(0.25, 6);
+    // Far occluder (stepDistance >= radius) falls to half strength:
+    // sin = 1 / sqrt(5), falloff 1 - 0.5 * min(1, 2/1) = 0.5.
+    expect(gtaoOccluderRatio([2, 1, 0], normal, dir, 1, 2)).toBeCloseTo(
+      (1 / Math.sqrt(5)) * 0.5,
+      6,
+    );
   });
 
   it("step distances are jittered, increasing, and inside the radius", () => {
