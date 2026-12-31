@@ -1,0 +1,316 @@
+{
+  "when": "2026-12-31T21:03:10.501Z",
+  "url": "http://127.0.0.1:56696/apps/web/m2-ssao-demo.html",
+  "webgl2": {
+    "api": "webgl2",
+    "ok": true,
+    "failures": [],
+    "candela": {
+      "frame": 30,
+      "drawCalls": 3,
+      "triangles": 15,
+      "ok": true,
+      "glError": null,
+      "gtao": true,
+      "ssao": true,
+      "api": "webgl2"
+    },
+    "proof": {
+      "api": "webgl2",
+      "aoPass": true,
+      "aoOff": false,
+      "multiBounce": false,
+      "directions": 16,
+      "radius": 0.6,
+      "intensity": 0.85
+    },
+    "creviceLum": 126.78,
+    "openLum": 140.33,
+    "darkening": 9.7,
+    "aoOff": {
+      "candela": {
+        "frame": 30,
+        "drawCalls": 2,
+        "triangles": 14,
+        "ok": true,
+        "glError": null,
+        "gtao": false,
+        "ssao": true,
+        "api": "webgl2"
+      },
+      "proof": {
+        "api": "webgl2",
+        "aoPass": false,
+        "aoOff": true,
+        "multiBounce": false,
+        "directions": 16,
+        "radius": 0.6,
+        "intensity": 0.85
+      },
+      "creviceLum": 140.22,
+      "openLum": 140.33
+    },
+    "bounce": {
+      "candela": {
+        "frame": 30,
+        "drawCalls": 3,
+        "triangles": 15,
+        "ok": true,
+        "glError": null,
+        "gtao": true,
+        "ssao": true,
+        "api": "webgl2"
+      },
+      "proof": {
+        "api": "webgl2",
+        "aoPass": true,
+        "aoOff": false,
+        "multiBounce": true,
+        "directions": 16,
+        "radius": 0.6,
+        "intensity": 0.85
+      },
+      "creviceLum": 137.22,
+      "openLum": 140.33
+    },
+    "aoDelta": 10.6,
+    "bounceLift": 8.2,
+    "fpsOn": {
+      "startFrame": 36,
+      "endFrame": 156,
+      "elapsedMs": 16057.200000047684,
+      "fps": 7.47,
+      "msPerFrame": 133.81
+    },
+    "fpsOff": {
+      "startFrame": 37,
+      "endFrame": 157,
+      "elapsedMs": 2138,
+      "fps": 56.13,
+      "msPerFrame": 17.82
+    },
+    "aoPassMs": 115.99,
+    "faceProfile": [
+      {
+        "y": -0.35,
+        "lum": 69
+      },
+      {
+        "y": -0.3,
+        "lum": 71.67
+      },
+      {
+        "y": -0.25,
+        "lum": 74.19
+      },
+      {
+        "y": -0.2,
+        "lum": 76.37
+      },
+      {
+        "y": -0.15,
+        "lum": 77.89
+      },
+      {
+        "y": -0.1,
+        "lum": 79.85
+      },
+      {
+        "y": -0.05,
+        "lum": 81.63
+      },
+      {
+        "y": 0,
+        "lum": 83.26
+      },
+      {
+        "y": 0.05,
+        "lum": 84.48
+      },
+      {
+        "y": 0.1,
+        "lum": 85
+      },
+      {
+        "y": 0.15,
+        "lum": 85
+      },
+      {
+        "y": 0.2,
+        "lum": 85
+      },
+      {
+        "y": 0.25,
+        "lum": 85
+      },
+      {
+        "y": 0.3,
+        "lum": 85
+      },
+      {
+        "y": 0.35,
+        "lum": 85
+      }
+    ],
+    "faceMaxDelta": 2.67
+  },
+  "webgpu": {
+    "api": "webgpu",
+    "ok": true,
+    "failures": [],
+    "candela": {
+      "frame": 31,
+      "drawCalls": 3,
+      "triangles": 15,
+      "ok": true,
+      "glError": null,
+      "gtao": true,
+      "ssao": true,
+      "api": "webgpu"
+    },
+    "proof": {
+      "api": "webgpu",
+      "aoPass": true,
+      "aoOff": false,
+      "multiBounce": false,
+      "directions": 16,
+      "radius": 0.6,
+      "intensity": 0.85
+    },
+    "creviceLum": 126.78,
+    "openLum": 140.11,
+    "darkening": 9.5,
+    "aoOff": {
+      "candela": {
+        "frame": 30,
+        "drawCalls": 2,
+        "triangles": 14,
+        "ok": true,
+        "glError": null,
+        "gtao": false,
+        "ssao": true,
+        "api": "webgpu"
+      },
+      "proof": {
+        "api": "webgpu",
+        "aoPass": false,
+        "aoOff": true,
+        "multiBounce": false,
+        "directions": 16,
+        "radius": 0.6,
+        "intensity": 0.85
+      },
+      "creviceLum": 140.22,
+      "openLum": 140.11
+    },
+    "bounce": {
+      "candela": {
+        "frame": 30,
+        "drawCalls": 3,
+        "triangles": 15,
+        "ok": true,
+        "glError": null,
+        "gtao": true,
+        "ssao": true,
+        "api": "webgpu"
+      },
+      "proof": {
+        "api": "webgpu",
+        "aoPass": true,
+        "aoOff": false,
+        "multiBounce": true,
+        "directions": 16,
+        "radius": 0.6,
+        "intensity": 0.85
+      },
+      "creviceLum": 137.22,
+      "openLum": 140.11
+    },
+    "aoDelta": 10.6,
+    "bounceLift": 8.2,
+    "fpsOn": {
+      "startFrame": 864,
+      "endFrame": 984,
+      "elapsedMs": 500.89999985694885,
+      "fps": 239.57,
+      "msPerFrame": 4.17
+    },
+    "fpsOff": {
+      "startFrame": 135,
+      "endFrame": 255,
+      "elapsedMs": 500,
+      "fps": 240,
+      "msPerFrame": 4.17
+    },
+    "aoPassMs": 0,
+    "faceProfile": [
+      {
+        "y": -0.35,
+        "lum": 69.11
+      },
+      {
+        "y": -0.3,
+        "lum": 71.67
+      },
+      {
+        "y": -0.25,
+        "lum": 74.15
+      },
+      {
+        "y": -0.2,
+        "lum": 76.41
+      },
+      {
+        "y": -0.15,
+        "lum": 77.93
+      },
+      {
+        "y": -0.1,
+        "lum": 79.81
+      },
+      {
+        "y": -0.05,
+        "lum": 81.59
+      },
+      {
+        "y": 0,
+        "lum": 83.37
+      },
+      {
+        "y": 0.05,
+        "lum": 84.48
+      },
+      {
+        "y": 0.1,
+        "lum": 85
+      },
+      {
+        "y": 0.15,
+        "lum": 85
+      },
+      {
+        "y": 0.2,
+        "lum": 85
+      },
+      {
+        "y": 0.25,
+        "lum": 85
+      },
+      {
+        "y": 0.3,
+        "lum": 85
+      },
+      {
+        "y": 0.35,
+        "lum": 85
+      }
+    ],
+    "faceMaxDelta": 2.56
+  },
+  "ok": true,
+  "laneParity": {
+    "maxDelta": 0.11,
+    "tolerance": 20,
+    "ok": true
+  }
+}
