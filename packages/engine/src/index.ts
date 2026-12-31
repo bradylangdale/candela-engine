@@ -19,6 +19,7 @@ export * from "./env";
 export * from "./gi";
 export * from "./gltf";
 export * from "./math";
+export * from "./meshlets";
 export * from "./node";
 export * from "./pbr";
 export * from "./primitives";
