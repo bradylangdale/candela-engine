@@ -11,6 +11,7 @@ import {
   buildDagSimplified,
   buildPagedAsset,
   cutLeaves,
+  type DagNode,
   dagRoots,
   decodeQuantizedAabb,
   meshletReport,
@@ -20,7 +21,6 @@ import {
   selectCut,
   simplifyMeshlet,
   validateDag,
-  type DagNode,
 } from "./meshlets";
 
 /** Flat XY grid of quads (two tris each), normals +Z. */
