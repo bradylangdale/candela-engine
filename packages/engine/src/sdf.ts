@@ -100,6 +100,9 @@ export function bakeSDF(
   bounds: SDFBounds,
   resolution: number = SDF_DEFAULT_RESOLUTION,
 ): SDFField {
+  if (instances.length === 0) {
+    throw new Error("SDF bake requires at least one instance");
+  }
   if (!Number.isInteger(resolution) || resolution < 2) {
     throw new Error(
       `SDF resolution must be an integer >= 2, got ${resolution}`,
@@ -336,6 +339,8 @@ export function aoCone(
   samples: number = 16,
 ): number {
   if (!(radius > 0)) throw new Error("aoCone radius must be positive");
+  if (!Number.isInteger(samples) || samples < 2)
+    throw new Error(`aoCone samples must be an integer >= 2, got ${samples}`);
   let open = 0;
   for (const dir of fibonacciDirections(samples)) {
     // Bias the direction into the hemisphere around the normal:

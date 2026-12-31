@@ -56,6 +56,10 @@ describe("bakeSDF", () => {
     }
   });
 
+  it("rejects an empty instance list instead of baking Infinity voxels", () => {
+    expect(() => bakeSDF([], bounds4, 8)).toThrow(/at least one instance/);
+  });
+
   it("rejects degenerate bounds and resolutions", () => {
     expect(() => bakeSDF([unitBox], bounds4, 1)).toThrow(/resolution/);
     expect(() =>
@@ -134,5 +138,11 @@ describe("aoCone", () => {
   it("is open above the surface and enclosed inside the box", () => {
     expect(aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5)).toBe(1);
     expect(aoCone(field, [0, 0.9, 0], [0, 1, 0], 0.5)).toBe(0);
+  });
+
+  it("rejects samples < 2 (fibonacci divide-by-(count-1))", () => {
+    expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 1)).toThrow(/samples/);
+    expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 0)).toThrow(/samples/);
+    expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 2.5)).toThrow(/samples/);
   });
 });
