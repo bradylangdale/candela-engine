@@ -59,7 +59,7 @@ export const GTAO_HALF_RES_SCALE = 0.5;
  * clamped to [0, pi/2]; `gtaoHorizonAngle` applies the same gain
  * so the reference predicts shader output.
  */
-export const GTAO_HORIZON_SCALE = 1.5;
+export const GTAO_HORIZON_SCALE = 2.0;
 
 /**
  * Deterministic golden-angle azimuths in the tangent plane:

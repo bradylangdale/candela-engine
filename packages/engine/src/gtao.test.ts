@@ -35,13 +35,13 @@ describe("#314 GTAO — horizon integration reference", () => {
   it("horizon angle is the steepest occluder ratio, scaled like the shaders", () => {
     expect(gtaoHorizonAngle([])).toBe(0);
     expect(gtaoHorizonAngle([-1, -0.5])).toBe(0);
-    // Scale x1.5: ratio 1 -> atan(1)*1.5 (no pi/2 clamp at
-    // ratio 1), ratio 0.2 and 0.5 scale up the same way.
-    expect(gtaoHorizonAngle([1])).toBeCloseTo(Math.atan(1) * 1.5, 6);
-    expect(gtaoHorizonAngle([0.2, 1, 0.5])).toBeCloseTo(Math.atan(1) * 1.5, 6);
-    expect(gtaoHorizonAngle([0.2])).toBeCloseTo(Math.atan(0.2) * 1.5, 6);
-    expect(gtaoHorizonAngle([0.5])).toBeCloseTo(Math.atan(0.5) * 1.5, 6);
-    expect(GTAO_HORIZON_SCALE).toBe(1.5);
+    // Scale x2 (no x4 saturation): ratio 1 -> atan(1)*2 = pi/2,
+    // ratio 0.2 scales up, ratio 0.5 -> atan(0.5)*2.
+    expect(gtaoHorizonAngle([1])).toBeCloseTo(Math.PI / 2, 6);
+    expect(gtaoHorizonAngle([0.2, 1, 0.5])).toBeCloseTo(Math.PI / 2, 6);
+    expect(gtaoHorizonAngle([0.2])).toBeCloseTo(Math.atan(0.2) * 2, 6);
+    expect(gtaoHorizonAngle([0.5])).toBeCloseTo(Math.atan(0.5) * 2, 6);
+    expect(GTAO_HORIZON_SCALE).toBe(2);
   });
 
   it("occluder ratio is height above tangent plane over tangent distance, with falloff", () => {

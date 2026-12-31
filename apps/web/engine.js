@@ -561,7 +561,7 @@ export const GTAO_HALF_RES_SCALE = 0.5;
  * clamped to [0, pi/2]; `gtaoHorizonAngle` applies the same gain
  * so the reference predicts shader output.
  */
-export const GTAO_HORIZON_SCALE = 1.5;
+export const GTAO_HORIZON_SCALE = 2.0;
 /**
  * Deterministic golden-angle azimuths in the tangent plane:
  * `count` unit 2-vectors (cos, sin), no RNG. Mirrors the
@@ -1404,8 +1404,8 @@ fn reconstruct(uv: vec2f) -> vec3f {
           let falloff = 1.0 - 0.5 * min(1.0, tangentDist / ao.radius);
           maxRatio = max(maxRatio, height / tangentDist * falloff); } } }
     // Proper horizon tan, no x4 saturation: GTAO_HORIZON_SCALE
-    // x1.5 (gtao.ts) — x4 clamped every hit above ratio 0.414.
-    let horizon = clamp(atan(maxRatio) * 1.5, 0.0, 3.14159265 / 2.0);
+    // x2 (gtao.ts) — x4 clamped every hit above ratio 0.414.
+    let horizon = clamp(atan(maxRatio) * 2.0, 0.0, 3.14159265 / 2.0);
     ambient += cos(clamp(horizon, 0.0, 3.14159265 / 2.0)); }
   ambient /= 16.0;
   // Multi-bounce: bounce albedo from colour luminance.
@@ -1822,7 +1822,7 @@ void main() {
   gl_Position = vec4(p, 0.0, 1.0); }`;
 /** WebGL2 GTAO pass (GLSL, #314): horizon integration mirroring
  *  AO_WGSL / gtao.ts — 12 jittered steps, proper horizon tan
- *  (height over tangent distance, distance falloff), scale x1.5.
+ *  (height over tangent distance, distance falloff), scale x2.
  *  `uMode` 0 = modulate colour, 1 = write AO
  *  factor alone (half-res buffer for the upsample pass). */
 export const GTAO_FRAG = `#version 300 es
@@ -1874,8 +1874,8 @@ void main() {
         if (tangentDist > 0.000001 && height > 0.0) {
           float falloff = 1.0 - 0.5 * min(1.0, tangentDist / uRadius);
           maxRatio = max(maxRatio, height / tangentDist * falloff); } } }
-    // Proper horizon tan, no x4 saturation: GTAO_HORIZON_SCALE x1.5.
-    ambient += cos(clamp(atan(maxRatio) * 1.5, 0.0, 3.14159265 / 2.0)); }
+    // Proper horizon tan, no x4 saturation: GTAO_HORIZON_SCALE x2.
+    ambient += cos(clamp(atan(maxRatio) * 2.0, 0.0, 3.14159265 / 2.0)); }
   ambient /= 16.0;
   float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
   if (uMultiBounce > 0.5) {
