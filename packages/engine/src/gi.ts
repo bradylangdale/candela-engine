@@ -495,7 +495,7 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
   let lightCount = 0;
   // Directional sun: [dx, dy, dz, r, g, b] (direction normalised,
   // colour pre-scaled by intensity); hasSun=false when unset.
-  let sunFlat = new Float32Array(6);
+  const sunFlat = new Float32Array(6);
   let hasSun = false;
   let cursor = 0; // round-robin start for probesPerFrame < all
 
@@ -974,8 +974,7 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
             const sx = sunFlat[0]!;
             const sy = sunFlat[1]!;
             const sz = sunFlat[2]!;
-            const sundl =
-              nx !== 0 ? nx * sx : ny !== 0 ? ny * sy : nz * sz;
+            const sundl = nx !== 0 ? nx * sx : ny !== 0 ? ny * sy : nz * sz;
             if (sundl > 0) {
               shadowRays++;
               if (
@@ -1169,9 +1168,12 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
       hasSun = false;
       return;
     }
-    const len = Math.hypot(sun.direction[0], sun.direction[1], sun.direction[2]);
-    if (len < 1e-12)
-      throw new Error("setSun: direction must be non-zero");
+    const len = Math.hypot(
+      sun.direction[0],
+      sun.direction[1],
+      sun.direction[2],
+    );
+    if (len < 1e-12) throw new Error("setSun: direction must be non-zero");
     sunFlat.set([
       sun.direction[0] / len,
       sun.direction[1] / len,
