@@ -888,7 +888,12 @@ export async function simplifyMeshlet(
     flat[i * 3 + 1] = positions[i]![1];
     flat[i * 3 + 2] = positions[i]![2];
   }
-  const targetCount = Math.max(3, Math.floor(indices.length * targetRatio));
+  // meshoptimizer asserts targetCount % 3 === 0; floor to a triangle
+  // multiple (never below one triangle) so non-%6 counts don't assert.
+  const targetCount = Math.max(
+    3,
+    Math.floor((indices.length * targetRatio) / 3) * 3,
+  );
   const [out, error] = MeshoptSimplifier.simplify(
     Uint32Array.from(indices),
     flat,

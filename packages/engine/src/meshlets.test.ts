@@ -399,6 +399,20 @@ describe("simplifyMeshlet (meshoptimizer LockBorder)", () => {
     expect(simplified.every((i) => inputSet.has(i))).toBe(true);
   });
 
+  it("accepts ratio 0.3 on a non-%6 index count (864 indices)", async () => {
+    const { positions, indices } = gridMesh(12, 12); // 288 tris, 864 indices
+    // 864 * 0.3 = 259.2 -> 259 is not a triangle multiple; before the
+    // floor-to-multiple-of-3 fix meshoptimizer asserted raw.
+    const { indices: simplified } = await simplifyMeshlet(positions, indices, {
+      targetRatio: 0.3,
+      targetError: 0.25,
+    });
+    expect(simplified.length % 3).toBe(0);
+    expect(simplified.length).toBeLessThanOrEqual(indices.length);
+    const inputSet = new Set(indices);
+    expect(simplified.every((i) => inputSet.has(i))).toBe(true);
+  });
+
   it("validates ratio, error, and index bounds", async () => {
     const { positions, indices } = gridMesh(2, 2);
     await expect(
