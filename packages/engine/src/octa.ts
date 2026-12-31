@@ -720,6 +720,11 @@ export function reduceOctahedralRayResults(
   return batch.length * rays;
 }
 
+/**
+ * Return the slice-5 WGSL compute pass that reduces per-probe ray
+ * results (direction, hit distance, radiance) to per-bin RGB + depth
+ * mean/variance in the octahedral cache.
+ */
 export function octahedralProbeUpdateWgsl(): string {
   return `// Octahedral probe update (#318 slice 5) — WebGPU compute pass.
 // One invocation per probe, workgroup 64 probes. Ray results
