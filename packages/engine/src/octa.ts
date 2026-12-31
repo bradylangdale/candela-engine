@@ -48,6 +48,56 @@ export const OCTA_FLOATS_PER_BIN = 5; // RGB radiance, mean, variance
 export const OCTA_MAX_PROBES = 8192;
 /** Maximum cache size in bytes allowed by the ADR-009 budget. */
 export const OCTA_MAX_BYTES = 8 * 1024 * 1024;
+/** Minimum probes re-traced per frame (#318 acceptance: 256-512/frame). */
+export const OCTA_UPDATE_MIN = 256;
+/** Maximum probes re-traced per frame (#318 acceptance: 256-512/frame). */
+export const OCTA_UPDATE_MAX = 512;
+
+/**
+ * Round-robin probe-update planner (#318 slice 2, scheduling only).
+ * Each frame the caller re-traces the batch returned by `nextBatch`
+ * and stores into the cache; probes not in the batch keep their
+ * previous (stale-but-valid) moments, giving hysteresis — no
+ * flicker on a light teleport, lag stated not hidden. The cursor
+ * persists across calls so every probe is visited once per full
+ * sweep regardless of batch size. No GPU, no rays here: this only
+ * decides *which* probes a re-trace pass touches.
+ */
+export class OctahedralUpdatePlanner {
+  readonly probeCount: number;
+  private cursor = 0;
+
+  constructor(probeCount: number) {
+    if (!Number.isInteger(probeCount) || probeCount < 1)
+      throw new Error(
+        `OctahedralUpdatePlanner: probeCount must be a positive integer, got ${probeCount}`,
+      );
+    this.probeCount = probeCount;
+  }
+
+  /** Probe index the next batch starts at. */
+  get nextCursor(): number {
+    return this.cursor;
+  }
+
+  /**
+   * Return up to `budget` probe indices starting at the cursor,
+   * wrapping at the end, and advance the cursor past the last
+   * returned index. Budget is clamped to [1, probeCount]; a
+   * non-integer or non-finite budget throws.
+   */
+  nextBatch(budget: number): number[] {
+    if (!Number.isInteger(budget) || budget < 1)
+      throw new Error(
+        `OctahedralUpdatePlanner: budget must be a positive integer, got ${budget}`,
+      );
+    const n = Math.min(budget, this.probeCount);
+    const batch: number[] = [];
+    for (let i = 0; i < n; i++) batch.push((this.cursor + i) % this.probeCount);
+    this.cursor = (this.cursor + n) % this.probeCount;
+    return batch;
+  }
+}
 
 /** Bytes a cache of `probeCount` probes occupies. */
 export function octaCacheBytes(probeCount: number): number {

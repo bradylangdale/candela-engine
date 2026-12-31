@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   OCTA_BINS,
   OCTA_MAX_PROBES,
+  OCTA_UPDATE_MAX,
+  OCTA_UPDATE_MIN,
   OctahedralCache,
+  OctahedralUpdatePlanner,
   octaCacheBytes,
   octaChebyshevWeight,
   octahedralBin,
@@ -191,5 +194,36 @@ describe("#318 octahedral radiance cache (slice 1)", () => {
     expect(octaCacheBytes(16384)).toBeGreaterThan(
       octaCacheBytes(OCTA_MAX_PROBES),
     );
+  });
+});
+
+describe("#318 octahedral update planner (slice 2)", () => {
+  it("acceptance budget constants are 256-512 probes/frame", () => {
+    expect(OCTA_UPDATE_MIN).toBe(256);
+    expect(OCTA_UPDATE_MAX).toBe(512);
+  });
+
+  it("batches round-robin and wrap at the end", () => {
+    const p = new OctahedralUpdatePlanner(10);
+    expect(p.nextBatch(4)).toEqual([0, 1, 2, 3]);
+    expect(p.nextBatch(4)).toEqual([4, 5, 6, 7]);
+    expect(p.nextBatch(4)).toEqual([8, 9, 0, 1]);
+    expect(p.nextCursor).toBe(2);
+  });
+
+  it("budget is clamped to probeCount; invalid budgets throw", () => {
+    const p = new OctahedralUpdatePlanner(3);
+    expect(p.nextBatch(99)).toEqual([0, 1, 2]);
+    expect(p.nextCursor).toBe(0);
+    expect(() => p.nextBatch(0)).toThrow(/positive/);
+    expect(() => p.nextBatch(1.5)).toThrow(/positive/);
+    expect(() => new OctahedralUpdatePlanner(0)).toThrow(/positive/);
+  });
+
+  it("every probe is visited exactly once per full sweep", () => {
+    const p = new OctahedralUpdatePlanner(7);
+    const seen = [...p.nextBatch(3), ...p.nextBatch(3), ...p.nextBatch(3)];
+    expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6, 0, 1]);
+    expect(new Set(seen.slice(0, 7)).size).toBe(7); // full sweep, no repeats
   });
 });
