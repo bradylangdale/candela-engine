@@ -52,6 +52,7 @@ on:
       - 'apps/web/engine.js'
       - 'apps/web/physics.js'
       - '.github/workflows/visual.yml'
+      - 'scripts/gtao-perf-check.mjs'
   workflow_dispatch:
 
 jobs:
@@ -119,3 +120,23 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: python3 scripts/post-visual-report.py --record visual-check.json --out-dir visual-check
+  gtao-perf-gate:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install capture deps (no repo dependency)
+        run: npm install --no-save --no-package-lock puppeteer-core
+      - name: "GTAO perf gate (#314: 1080p half-res, AO on vs off, both lanes, signed delta |delta| < 1.0 ms)"
+        run: node scripts/gtao-perf-check.mjs --out gtao-perf-check.json
+      - name: Upload perf artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gtao-perf-gate
+          path: gtao-perf-check.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,10 +1,10 @@
 {
   "issue": 314,
-  "date": "2026-12-31T03:28:21.872Z",
+  "date": "2026-12-31T03:52:27.005Z",
   "backingStore": "1920x1080",
   "halfRes": true,
   "budgetMs": 1,
-  "method": "median __candelaFrameMs over 300 frames, AO on vs off, --use-angle=d3d11 native GPU",
+  "method": "median __candelaFrameMs (CPU submission time, not GPU pass cost) over 300 frames, signed AO-on minus AO-off delta, --use-angle=d3d11 native GPU",
   "results": [
     {
       "label": "webgpu-ao-on",
@@ -37,7 +37,7 @@
     {
       "label": "webgl2-ao-on",
       "adapter": "Google Inc. (NVIDIA) / WebKit WebGL",
-      "frameMs": 0.2,
+      "frameMs": 0.3,
       "proof": {
         "api": "webgl2",
         "aoPass": true,
@@ -51,7 +51,7 @@
     {
       "label": "webgl2-ao-off",
       "adapter": "Google Inc. (NVIDIA) / WebKit WebGL",
-      "frameMs": 0.4,
+      "frameMs": 0.2,
       "proof": {
         "api": "webgl2",
         "aoPass": false,
@@ -64,6 +64,6 @@
     }
   ],
   "webgpuDeltaMs": 0,
-  "webgl2DeltaMs": 0.2,
+  "webgl2DeltaMs": 0.1,
   "pass": true
 }

@@ -77,10 +77,14 @@ try {
 } finally { await served.close(); }
 
 for (const r of results) console.log(`${r.label}: ${r.frameMs} ms/frame — ${r.adapter} (aoPass=${r.proof.aoPass})`);
-const gpuDelta = Math.round(Math.abs(results[0].frameMs - results[1].frameMs) * 100) / 100;
-const glDelta = Math.round(Math.abs(results[2].frameMs - results[3].frameMs) * 100) / 100;
-console.log(`GTAO pass delta @1920x1080 half-res: WebGPU ${gpuDelta} ms/frame, WebGL2 ${glDelta} ms/frame (budget < 1.0 ms)`);
-console.log(`RESULT: ${gpuDelta < 1.0 && glDelta < 1.0 ? 'PASS' : 'FAIL'}`);
+// Signed delta: AO-on minus AO-off. A negative value means AO-on
+// measured cheaper than AO-off (CPU submission noise at sub-ms scale);
+// Math.abs() would hide that sign, so the budget gate checks magnitude.
+const gpuDelta = Math.round((results[0].frameMs - results[1].frameMs) * 100) / 100;
+const glDelta = Math.round((results[2].frameMs - results[3].frameMs) * 100) / 100;
+const pass = Math.abs(gpuDelta) < 1.0 && Math.abs(glDelta) < 1.0;
+console.log(`GTAO pass delta @1920x1080 half-res (signed, AO-on minus AO-off): WebGPU ${gpuDelta} ms/frame, WebGL2 ${glDelta} ms/frame (budget |delta| < 1.0 ms)`);
+console.log(`RESULT: ${pass ? 'PASS' : 'FAIL'}`);
 const outIdx = process.argv.indexOf('--out');
 if (outIdx >= 0 && process.argv[outIdx + 1]) {
   const { writeFileSync } = await import('node:fs');
@@ -90,11 +94,11 @@ if (outIdx >= 0 && process.argv[outIdx + 1]) {
     backingStore: '1920x1080',
     halfRes: true,
     budgetMs: 1.0,
-    method: 'median __candelaFrameMs over 300 frames, AO on vs off, --use-angle=d3d11 native GPU',
+    method: 'median __candelaFrameMs (CPU submission time, not GPU pass cost) over 300 frames, signed AO-on minus AO-off delta, --use-angle=d3d11 native GPU',
     results,
     webgpuDeltaMs: gpuDelta,
     webgl2DeltaMs: glDelta,
-    pass: gpuDelta < 1.0 && glDelta < 1.0,
+    pass,
   }, null, 2) + '\n');
 }
-process.exit(gpuDelta < 1.0 && glDelta < 1.0 ? 0 : 1);
+process.exit(pass ? 0 : 1);
