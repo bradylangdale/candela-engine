@@ -31,6 +31,9 @@ jobs:
       - run: node scripts/build-engine-web.mjs --check
       # #258: physics.js sync gate (was missing — generator existed, no CI step)
       - run: node scripts/build-physics-web.mjs --check
+      # #258: m2-bake.json sync gate (generator gained --check; bake fixture
+      # must match the probe/csm/lightmap inputs)
+      - run: node scripts/gen-m2-bake.mjs --check
       - run: node scripts/demo-engine-gate.mjs
 
   harness:
