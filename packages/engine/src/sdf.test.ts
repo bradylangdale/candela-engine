@@ -141,8 +141,14 @@ describe("aoCone", () => {
   });
 
   it("rejects samples < 2 (fibonacci divide-by-(count-1))", () => {
-    expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 1)).toThrow(/samples/);
-    expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 0)).toThrow(/samples/);
-    expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 2.5)).toThrow(/samples/);
+    expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 1)).toThrow(
+      /samples/,
+    );
+    expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 0)).toThrow(
+      /samples/,
+    );
+    expect(() => aoCone(field, [0, 1.1, 0], [0, 1, 0], 0.5, 2.5)).toThrow(
+      /samples/,
+    );
   });
 });
