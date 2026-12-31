@@ -25,10 +25,15 @@
  * Budget (ADR-009): <= 8192 probes, cache <= 8 MiB.
  */
 
+/** Octahedral grid resolution: RES x RES direction bins per probe. */
 export const OCTA_RES = 4;
+/** Number of octahedral direction bins per probe (RES x RES). */
 export const OCTA_BINS = OCTA_RES * OCTA_RES;
+/** Floats stored per bin: RGB radiance, depth mean, depth variance. */
 export const OCTA_FLOATS_PER_BIN = 5; // RGB radiance, mean, variance
+/** Maximum probe count allowed by the ADR-009 cache budget. */
 export const OCTA_MAX_PROBES = 8192;
+/** Maximum cache size in bytes allowed by the ADR-009 budget. */
 export const OCTA_MAX_BYTES = 8 * 1024 * 1024;
 
 /** Bytes a cache of `probeCount` probes occupies. */
