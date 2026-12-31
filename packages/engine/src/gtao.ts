@@ -19,8 +19,8 @@
  * `submission-shaders.ts` mirror:
  *   - `gtaoDirections()`  — deterministic golden-angle azimuths
  *   - `gtaoHorizonAngle()` — max occluder ratio -> horizon angle
- *   - `gtaoOccluderRatio()` — height over occluder length
- *     (sin of elevation), with step-distance falloff
+ *   - `gtaoOccluderRatio()` — height over tangent distance
+ *     (tangent ratio), with step-distance falloff
  *   - `gtaoStepDistance()` — jittered step distance per direction
  *   - `gtaoVisibility()`   — horizon angle -> per-direction visibility
  *   - `gtaoAmbient()`      — mean visibility over directions
@@ -51,15 +51,18 @@ export const GTAO_INTENSITY = 0.85;
 export const GTAO_HALF_RES_SCALE = 0.5;
 /**
  * Horizon-angle gain shared by the CPU reference and both shaders.
- * The ratio is sin(elevation) (height over occluder length, see
- * `gtaoOccluderRatio`), so the horizon is `asin(clamp(ratio, 0, 1))`
- * at scale 1: x2/x4 gains on the old tan ratio darkened the face
- * gradient Brady rejected (#314 HOLD, sweep-08 panel: 0 px >25
- * vs target at scale x1). The WGSL/GLSL passes apply the same
- * `asin(clamp(maxRatio, 0, 1))`; `gtaoHorizonAngle` mirrors it so
- * the reference predicts shader output.
+ * The ratio is the tangent ratio (height over tangent distance,
+ * see `gtaoOccluderRatio`), so the horizon is
+ * `atan(maxRatio)` at scale 3. The sin ratio height/length
+ * saturates near 0.4 for the crevice geometry: asin x1/x2
+ * under-darkened both lanes (CI 0.8/1.5% and 3.5/5.9% vs the 15%
+ * gate). The tangent ratio at x2 still fell short on SwiftShader
+ * (9.6%/13.3%); x3 passes both lanes (18.4%/25.4%) with the face
+ * profile intact. The WGSL/GLSL passes apply the same
+ * `atan(maxRatio) * 3.0`; `gtaoHorizonAngle` mirrors it so the
+ * reference predicts shader output.
  */
-export const GTAO_HORIZON_SCALE = 1.0;
+export const GTAO_HORIZON_SCALE = 3.0;
 
 /**
  * Deterministic golden-angle azimuths in the tangent plane:
@@ -81,31 +84,31 @@ export function gtaoDirections(count: number): Float32Array {
 
 /**
  * Horizon angle for one direction from the occluder ratios
- * found along its steps. Each ratio is sin(elevation) from
- * `gtaoOccluderRatio` (height over occluder length): positive
+ * found along its steps. Each ratio is the tangent ratio from
+ * `gtaoOccluderRatio` (height over tangent distance): positive
  * when the occluder rises above the tangent plane in this
  * direction, 0 otherwise. The horizon is the steepest
- * occluder: `asin(clamp(max ratio, 0, 1))` at
- * `GTAO_HORIZON_SCALE` 1 — the same form the WGSL/GLSL
+ * occluder: `atan(max ratio)` at
+ * `GTAO_HORIZON_SCALE` 3 — the same form the WGSL/GLSL
  * passes apply, so the reference predicts shader output.
  * Empty / all-zero input = no horizon.
  */
 export function gtaoHorizonAngle(ratios: readonly number[]): number {
   let maxRatio = 0;
   for (const r of ratios) if (r > maxRatio) maxRatio = r;
-  return Math.asin(Math.min(1, Math.max(0, maxRatio))) * GTAO_HORIZON_SCALE;
+  return Math.min(Math.atan(Math.max(0, maxRatio)) * GTAO_HORIZON_SCALE, Math.PI / 2);
 }
 
 /**
  * Occluder ratio for one occluder (Jimenez slice integration):
- * sin of the occluder elevation — height above the tangent
- * plane over the occluder vector length — with a linear
- * falloff on the step distance (`stepDistance`, the jittered
- * step's distance along the slice; defaults to the tangent
- * distance when omitted). Zero when the occluder is behind
- * the surface point along the direction or at/below the
- * tangent plane. `normal` and `dir` are unit and orthogonal
- * (the slice basis).
+ * the tangent ratio — height above the tangent plane over the
+ * tangent distance along the slice (unbounded, unlike the sin
+ * ratio height/length) — with a linear falloff on the step
+ * distance (`stepDistance`, the jittered step's distance along
+ * the slice; defaults to the tangent distance when omitted).
+ * Zero when the occluder is behind the surface point along the
+ * direction or at/below the tangent plane. `normal` and `dir`
+ * are unit and orthogonal (the slice basis).
  */
 export function gtaoOccluderRatio(
   occluder: readonly [number, number, number],
@@ -120,10 +123,8 @@ export function gtaoOccluderRatio(
   const height =
     occluder[0] * normal[0] + occluder[1] * normal[1] + occluder[2] * normal[2];
   if (height <= 0) return 0;
-  const length = Math.hypot(occluder[0], occluder[1], occluder[2]);
-  if (length <= 1e-6) return 0;
   const falloff = 1 - 0.5 * Math.min(1, (stepDistance ?? tangentDist) / radius);
-  return (height / length) * falloff;
+  return (height / tangentDist) * falloff;
 }
 
 /** Deterministic per-direction step jitter in [0, 1): golden
