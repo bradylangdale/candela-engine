@@ -155,11 +155,21 @@ function sphereIntersectsAabb(
   radius: number,
   box: { min: [number, number, number]; max: [number, number, number] },
 ): boolean {
+  const [c0, c1, c2] = centre;
+  const [mn0, mn1, mn2] = box.min;
+  const [mx0, mx1, mx2] = box.max;
+  const cs = [c0, c1, c2];
+  const mins = [mn0, mn1, mn2];
+  const maxs = [mx0, mx1, mx2];
   let d2 = 0;
   for (let i = 0; i < 3; i++) {
-    const c = centre[i]!;
+    const c = cs[i] ?? 0;
     const d =
-      c < box.min[i]! ? box.min[i]! - c : c > box.max[i]! ? c - box.max[i]! : 0;
+      c < (mins[i] ?? 0)
+        ? (mins[i] ?? 0) - c
+        : c > (maxs[i] ?? 0)
+          ? c - (maxs[i] ?? 0)
+          : 0;
     d2 += d * d;
     if (d2 > radius * radius) return false;
   }
@@ -264,9 +274,9 @@ export function clusterLights(
   assignment: ClusterAssignment,
   index: number,
 ): number[] {
-  const start = assignment.offsets[index]!;
+  const start = assignment.offsets[index] ?? 0;
   return Array.from(
-    assignment.indices.subarray(start, start + assignment.counts[index]!),
+    assignment.indices.subarray(start, start + (assignment.counts[index] ?? 0)),
   );
 }
 
@@ -290,9 +300,9 @@ export function encodeClusterTexture(assignment: ClusterAssignment): {
   const height = assignment.grid.maxLightsPerCluster;
   const data = new Uint32Array(width * height).fill(CLUSTER_TEXTURE_SENTINEL);
   for (let c = 0; c < width; c++) {
-    const start = assignment.offsets[c]!;
-    for (let slot = 0; slot < assignment.counts[c]!; slot++) {
-      data[c + slot * width] = assignment.indices[start + slot]!;
+    const start = assignment.offsets[c] ?? 0;
+    for (let slot = 0; slot < (assignment.counts[c] ?? 0); slot++) {
+      data[c + slot * width] = assignment.indices[start + slot] ?? 0;
     }
   }
   return {

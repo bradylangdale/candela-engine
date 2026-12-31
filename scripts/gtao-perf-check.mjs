@@ -40,7 +40,7 @@ async function sustainedFrameMs(page) {
   }));
 }
 
-async function measure(label, launch, url, adapterFn) {
+async function measureOnce(label, launch, url, adapterFn) {
   const browser = await puppeteer.launch(launch);
   try {
     const page = await browser.newPage();
@@ -50,12 +50,38 @@ async function measure(label, launch, url, adapterFn) {
     // the WebGPU adapter; on the shared CI runner adapter enumeration
     // under parallel-job load took >30s (run 52897041144: timeout at
     // this wait, no perf samples taken). 120s headroom, budget unchanged.
-    await page.waitForFunction(() => window.__candelaGTAOProof, { timeout: 120000 });
+    // Fail fast with diagnostics if the demo reports initError instead
+    // of hanging the full wait on a dead adapter.
+    await page.waitForFunction(
+      () => window.__candelaGTAOProof || window.__candela?.initError,
+      { timeout: 120000 },
+    );
+    const hasProof = await page.evaluate(() => Boolean(window.__candelaGTAOProof));
+    if (!hasProof) {
+      const state = await page.evaluate(() => ({
+        init: window.__candelaInit ?? 'none',
+        glError: window.__candela?.glError ?? null,
+        out: document.querySelector('#out')?.textContent ?? '',
+      }));
+      throw new Error(`${label}: demo failed before GTAO proof (init=${state.init}, glError=${state.glError}) — ${state.out.slice(0, 200)}`);
+    }
     const adapter = await page.evaluate(adapterFn);
     const frameMs = await sustainedFrameMs(page);
     const proof = await page.evaluate(() => window.__candelaGTAOProof);
     return { label, adapter, frameMs, proof };
   } finally { await browser.close(); }
+}
+
+async function measure(label, launch, url, adapterFn) {
+  // One retry on a fresh browser: adapter enumeration under CI load
+  // occasionally stalls past 120s on the first launch; a second
+  // launch distinguishes a stall from a real init failure.
+  try {
+    return await measureOnce(label, launch, url, adapterFn);
+  } catch (e) {
+    console.log(`${label}: first attempt failed (${e.message}); retrying once`);
+    return await measureOnce(label, launch, url, adapterFn);
+  }
 }
 
 const pageUrl = (api, ao) => `${base}/apps/web/m2-ssao-demo.html?api=${api}&canvas=1920x1080&halfres=1${ao ? '' : '&ao=off'}`;
