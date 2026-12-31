@@ -22,6 +22,7 @@ export * from "./gtao";
 export * from "./math";
 export * from "./meshlets";
 export * from "./node";
+export * from "./octa";
 export * from "./pbr";
 export * from "./primitives";
 export * from "./probes";

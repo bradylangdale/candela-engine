@@ -1,0 +1,238 @@
+/**
+ * Octahedral radiance cache (#318 slice 1, Tier 2 GPU probe update).
+ *
+ * DDGI/RTXGI shape: per probe, radiance and depth moments stored per
+ * octahedral direction bin instead of the reduced 6-axis-bin moments
+ * in gi.ts (#252 L1). Sampling is Chebyshev-weighted against the
+ * stored depth moments — same sampling contract as the CPU grid
+ * (position + normal -> irradiance + visibility), so tiers differ in
+ * update path, not shading forks.
+ *
+ * Slice 1 is the CPU-side cache + binning + sampling core only:
+ * no compute re-trace, no screen cache, no glossy/SSR. Those are
+ * follow-on slices; this one must prove the binning, the Chebyshev
+ * weighting, and the memory budget before any GPU work hangs off it.
+ *
+ * Binning: classic octahedral projection. A direction first maps
+ * to the L1-projected point p = (x, y) / (|x| + |y| + |z|), then
+ *   uv = p                                    (front, z >= 0)
+ *   uv = ((1 - |p.y|) * sign(p.x),
+ *         (1 - |p.x|) * sign(p.y))            (back, z < 0, folded)
+ * then quantizes to a RES x RES grid (RES = 4 -> 16 bins). The fold
+ * applies to p, not to the raw unit components: on the equator
+ * |p.x| + |p.y| = 1, so (1 - |p.y|) = |p.x| and the back formula
+ * reduces to p — continuous across the equator (the raw-component
+ * fold jumps by up to ~0.5 in uv there). Continuous except at the
+ * octahedron vertices, which is acceptable for a cache bin.
+ *
+ * Resolution rationale (ADR-009 §3.1/3.2 specifies an 8×8 half-float
+ * GPU cache): this CPU slice stores F32, so 8×8 would cost 1280
+ * B/probe = 10 MiB at the 8192-probe cap, over the 8 MiB budget.
+ * RES = 4 F32 costs 320 B/probe = 2.5 MiB at 8192 probes, inside the
+ * cap; the GPU follow-on slice takes the 8×8 half-float form.
+ *
+ * Per bin: RGB radiance + depth mean + depth variance (5 floats).
+ * Budget (ADR-009): <= 8192 probes, cache <= 8 MiB.
+ */
+
+/** Octahedral grid resolution: RES x RES direction bins per probe.
+ * 4 (not the ADR 8×8 half-float GPU form): 4×4 F32 = 320 B/probe,
+ * 2.5 MiB at 8192 probes, inside the 8 MiB cap; 8×8 F32 would be
+ * 1280 B/probe = 10 MiB, over budget. */
+export const OCTA_RES = 4;
+/** Number of octahedral direction bins per probe (RES x RES). */
+export const OCTA_BINS = OCTA_RES * OCTA_RES;
+/** Floats stored per bin: RGB radiance, depth mean, depth variance. */
+export const OCTA_FLOATS_PER_BIN = 5; // RGB radiance, mean, variance
+/** Maximum probe count allowed by the ADR-009 cache budget. */
+export const OCTA_MAX_PROBES = 8192;
+/** Maximum cache size in bytes allowed by the ADR-009 budget. */
+export const OCTA_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Bytes a cache of `probeCount` probes occupies. */
+export function octaCacheBytes(probeCount: number): number {
+  if (!Number.isInteger(probeCount) || probeCount < 0)
+    throw new Error(
+      `octaCacheBytes: probeCount must be a non-negative integer, got ${probeCount}`,
+    );
+  return (
+    probeCount *
+    OCTA_BINS *
+    OCTA_FLOATS_PER_BIN *
+    Float32Array.BYTES_PER_ELEMENT
+  );
+}
+
+/** True when `probeCount` fits the ADR-009 cache budget. */
+export function octaWithinBudget(probeCount: number): boolean {
+  if (!Number.isInteger(probeCount) || probeCount < 0) return false;
+  return (
+    probeCount <= OCTA_MAX_PROBES &&
+    octaCacheBytes(probeCount) <= OCTA_MAX_BYTES
+  );
+}
+
+/**
+ * Octahedral bin index for a direction. Accepts any non-zero, finite
+ * vector (normalized internally). Throws on a zero or non-finite
+ * vector (NaN/Infinity components would otherwise normalize to NaN
+ * and silently quantize to a bogus bin).
+ */
+export function octahedralBin(dir: readonly [number, number, number]): number {
+  const [x, y, z] = dir;
+  const len = Math.hypot(x, y, z);
+  if (!Number.isFinite(len))
+    throw new Error(`octahedralBin: non-finite direction`);
+  if (!(len > 0)) throw new Error(`octahedralBin: zero direction`);
+  const nx = x / len;
+  const ny = y / len;
+  const nz = z / len;
+  let u: number;
+  let v: number;
+  if (nz >= 0) {
+    const d = Math.abs(nx) + Math.abs(ny) + Math.abs(nz);
+    u = nx / d;
+    v = ny / d;
+  } else {
+    // Fold the back hemisphere onto the front: project to p first
+    // (L1 norm), then (1-|p.y|)*sign(p.x), (1-|p.x|)*sign(p.y).
+    // On the equator |p.x|+|p.y| = 1, so this reduces to p and is
+    // continuous with the front branch (the raw-component fold was
+    // not: it jumps bins for off-axis directions).
+    const d = Math.abs(nx) + Math.abs(ny) + Math.abs(nz);
+    const px = nx / d;
+    const py = ny / d;
+    u = (1 - Math.abs(py)) * (px < 0 ? -1 : 1);
+    v = (1 - Math.abs(px)) * (py < 0 ? -1 : 1);
+  }
+  const gx = Math.min(
+    OCTA_RES - 1,
+    Math.max(0, Math.floor(((u + 1) / 2) * OCTA_RES)),
+  );
+  const gy = Math.min(
+    OCTA_RES - 1,
+    Math.max(0, Math.floor(((v + 1) / 2) * OCTA_RES)),
+  );
+  return gy * OCTA_RES + gx;
+}
+
+/**
+ * Chebyshev visibility weight for a sample at distance `dist` from a
+ * probe whose bin stored depth `mean`/`variance`. Mirrors
+ * giVisibilityWeight (gi.ts): 1 inside the mean, else
+ * (var / (var + diff^2))^2. Negative mean is the absent sentinel.
+ * Guarded: non-finite mean/variance/dist returns 0 (no visibility)
+ * rather than propagating NaN, and negative variance is clamped to
+ * 0 so the weight never exceeds 1 (var/(var+diff^2) > 1 when var < 0).
+ */
+export function octaChebyshevWeight(
+  mean: number,
+  variance: number,
+  dist: number,
+): number {
+  if (
+    !Number.isFinite(mean) ||
+    !Number.isFinite(variance) ||
+    !Number.isFinite(dist)
+  )
+    return 0;
+  if (mean < 0 || dist <= mean) return 1;
+  const diff = dist - mean;
+  const varClamped = Math.max(0, variance);
+  const cheb = varClamped / (varClamped + diff * diff);
+  return cheb * cheb;
+}
+
+/**
+ * Per-probe octahedral radiance cache. Flat Float32Array:
+ * probe * (OCTA_BINS * 5) + bin * 5 + {0,1,2: RGB, 3: mean, 4: variance}.
+ * Unwritten bins read as black radiance with absent visibility.
+ */
+export class OctahedralCache {
+  readonly probeCount: number;
+  readonly data: Float32Array;
+
+  constructor(probeCount: number) {
+    if (!Number.isInteger(probeCount) || probeCount < 1)
+      throw new Error(
+        `OctahedralCache: probeCount must be a positive integer, got ${probeCount}`,
+      );
+    if (!octaWithinBudget(probeCount))
+      throw new Error(
+        `OctahedralCache: ${probeCount} probes exceeds budget (<=${OCTA_MAX_PROBES} probes, <=${OCTA_MAX_BYTES} bytes)`,
+      );
+    this.probeCount = probeCount;
+    this.data = new Float32Array(probeCount * OCTA_BINS * OCTA_FLOATS_PER_BIN);
+    // Absent-visibility sentinel: mean = -1 everywhere by default.
+    for (let i = 3; i < this.data.length; i += OCTA_FLOATS_PER_BIN)
+      this.data[i] = -1;
+  }
+
+  private offset(probe: number, bin: number): number {
+    if (!Number.isInteger(probe) || probe < 0 || probe >= this.probeCount)
+      throw new Error(
+        `OctahedralCache: probe ${probe} out of range [0, ${this.probeCount})`,
+      );
+    return (probe * OCTA_BINS + bin) * OCTA_FLOATS_PER_BIN;
+  }
+
+  /** Store RGB radiance + depth moments for `dir` at `probe`. Throws
+   * on non-finite radiance/mean/variance or negative variance
+   * (a NaN/negative moment would silently poison every later sample). */
+  store(
+    probe: number,
+    dir: readonly [number, number, number],
+    radiance: readonly [number, number, number],
+    mean: number,
+    variance: number,
+  ): void {
+    if (
+      !Number.isFinite(radiance[0]) ||
+      !Number.isFinite(radiance[1]) ||
+      !Number.isFinite(radiance[2]) ||
+      !Number.isFinite(mean) ||
+      !Number.isFinite(variance)
+    )
+      throw new Error(
+        `OctahedralCache: store got a non-finite radiance/mean/variance`,
+      );
+    if (variance < 0)
+      throw new Error(
+        `OctahedralCache: store variance must be >= 0, got ${variance}`,
+      );
+    const o = this.offset(probe, octahedralBin(dir));
+    this.data[o] = radiance[0];
+    this.data[o + 1] = radiance[1];
+    this.data[o + 2] = radiance[2];
+    this.data[o + 3] = mean;
+    this.data[o + 4] = variance;
+  }
+
+  /**
+   * Sample radiance for `dir` at `probe`, attenuated by the
+   * Chebyshev weight at distance `dist` (distance from probe to
+   * the shading point). Returns black for unwritten bins. Throws
+   * on non-finite or negative `dist`.
+   */
+  sample(
+    probe: number,
+    dir: readonly [number, number, number],
+    dist: number,
+  ): [number, number, number] {
+    if (!Number.isFinite(dist) || dist < 0)
+      throw new Error(
+        `OctahedralCache: sample dist must be a finite non-negative number, got ${dist}`,
+      );
+    const o = this.offset(probe, octahedralBin(dir));
+    const w = octaChebyshevWeight(
+      this.data[o + 3] ?? -1,
+      this.data[o + 4] ?? 0,
+      dist,
+    );
+    return [
+      (this.data[o] ?? 0) * w,
+      (this.data[o + 1] ?? 0) * w,
+      (this.data[o + 2] ?? 0) * w,
+    ];
+  }
+}
