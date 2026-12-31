@@ -16,7 +16,7 @@
  * Binning: classic octahedral projection. A unit direction maps to
  * the octahedron surface as
  *   uv = (x, y) / (|x| + |y| + |z|)            (front, z >= 0)
- *   uv = (1 - |x|, 1 - |y|) * sign(x, y)      (back, z < 0, folded)
+ *   uv = ((1 - |y|) * sign(x), (1 - |x|) * sign(y))  (back, z < 0, folded)
  * then quantizes to a RES x RES grid (RES = 4 -> 16 bins). The fold
  * is the standard octahedral unwrap; it is continuous except at the
  * octahedron vertices, which is acceptable for a cache bin.
@@ -52,6 +52,7 @@ export function octaCacheBytes(probeCount: number): number {
 
 /** True when `probeCount` fits the ADR-009 cache budget. */
 export function octaWithinBudget(probeCount: number): boolean {
+  if (!Number.isInteger(probeCount) || probeCount < 0) return false;
   return (
     probeCount <= OCTA_MAX_PROBES &&
     octaCacheBytes(probeCount) <= OCTA_MAX_BYTES
@@ -76,10 +77,10 @@ export function octahedralBin(dir: readonly [number, number, number]): number {
     u = nx / d;
     v = ny / d;
   } else {
-    // Fold the back hemisphere onto the front: (1-|x|)*sign(x),
-    // (1-|y|)*sign(y) — the standard octahedral unwrap for z < 0.
-    u = (1 - Math.abs(nx)) * Math.sign(nx || 1);
-    v = (1 - Math.abs(ny)) * Math.sign(ny || 1);
+    // Fold the back hemisphere onto the front: (1-|y|)*sign(x),
+    // (1-|x|)*sign(y) — the standard octahedral unwrap for z < 0.
+    u = (1 - Math.abs(ny)) * Math.sign(nx || 1);
+    v = (1 - Math.abs(nx)) * Math.sign(ny || 1);
   }
   const gx = Math.min(
     OCTA_RES - 1,

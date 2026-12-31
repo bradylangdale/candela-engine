@@ -31,6 +31,41 @@ describe("#318 octahedral radiance cache (slice 1)", () => {
     expect(new Set(bins).size).toBe(dirs.length);
   });
 
+  it("back-hemisphere fold is continuous across the equator", () => {
+    const pairs: Array<
+      [readonly [number, number, number], readonly [number, number, number]]
+    > = [
+      [
+        [1, 0, 0.1],
+        [1, 0, -0.1],
+      ],
+      [
+        [0.9, 0.1, 0.1],
+        [0.9, 0.1, -0.1],
+      ],
+      [
+        [-0.9, 0.1, 0.1],
+        [-0.9, 0.1, -0.1],
+      ],
+      [
+        [0.1, -0.9, 0.1],
+        [0.1, -0.9, -0.1],
+      ],
+    ];
+    for (const [front, back] of pairs) {
+      expect(octahedralBin(back)).toBe(octahedralBin(front));
+    }
+    // [1,0,-0.1] must land in the front bin 11, not the transposed 14.
+    expect(octahedralBin([1, 0, -0.1])).toBe(11);
+  });
+
+  it("octaWithinBudget is a predicate: invalid input returns false", () => {
+    expect(octaWithinBudget(-1)).toBe(false);
+    expect(octaWithinBudget(1.5)).toBe(false);
+    expect(octaWithinBudget(Number.NaN)).toBe(false);
+    expect(octaWithinBudget(0)).toBe(true);
+  });
+
   it("zero direction throws", () => {
     expect(() => octahedralBin([0, 0, 0])).toThrow(/zero/);
   });
