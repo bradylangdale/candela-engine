@@ -97,7 +97,11 @@ async function measure(label, launch, url, adapterFn) {
 const pageUrl = (api, ao) => `${base}/apps/web/m2-ssao-demo.html?api=${api}&canvas=1920x1080&halfres=1${ao ? '' : '&ao=off'}`;
 
 try {
-  const gpuLaunch = { executablePath: exe, headless: true, args: ['--no-sandbox', '--window-size=1920,1080', '--use-angle=d3d11', '--enable-unsafe-webgpu', '--use-webgpu-adapter=default', '--enable-features=Vulkan', '--disable-vulkan-surface'], ignoreDefaultArgs: ['--use-angle=swiftshader-webgl'] };
+  // protocolTimeout: sustainedFrameMs collects 300 rAF samples in one
+  // page.evaluate; on SwiftShader a 1920x1080 half-res frame takes
+  // ~300 ms of raster, so 300 samples outlive the 180 s CDP default
+  // (run 52906327486: Runtime.callFunctionOn timed out on both attempts).
+  const gpuLaunch = { executablePath: exe, headless: true, protocolTimeout: 600000, args: ['--no-sandbox', '--window-size=1920,1080', '--use-angle=d3d11', '--enable-unsafe-webgpu', '--use-webgpu-adapter=default', '--enable-features=Vulkan', '--disable-vulkan-surface'], ignoreDefaultArgs: ['--use-angle=swiftshader-webgl'] };
   const gpuAdapter = () => navigator.gpu?.requestAdapter().then((a) => a?.info ? `${a.info.vendor} ${a.info.device} (${a.info.architecture})` : 'adapter-no-info').catch(() => 'adapter-error');
   results.push(await measure('webgpu-ao-on', gpuLaunch, pageUrl('webgpu', true), gpuAdapter));
   results.push(await measure('webgpu-ao-off', gpuLaunch, pageUrl('webgpu', false), gpuAdapter));
@@ -111,7 +115,7 @@ try {
     // fall back to the unmasked vendor + RENDERER string.
     return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER) ?? `${gl.getParameter(ext.UNMASKED_VENDOR_WEBGL)} / ${gl.getParameter(gl.RENDERER)}`) : 'renderer-info-unavailable';
   };
-  const glLaunch = { executablePath: exe, headless: true, args: ['--no-sandbox', '--window-size=1920,1080', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'], ignoreDefaultArgs: ['--use-angle=swiftshader-webgl'] };
+  const glLaunch = { executablePath: exe, headless: true, protocolTimeout: 600000, args: ['--no-sandbox', '--window-size=1920,1080', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'], ignoreDefaultArgs: ['--use-angle=swiftshader-webgl'] };
   results.push(await measure('webgl2-ao-on', glLaunch, pageUrl('webgl2', true), glAdapter));
   results.push(await measure('webgl2-ao-off', glLaunch, pageUrl('webgl2', false), glAdapter));
 } finally { await served.close(); }
