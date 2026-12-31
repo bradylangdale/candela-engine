@@ -4,16 +4,16 @@ import {
   SSGI_EDGE_FADE_PX,
   SSGI_HALF_RES_SCALE,
   SSGI_RAYS,
+  type SSGIProjector,
   ssgiBlend,
   ssgiBounceSample,
-  ssgiConfidence,
   ssgiCompute,
+  ssgiConfidence,
   ssgiFeedback,
   ssgiHalfResDimensions,
   ssgiHemisphereDirections,
   ssgiMarch,
   ssgiSampleDepth,
-  type SSGIProjector,
 } from "./ssgi";
 
 /** Toy projector: view x/y -> pixels at 10 px per unit, depth = -z. */
@@ -55,9 +55,13 @@ describe("#315 SSGI — depth sampling", () => {
     expect(ssgiSampleDepth(depth, 2, 2, 0.5, 0)).toBeCloseTo(1.5, 6);
     expect(ssgiSampleDepth(depth, 2, 2, 0.5, 0.5)).toBeCloseTo(2.5, 6);
     expect(ssgiSampleDepth(depth, 2, 2, 2, 0)).toBe(Number.POSITIVE_INFINITY);
-    expect(ssgiSampleDepth(depth, 2, 2, -0.1, 0)).toBe(Number.POSITIVE_INFINITY);
+    expect(ssgiSampleDepth(depth, 2, 2, -0.1, 0)).toBe(
+      Number.POSITIVE_INFINITY,
+    );
     const poisoned = new Float32Array([Number.NaN, 2, 3, 4]);
-    expect(ssgiSampleDepth(poisoned, 2, 2, 0, 0)).toBe(Number.POSITIVE_INFINITY);
+    expect(ssgiSampleDepth(poisoned, 2, 2, 0, 0)).toBe(
+      Number.POSITIVE_INFINITY,
+    );
   });
 });
 
@@ -88,7 +92,9 @@ describe("#315 SSGI — depth march", () => {
       ssgiMarch(toyProjector, depth, 2, 2, [0, 0, 0], [0, 0, -1], { steps: 0 }),
     ).toThrow("steps must be > 0");
     expect(() =>
-      ssgiMarch(toyProjector, depth, 2, 2, [0, 0, 0], [0, 0, -1], { maxDist: 0 }),
+      ssgiMarch(toyProjector, depth, 2, 2, [0, 0, 0], [0, 0, -1], {
+        maxDist: 0,
+      }),
     ).toThrow("maxDist must be > 0");
   });
 });
@@ -99,13 +105,20 @@ describe("#315 SSGI — confidence fade", () => {
     const h = 32;
     expect(ssgiConfidence(16, 16, w, h, 5, 5)).toBe(1);
     expect(ssgiConfidence(0, 16, w, h, 5, 5)).toBe(0);
-    expect(ssgiConfidence(16, 16, w, h, 5, 5 + SSGI_DISOCCLUSION_DEPTH * 2)).toBe(0);
-    expect(ssgiConfidence(16, 16, w, h, 5, 5 + SSGI_DISOCCLUSION_DEPTH / 2)).toBe(1);
+    expect(
+      ssgiConfidence(16, 16, w, h, 5, 5 + SSGI_DISOCCLUSION_DEPTH * 2),
+    ).toBe(0);
+    expect(
+      ssgiConfidence(16, 16, w, h, 5, 5 + SSGI_DISOCCLUSION_DEPTH / 2),
+    ).toBe(1);
     // Frame 1: no previous depth — edge term only, interior stays 1.
     expect(ssgiConfidence(16, 16, w, h, 5, Number.NaN)).toBe(1);
     // Edge fade spans SSGI_EDGE_FADE_PX pixels from the border.
     expect(ssgiConfidence(SSGI_EDGE_FADE_PX, 16, w, h, 5, 5)).toBe(1);
-    expect(ssgiConfidence(SSGI_EDGE_FADE_PX / 2, 16, w, h, 5, 5)).toBeCloseTo(0.5, 6);
+    expect(ssgiConfidence(SSGI_EDGE_FADE_PX / 2, 16, w, h, 5, 5)).toBeCloseTo(
+      0.5,
+      6,
+    );
   });
 });
 
@@ -113,7 +126,9 @@ describe("#315 SSGI — blend and feedback", () => {
   it("blend at confidence 0 returns the probe term exactly; 1 adds the bounce", () => {
     expect(ssgiBlend([0.2, 0.3, 0.4], [1, 1, 1], 0)).toEqual([0.2, 0.3, 0.4]);
     expect(ssgiBlend([0.2, 0.3, 0.4], [1, 1, 1], 1)).toEqual([1.2, 1.3, 1.4]);
-    expect(ssgiBlend([0.2, Number.NaN, 0.4], [1, 1, 1], 1)).toEqual([1.2, 1, 1.4]);
+    expect(ssgiBlend([0.2, Number.NaN, 0.4], [1, 1, 1], 1)).toEqual([
+      1.2, 1, 1.4,
+    ]);
   });
 
   it("feedback blends history and current, and never propagates NaN", () => {
@@ -121,7 +136,9 @@ describe("#315 SSGI — blend and feedback", () => {
     expect(blended[0]).toBeCloseTo(0.85, 6);
     expect(blended[1]).toBeCloseTo(0.15, 6);
     expect(blended[2]).toBe(0);
-    expect(ssgiFeedback([Number.NaN, 1, 1], [0, 0, 0], 0.85)).toEqual([0, 0.85, 0.85]);
+    expect(ssgiFeedback([Number.NaN, 1, 1], [0, 0, 0], 0.85)).toEqual([
+      0, 0.85, 0.85,
+    ]);
   });
 
   it("feedback converges over N frames toward the steady state, no ghosting", () => {
@@ -141,7 +158,7 @@ describe("#315 SSGI — bounce sampling", () => {
     const feedback = new Float32Array(4 * 2 * 3); // width*height*3
     feedback[1 * 4 * 3 + 1 * 3] = 2; // pixel (1,1), red channel
     const s = ssgiBounceSample(feedback, 4, 2, 1, 1, 1, 0.5);
-    expect(s[0]).toBeCloseTo(2 * 0.5 / 2, 6);
+    expect(s[0]).toBeCloseTo((2 * 0.5) / 2, 6);
     expect(s[1]).toBe(0);
     expect(ssgiBounceSample(feedback, 4, 2, 99, 1, 1, 1)).toEqual([0, 0, 0]);
   });

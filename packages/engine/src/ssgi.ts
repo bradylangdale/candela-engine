@@ -54,6 +54,7 @@ export const SSGI_DISOCCLUSION_DEPTH = 0.25;
 /** Default previous-frame feedback blend weight (1 = pure history). */
 export const SSGI_FEEDBACK_BLEND = 0.85;
 
+/** Tunable SSGI parameters; omitted fields fall back to slice-1 defaults. */
 export interface SSGIOptions {
   rays?: number;
   steps?: number;
@@ -63,6 +64,7 @@ export interface SSGIOptions {
   feedbackBlend?: number;
 }
 
+/** Maps view-space points to half-res pixel coordinates and view depth. */
 export interface SSGIProjector {
   /** View-space point -> half-res pixel coords + view depth, or null. */
   project(viewPoint: readonly [number, number, number]): {
@@ -72,6 +74,7 @@ export interface SSGIProjector {
   } | null;
 }
 
+/** Successful depth march: hit pixel coordinates and distance. */
 export interface SSGIMarchHit {
   hit: true;
   /** Half-res pixel coordinates of the hit (float, bilinear-ready). */
@@ -80,6 +83,7 @@ export interface SSGIMarchHit {
   /** View-space distance from the origin to the hit. */
   distance: number;
 }
+/** Depth march that missed every pixel in the half-res depth buffer. */
 export interface SSGIMarchMiss {
   hit: false;
 }
@@ -90,7 +94,8 @@ export interface SSGIMarchMiss {
  * angle ordering, no RNG. `count` <= 0 throws.
  */
 export function ssgiHemisphereDirections(count: number): Vec3[] {
-  if (count <= 0) throw new Error("ssgiHemisphereDirections: count must be > 0");
+  if (count <= 0)
+    throw new Error("ssgiHemisphereDirections: count must be > 0");
   const dirs: Vec3[] = [];
   const golden = Math.PI * (3 - Math.sqrt(5));
   for (let i = 0; i < count; i++) {
@@ -112,8 +117,15 @@ export function ssgiHalfResDimensions(
   width: number,
   height: number,
 ): [number, number] {
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
-    throw new Error("ssgiHalfResDimensions: width/height must be positive integers");
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    throw new Error(
+      "ssgiHalfResDimensions: width/height must be positive integers",
+    );
   }
   const hw = Math.floor(width * SSGI_HALF_RES_SCALE);
   const hh = Math.floor(height * SSGI_HALF_RES_SCALE);
@@ -135,7 +147,14 @@ export function ssgiSampleDepth(
   x: number,
   y: number,
 ): number {
-  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > width - 1 || y > height - 1) {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    x < 0 ||
+    y < 0 ||
+    x > width - 1 ||
+    y > height - 1
+  ) {
     return Number.POSITIVE_INFINITY;
   }
   const x0 = Math.floor(x);
@@ -184,8 +203,17 @@ export function ssgiMarch(
     const projected = projector.project(point);
     if (projected === null) continue;
     if (!Number.isFinite(projected.depth)) continue;
-    const surface = ssgiSampleDepth(depth, width, height, projected.x, projected.y);
-    if (Number.isFinite(surface) && projected.depth >= surface - SSGI_HIT_BIAS) {
+    const surface = ssgiSampleDepth(
+      depth,
+      width,
+      height,
+      projected.x,
+      projected.y,
+    );
+    if (
+      Number.isFinite(surface) &&
+      projected.depth >= surface - SSGI_HIT_BIAS
+    ) {
       return { hit: true, x: projected.x, y: projected.y, distance: t };
     }
   }
@@ -210,9 +238,11 @@ export function ssgiConfidence(
   options: SSGIOptions = {},
 ): number {
   const edgeFadePx = options.edgeFadePx ?? SSGI_EDGE_FADE_PX;
-  const disocclusionDepth = options.disocclusionDepth ?? SSGI_DISOCCLUSION_DEPTH;
+  const disocclusionDepth =
+    options.disocclusionDepth ?? SSGI_DISOCCLUSION_DEPTH;
   const borderDistance = Math.min(x, width - 1 - x, y, height - 1 - y);
-  const edge = edgeFadePx <= 0 ? 1 : Math.min(1, Math.max(0, borderDistance / edgeFadePx));
+  const edge =
+    edgeFadePx <= 0 ? 1 : Math.min(1, Math.max(0, borderDistance / edgeFadePx));
   let disocclusion = 1;
   if (Number.isFinite(prevDepth) && Number.isFinite(currentDepth)) {
     const delta = Math.abs(currentDepth - prevDepth);
@@ -300,6 +330,7 @@ export function ssgiBounceSample(
   return out;
 }
 
+/** Per-frame half-res inputs for the SSGI detail-layer computation. */
 export interface SSGIComputeInput {
   /** Half-res buffer width/height. */
   width: number;
@@ -320,6 +351,7 @@ export interface SSGIComputeInput {
   options?: SSGIOptions;
 }
 
+/** SSGI output: indirect RGB term and per-pixel confidence. */
 export interface SSGIComputeResult {
   /** Half-res RGB indirect term: probe + confidence * bounce. */
   indirect: Float32Array;
@@ -329,16 +361,17 @@ export interface SSGIComputeResult {
   hits: number;
 }
 
-function tangentBasis(
-  normal: readonly [number, number, number],
-): { t1: Vec3; t2: Vec3 } {
+function tangentBasis(normal: readonly [number, number, number]): {
+  t1: Vec3;
+  t2: Vec3;
+} {
   const len = Math.hypot(normal[0], normal[1], normal[2]);
   if (!(len > 0)) throw new Error("ssgiCompute: normal must be non-zero");
   const n: Vec3 = [normal[0] / len, normal[1] / len, normal[2] / len];
   const seed: Vec3 = Math.abs(n[1]) < 0.999 ? [0, 1, 0] : [1, 0, 0];
-  let tx = seed[1] * n[2] - seed[2] * n[1];
-  let ty = seed[2] * n[0] - seed[0] * n[2];
-  let tz = seed[0] * n[1] - seed[1] * n[0];
+  const tx = seed[1] * n[2] - seed[2] * n[1];
+  const ty = seed[2] * n[0] - seed[0] * n[2];
+  const tz = seed[0] * n[1] - seed[1] * n[0];
   const tl = Math.hypot(tx, ty, tz) || 1;
   const t1: Vec3 = [tx / tl, ty / tl, tz / tl];
   // t2 = n x t1
@@ -360,11 +393,15 @@ function tangentBasis(
  */
 export function ssgiCompute(input: SSGIComputeInput): SSGIComputeResult {
   const { width, height } = input;
-  if (width <= 0 || height <= 0) throw new Error("ssgiCompute: width/height must be > 0");
+  if (width <= 0 || height <= 0)
+    throw new Error("ssgiCompute: width/height must be > 0");
   const pixels = width * height;
-  if (input.depth.length < pixels) throw new Error("ssgiCompute: depth buffer too small");
-  if (input.origins.length < pixels * 3) throw new Error("ssgiCompute: origins buffer too small");
-  if (input.normals.length < pixels * 3) throw new Error("ssgiCompute: normals buffer too small");
+  if (input.depth.length < pixels)
+    throw new Error("ssgiCompute: depth buffer too small");
+  if (input.origins.length < pixels * 3)
+    throw new Error("ssgiCompute: origins buffer too small");
+  if (input.normals.length < pixels * 3)
+    throw new Error("ssgiCompute: normals buffer too small");
   const rays = input.options?.rays ?? SSGI_RAYS;
   const localDirs = ssgiHemisphereDirections(rays);
   const indirect = new Float32Array(pixels * 3);
@@ -393,15 +430,32 @@ export function ssgiCompute(input: SSGIComputeInput): SSGIComputeResult {
         local[0] * t1[1] + local[1] * nUnit[1] + local[2] * t2[1],
         local[0] * t1[2] + local[1] * nUnit[2] + local[2] * t2[2],
       ];
-      const result = ssgiMarch(input.projector, input.depth, width, height, origin, dir, input.options);
+      const result = ssgiMarch(
+        input.projector,
+        input.depth,
+        width,
+        height,
+        origin,
+        dir,
+        input.options,
+      );
       if (result.hit) {
         hits++;
-        const sample = input.prevFeedback
-          ? ssgiBounceSample(input.prevFeedback, width, height, result.x, result.y, result.distance, local[1])
+        const sample: [number, number, number] = input.prevFeedback
+          ? ssgiBounceSample(
+              input.prevFeedback,
+              width,
+              height,
+              result.x,
+              result.y,
+              result.distance,
+              local[1],
+            )
           : [0, 0, 0];
-        bounce[0]! += sample[0]!;
-        bounce[1]! += sample[1]!;
-        bounce[2]! += sample[2]!;
+        const [sr, sg, sb] = sample;
+        bounce[0] += sr;
+        bounce[1] += sg;
+        bounce[2] += sb;
       }
     }
     const avg: [number, number, number] = [
