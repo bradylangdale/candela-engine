@@ -1,0 +1,69 @@
+{
+  "issue": 314,
+  "date": "2026-12-31T03:52:27.005Z",
+  "backingStore": "1920x1080",
+  "halfRes": true,
+  "budgetMs": 1,
+  "method": "median __candelaFrameMs (CPU submission time, not GPU pass cost) over 300 frames, signed AO-on minus AO-off delta, --use-angle=d3d11 native GPU",
+  "results": [
+    {
+      "label": "webgpu-ao-on",
+      "adapter": "nvidia  (lovelace)",
+      "frameMs": 0.1,
+      "proof": {
+        "api": "webgpu",
+        "aoPass": true,
+        "aoOff": false,
+        "multiBounce": false,
+        "directions": 16,
+        "radius": 0.6,
+        "intensity": 0.85
+      }
+    },
+    {
+      "label": "webgpu-ao-off",
+      "adapter": "nvidia  (lovelace)",
+      "frameMs": 0.1,
+      "proof": {
+        "api": "webgpu",
+        "aoPass": false,
+        "aoOff": true,
+        "multiBounce": false,
+        "directions": 16,
+        "radius": 0.6,
+        "intensity": 0.85
+      }
+    },
+    {
+      "label": "webgl2-ao-on",
+      "adapter": "Google Inc. (NVIDIA) / WebKit WebGL",
+      "frameMs": 0.3,
+      "proof": {
+        "api": "webgl2",
+        "aoPass": true,
+        "aoOff": false,
+        "multiBounce": false,
+        "directions": 16,
+        "radius": 0.6,
+        "intensity": 0.85
+      }
+    },
+    {
+      "label": "webgl2-ao-off",
+      "adapter": "Google Inc. (NVIDIA) / WebKit WebGL",
+      "frameMs": 0.2,
+      "proof": {
+        "api": "webgl2",
+        "aoPass": false,
+        "aoOff": true,
+        "multiBounce": false,
+        "directions": 16,
+        "radius": 0.6,
+        "intensity": 0.85
+      }
+    }
+  ],
+  "webgpuDeltaMs": 0,
+  "webgl2DeltaMs": 0.1,
+  "pass": true
+}

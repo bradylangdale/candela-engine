@@ -17,13 +17,15 @@
 <canvas id="gl" width="480" height="480"></canvas>
 <pre id="out">running…</pre>
 <script type="module">
-import { createEngineRenderer, cubeGeometry, groundGeometry, fixedCameraMatrices, perspective, invert, ssaoKernel, SSAO_KERNEL_SIZE, SSAO_RADIUS, SSAO_BIAS, SSAO_INTENSITY } from './engine.js';
+import { createEngineRenderer, cubeGeometry, groundGeometry, fixedCameraMatrices, perspective, invert, GTAO_DIRECTIONS, GTAO_RADIUS, GTAO_BIAS, GTAO_INTENSITY } from './engine.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 const { eye, view, vp } = fixedCameraMatrices(null);
 const canvas = document.querySelector('#gl');
+const canvasSize = /^(\d+)x(\d+)$/.exec(params.get('canvas') ?? '');
+if (canvasSize) { canvas.width = Number(canvasSize[1]); canvas.height = Number(canvasSize[2]); }
 window.__candelaProject = (x, y, z) => {
   const clip = [vp[0]*x+vp[4]*y+vp[8]*z+vp[12], vp[1]*x+vp[5]*y+vp[9]*z+vp[13], vp[2]*x+vp[6]*y+vp[10]*z+vp[14], vp[3]*x+vp[7]*y+vp[11]*z+vp[15]];
   if (clip[3] <= 0) return null;
@@ -34,27 +36,38 @@ try {
   const renderer = await createEngineRenderer(canvas, { api, deferPresentUntilSample: new URLSearchParams(location.search).has('sample') });
   window.__candelaInit = 'ready';
   const proj = perspective(Math.PI/3, 1, 0.1, 100);
-  const upView = [view[4], view[5], view[6]];
+  // #314 evidence modes (m2-ssao-check): ?ao=off omits the GTAO pass
+  // entirely (before/after contact check); ?bounce=1 enables the
+  // multi-bounce correction (coloured-bounce sampled-pixel check).
+  const aoOff = params.get('ao') === 'off';
+  const bounce = params.get('bounce') === '1';
   const scene = {
     meshes: [{ geometry: cubeGeometry(0.5) }, { geometry: groundGeometry() }],
     viewProj: vp, cameraPosition: eye, shading: 'unlit',
-    ssao: { kernel: ssaoKernel(SSAO_KERNEL_SIZE, upView), invProj: invert(proj),
-      proj, upView, radius: SSAO_RADIUS, bias: SSAO_BIAS, intensity: SSAO_INTENSITY },
+    // #314: GTAO horizon integration, both lanes (WebGL2 FBO pass).
+    // multiBounce off by default: on the white ground (albedo 1) the
+    // bounce term returns ambient to ~1 and erases contact darkening;
+    // the bounce curve itself is unit-tested in gtao.test.ts.
+    ...(aoOff ? {} : { gtao: { invProj: invert(proj), proj,
+      radius: GTAO_RADIUS, bias: GTAO_BIAS, intensity: GTAO_INTENSITY, multiBounce: bounce, halfRes: params.get('halfres') === '1' } }),
   };
-  window.__candelaSSAOProof = { api, aoPass: renderer.backend === 'webgpu',
-    kernelSize: SSAO_KERNEL_SIZE, radius: SSAO_RADIUS, intensity: SSAO_INTENSITY, upView };
+  window.__candelaGTAOProof = { api, aoPass: !aoOff, aoOff, multiBounce: bounce, directions: GTAO_DIRECTIONS,
+    radius: GTAO_RADIUS, intensity: GTAO_INTENSITY };
+  window.__candelaSSAOProof = window.__candelaGTAOProof; // legacy alias
   window.__candelaSample = () => renderer.sample();
   let frame = 0;
   const render = () => {
+    const t0 = performance.now();
     const stats = renderer.render(scene);
+    window.__candelaFrameMs = Math.round((performance.now() - t0) * 1000) / 1000;
     frame++;
     window.__candelaFrame = frame;
     window.__candela = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
-      ok: renderer.error() === null, glError: renderer.error(), ssao: true, api };
+      ok: renderer.error() === null, glError: renderer.error(), gtao: !aoOff, ssao: true, api };
     requestAnimationFrame(render);
   };
   render();
-  log('READY ssao api=' + api + ' upView=' + JSON.stringify(upView.map(v => +v.toFixed(3))));
+  log('READY gtao api=' + api + ' directions=' + GTAO_DIRECTIONS);
 } catch (e) {
   window.__candela = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
     glError: String(e?.message ?? e), ssao: true, api, initError: true,

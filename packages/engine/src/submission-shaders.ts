@@ -286,8 +286,11 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     var shadow = 1.0;
     let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
+      // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
+      // packCSMUniforms remapDepth), so d is NDC z, and texture
+      // v=0 is the top row while clip y is up (same as pointShadow).
+      let suv = vec2f(sClip.x * 0.5 + 0.5, 0.5 - sClip.y * 0.5);
+      let d = sClip.z / sClip.w;
       let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
       let bias = biasAt(ci);
       var lit = 0.0;
@@ -330,8 +333,11 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     var shadow = 1.0;
     let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
+      // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
+      // packCSMUniforms remapDepth), so d is NDC z, and texture
+      // v=0 is the top row while clip y is up (same as pointShadow).
+      let suv = vec2f(sClip.x * 0.5 + 0.5, 0.5 - sClip.y * 0.5);
+      let d = sClip.z / sClip.w;
       let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
       let bias = biasAt(ci);
       var lit = 0.0;
@@ -377,8 +383,11 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     var shadow = 1.0;
     let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
-      let suv = sClip.xy * 0.5 + 0.5;
-      let d = sClip.z * 0.5 + 0.5;
+      // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
+      // packCSMUniforms remapDepth), so d is NDC z, and texture
+      // v=0 is the top row while clip y is up (same as pointShadow).
+      let suv = vec2f(sClip.x * 0.5 + 0.5, 0.5 - sClip.y * 0.5);
+      let d = sClip.z / sClip.w;
       let texel = select(1.0 / 1024.0, csm.texel, csm.texel > 0.0);
       let bias = biasAt(ci);
       var lit = 0.0;
@@ -438,41 +447,129 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   return vec4f(rgb + emissive + (ign - 0.5) / 255.0, outAlpha);
 }`;
 
-/** WebGPU ambient-occlusion pass shader (WGSL). */
+/** WebGPU GTAO pass shader (WGSL, #314).
+ *  Horizon integration in the tangent plane: reconstruct view
+ *  position from depth, estimate the normal from the depth
+ *  gradient, then for 16 golden-angle directions x 12 jittered
+ * steps find the steepest occluder (sin of elevation:
+ * height over occluder length, step-distance falloff)
+ * and take visibility from the horizon
+ *  angle (mirrors gtao.ts). Multi-bounce uses the
+ *  scene colour luminance as the bounce albedo. `mode` 0 =
+ *  modulate colour in place; 1 = write the AO factor alone
+ *  (half-res buffer for the bilateral upsample pass). The
+ *  depth24plus texture stores raw GL NDC z (clip z/w in
+ *  [-1, 1]) for the GL-style projection the demos use, so
+ *  reconstruct takes `ndc.z = depth` and the hit test uses
+ *  `expected = clip.z / clip.w` (#314 HOLD #1). */
 export const AO_WGSL = /* wgsl */ `
-struct AOUniforms { invVP: mat4x4f, proj: mat4x4f, upView: vec3f, resolution: vec2f, radius: f32, bias: f32, intensity: f32 }
+struct AOUniforms { invVP: mat4x4f, proj: mat4x4f, resolution: vec2f,
+  radius: f32, bias: f32, intensity: f32, multiBounce: f32, mode: f32, pad: f32 }
 @group(0) @binding(0) var<uniform> ao: AOUniforms;
-@group(0) @binding(1) var<uniform> kernel: array<vec3f, 32>;
-@group(0) @binding(2) var depthTex: texture_depth_2d;
-@group(0) @binding(3) var depthSampler: sampler;
-@group(0) @binding(4) var colorTex: texture_2d<f32>;
-@group(0) @binding(5) var colorSampler: sampler;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var depthSampler: sampler;
+@group(0) @binding(3) var colorTex: texture_2d<f32>;
+@group(0) @binding(4) var colorSampler: sampler;
 @vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
   var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
   return vec4f(p[idx], 0.0, 1.0); }
+fn reconstruct(uv: vec2f) -> vec3f {
+  let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
+  // Raw GL NDC z: the depth texture stores clip z/w in [-1, 1]
+  // for the GL-style projection (#314 HOLD #1) — no *2-1 remap.
+  let ndc = vec3(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0), depth);
+  var vp = ao.invVP * vec4f(ndc, 1.0);
+  return vp.xyz / vp.w; }
 @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let uv = position.xy / ao.resolution;
+  let viewPos = reconstruct(uv);
+  let texel = 1.0 / ao.resolution;
+  let px = reconstruct(uv + vec2(texel.x, 0.0)) - viewPos;
+  let py = reconstruct(uv + vec2(0.0, texel.y)) - viewPos;
+  var normal = normalize(cross(py, px));
+  if (dot(normal, viewPos) > 0.0) { normal = -normal; }
+  let arb = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(normal.x) > 0.9);
+  let tangent = normalize(arb - normal * dot(arb, normal));
+  let bitangent = normalize(cross(normal, tangent));
   let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
-  let ndc = vec3(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0), depth * 2.0 - 1.0);
-  var viewPos = ao.invVP * vec4f(ndc, 1.0);
-  viewPos /= viewPos.w;
-  var hits = 0;
-  for (var i: i32 = 0; i < 32; i = i + 1) {
-    let samplePos = viewPos.xyz + kernel[i] * ao.radius;
-    let clip = ao.proj * vec4f(samplePos, 1.0);
-    if (clip.w <= 0.0001) { continue; }
-    let suvNdc = clip.xy / clip.w * 0.5 + 0.5;
-    let suv = vec2(suvNdc.x, 1.0 - suvNdc.y);
-    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
-    let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
-    let depthAtSample = (clip.z / clip.w + 1.0) * 0.5;
-    if (sampled < depthAtSample - ao.bias) { hits = hits + 1; } }
-  let occlusion = 1.0 - f32(hits) / 32.0;
-  let factor = 1.0 - (1.0 - occlusion * occlusion) * ao.intensity;
+  let color = textureSampleLevel(colorTex, colorSampler, uv, 0).rgb;
+  var ambient = 0.0;
+  for (var d: i32 = 0; d < 16; d = d + 1) {
+    let theta = 2.39996322972865 * f32(d);
+    let dir = tangent * cos(theta) + bitangent * sin(theta);
+    // Per-direction jitter (golden-ratio fractional part) so the
+    // step lattice never draws a stationary ring edge.
+    let jitter = fract(f32(d) * 0.618033988749895);
+    var maxRatio = 0.0;
+    for (var step: i32 = 0; step < 12; step = step + 1) {
+      let dist = ao.radius * (f32(step) + 0.5 + (jitter - 0.5) * 0.5) / 12.0;
+      let samplePos = viewPos + dir * dist;
+      let clip = ao.proj * vec4f(samplePos, 1.0);
+      if (clip.w <= 0.0001) { continue; }
+      var suv = vec2(clip.xy / clip.w * 0.5 + 0.5);
+      suv.y = 1.0 - suv.y;
+      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
+      // Raw NDC expected depth, matching reconstruct (#314 HOLD #1).
+      let expected = clip.z / clip.w;
+      let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
+      if (sampled < expected) {
+        let occluder = reconstruct(suv) - viewPos;
+        let tangentDist = dot(occluder, dir);
+        let height = dot(occluder, normal);
+        if (tangentDist > 0.000001 && height > ao.bias) {
+          let falloff = 1.0 - 0.5 * min(1.0, dist / ao.radius);
+          maxRatio = max(maxRatio, height / length(occluder) * falloff); } } }
+    // Linear-in-sin visibility (gtao.ts GTAO_VISIBILITY_GAIN):
+    // cos(asin(ratio)) under-darkened ~10x vs Suzanne reference;
+    // tan gains drew the face band. World-space height bias.
+    ambient += clamp(1.0 - 0.85 * maxRatio, 0.0, 1.0); }
+  ambient /= 16.0;
+  // Multi-bounce: bounce albedo from colour luminance.
+  let albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
+  if (ao.multiBounce > 0.5) {
+    for (var i: i32 = 0; i < 2; i = i + 1) {
+      ambient = ambient + (1.0 - ambient) * albedo * ambient; } }
+  ambient = clamp(ambient, 0.0, 1.0);
+  let factor = 1.0 - (1.0 - ambient * ambient) * ao.intensity;
+  if (ao.mode > 0.5) { return vec4f(factor, 0.0, 0.0, 1.0); }
   let ign = fract(52.9829189 * fract(dot(position.xy,
     vec2f(0.06711056, 0.00583715))));
-  return vec4f(textureSampleLevel(colorTex, colorSampler, uv, 0).rgb * factor
-    + (ign - 0.5) / 255.0, 1.0); }`;
+  return vec4f(color * factor + (ign - 0.5) / 255.0, 1.0); }`;
+
+/** Alias: the AO pass is GTAO since #314. */
+export const GTAO_WGSL = AO_WGSL;
+
+/** WebGPU half-res bilateral upsample (WGSL, #314): blends the
+ *  four half-res AO neighbours of a full-res pixel, weighted by
+ *  depth and luminance Gaussians against the centre sample
+ *  (mirrors bilateralWeight in gtao.ts). */
+export const UPSAMPLE_WGSL = /* wgsl */ `
+struct UpUniforms { resolution: vec2f, halfTexel: vec2f, sigmaDepth: f32, sigmaLum: f32 }
+@group(0) @binding(0) var<uniform> up: UpUniforms;
+@group(0) @binding(1) var aoHalfTex: texture_2d<f32>;
+@group(0) @binding(2) var aoSampler: sampler;
+@group(0) @binding(3) var depthTex: texture_depth_2d;
+@group(0) @binding(4) var depthSampler: sampler;
+@group(0) @binding(5) var colorTex: texture_2d<f32>;
+@group(0) @binding(6) var colorSampler: sampler;
+@vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[idx], 0.0, 1.0); }
+fn lum(rgb: vec3f) -> f32 { return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b; }
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let uv = position.xy / up.resolution;
+  let centerDepth = textureSampleLevel(depthTex, depthSampler, uv, 0);
+  let centerColor = textureSampleLevel(colorTex, colorSampler, uv, 0).rgb;
+  var sum = 0.0; var wsum = 0.0;
+  for (var oy: i32 = -1; oy <= 1; oy = oy + 2) {
+    for (var ox: i32 = -1; ox <= 1; ox = ox + 2) {
+      let nuv = uv + vec2(f32(ox), f32(oy)) * up.halfTexel;
+      let w = exp(-0.5 * (pow((centerDepth - textureSampleLevel(depthTex, depthSampler, nuv, 0)) / up.sigmaDepth, 2.0)
+        + pow((lum(centerColor) - lum(textureSampleLevel(colorTex, colorSampler, nuv, 0).rgb)) / up.sigmaLum, 2.0)));
+      sum += w * textureSampleLevel(aoHalfTex, aoSampler, nuv, 0).r; wsum += w; } }
+  let ign = fract(52.9829189 * fract(dot(position.xy,
+    vec2f(0.06711056, 0.00583715))));
+  return vec4f(centerColor * (sum / max(wsum, 1e-6)) + (ign - 0.5) / 255.0, 1.0); }`;
 
 /** WebGL2 lane vertex shader (GLSL). */
 export const GLSL_VERT = `#version 300 es
@@ -883,3 +980,100 @@ void main() {
   vec3 emissive = hasTex(8.0) ? uEmissive * textureLod(uEmissiveTex, vUv, 0.0).rgb : uEmissive;
   fragColor = vec4(rgb + emissive + (ign - 0.5) / 255.0, outAlpha);
 }`;
+
+/** WebGL2 fullscreen triangle vertex (no attributes). */
+export const GTAO_VERT = `#version 300 es
+void main() {
+  vec2 p = (gl_VertexID == 0) ? vec2(-1.0, -1.0)
+          : (gl_VertexID == 1) ? vec2(3.0, -1.0) : vec2(-1.0, 3.0);
+  gl_Position = vec4(p, 0.0, 1.0); }`;
+
+/** WebGL2 GTAO pass (GLSL, #314): horizon integration mirroring
+ *  AO_WGSL / gtao.ts — 12 jittered steps, sin of elevation
+ *  (height over occluder length, step-distance falloff), scale x1.
+ *  `uMode` 0 = modulate colour, 1 = write AO
+ *  factor alone (half-res buffer for the upsample pass). */
+export const GTAO_FRAG = `#version 300 es
+precision highp float;
+uniform mat4 uInvVP; uniform mat4 uProj;
+uniform vec2 uResolution; uniform float uRadius; uniform float uBias;
+uniform float uIntensity; uniform float uMultiBounce; uniform float uMode;
+uniform sampler2D uDepthTex; uniform sampler2D uColorTex;
+out vec4 fragColor;
+vec3 reconstruct(vec2 uv) {
+  float depth = texture(uDepthTex, uv).r;
+  vec3 ndc = vec3(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0, depth * 2.0 - 1.0);
+  vec4 vp = uInvVP * vec4(ndc, 1.0);
+  return vp.xyz / vp.w; }
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec3 viewPos = reconstruct(uv);
+  vec2 texel = 1.0 / uResolution;
+  vec3 px = reconstruct(uv + vec2(texel.x, 0.0)) - viewPos;
+  vec3 py = reconstruct(uv + vec2(0.0, texel.y)) - viewPos;
+  vec3 normal = normalize(cross(py, px));
+  if (dot(normal, viewPos) > 0.0) normal = -normal;
+  vec3 arb = abs(normal.x) > 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 tangent = normalize(arb - normal * dot(arb, normal));
+  vec3 bitangent = normalize(cross(normal, tangent));
+  float depth = texture(uDepthTex, uv).r;
+  vec3 color = texture(uColorTex, uv).rgb;
+  float ambient = 0.0;
+  for (int d = 0; d < 16; d++) {
+    float theta = 2.39996322972865 * float(d);
+    vec3 dir = tangent * cos(theta) + bitangent * sin(theta);
+    // Per-direction jitter (golden-ratio fractional part) so the
+    // step lattice never draws a stationary ring edge.
+    float jitter = fract(float(d) * 0.618033988749895);
+    float maxRatio = 0.0;
+    for (int step = 0; step < 12; step++) {
+      float dist = uRadius * (float(step) + 0.5 + (jitter - 0.5) * 0.5) / 12.0;
+      vec3 samplePos = viewPos + dir * dist;
+      vec4 clip = uProj * vec4(samplePos, 1.0);
+      if (clip.w <= 0.0001) continue;
+      vec2 suv = clip.xy / clip.w * 0.5 + 0.5; // WebGL UV origin is bottom-left: no flip
+      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
+      float expected = clip.z / clip.w * 0.5 + 0.5;
+      float sampled = texture(uDepthTex, suv).r;
+      if (sampled < expected) {
+        vec3 occluder = reconstruct(suv) - viewPos;
+        float tangentDist = dot(occluder, dir);
+        float height = dot(occluder, normal);
+        if (tangentDist > 0.000001 && height > uBias) {
+          float falloff = 1.0 - 0.5 * min(1.0, dist / uRadius);
+          maxRatio = max(maxRatio, height / length(occluder) * falloff); } } }
+    // Linear-in-sin visibility, world-space height bias (gtao.ts).
+    ambient += clamp(1.0 - 0.85 * maxRatio, 0.0, 1.0); }
+  ambient /= 16.0;
+  float albedo = clamp(0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b, 0.0, 1.0);
+  if (uMultiBounce > 0.5) {
+    for (int i = 0; i < 2; i++) ambient += (1.0 - ambient) * albedo * ambient; }
+  ambient = clamp(ambient, 0.0, 1.0);
+  float factor = 1.0 - (1.0 - ambient * ambient) * uIntensity;
+  if (uMode > 0.5) { fragColor = vec4(factor, 0.0, 0.0, 1.0); return; }
+  fragColor = vec4(color * factor, 1.0); }`;
+
+/** WebGL2 half-res bilateral upsample (GLSL, #314): mirror of
+ *  UPSAMPLE_WGSL.
+ */
+export const UPSAMPLE_FRAG = `#version 300 es
+precision highp float;
+uniform vec2 uResolution; uniform vec2 uHalfTexel;
+uniform float uSigmaDepth; uniform float uSigmaLum;
+uniform sampler2D uAoHalfTex; uniform sampler2D uDepthTex; uniform sampler2D uColorTex;
+out vec4 fragColor;
+float lum(vec3 rgb) { return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b; }
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  float centerDepth = texture(uDepthTex, uv).r;
+  vec3 centerColor = texture(uColorTex, uv).rgb;
+  float sum = 0.0; float wsum = 0.0;
+  for (int oy = -1; oy <= 1; oy += 2) {
+    for (int ox = -1; ox <= 1; ox += 2) {
+      vec2 nuv = uv + vec2(float(ox), float(oy)) * uHalfTexel;
+      float w = exp(-0.5 * (pow((centerDepth - texture(uDepthTex, nuv).r) / uSigmaDepth, 2.0)
+        + pow((lum(centerColor) - lum(texture(uColorTex, nuv).rgb)) / uSigmaLum, 2.0)));
+      sum += w * texture(uAoHalfTex, nuv).r; wsum += w; } }
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  fragColor = vec4(centerColor * (sum / max(wsum, 1e-6)) + (ign - 0.5) / 255.0, 1.0); }`;

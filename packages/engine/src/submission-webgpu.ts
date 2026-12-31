@@ -28,7 +28,7 @@ import {
   packPointShadowUniforms,
   shadowPlan,
 } from "./submission";
-import { AO_WGSL, WGSL } from "./submission-shaders";
+import { AO_WGSL, UPSAMPLE_WGSL, WGSL } from "./submission-shaders";
 import {
   IDENTITY,
   modelDeterminantSign,
@@ -85,7 +85,9 @@ export class WebGPURenderer implements EngineRenderer {
   private depthTex: any;
   private frameTex: any;
   private sceneTex: any;
+  private aoHalfTex: any;
   private aoPipeline: any;
+  private upPipeline: any;
   private depthPipeline: any;
   private depthTexPipeline: any;
   private depthLayout: any;
@@ -99,6 +101,7 @@ export class WebGPURenderer implements EngineRenderer {
   private shadowTexGen = 0;
   private dummyShadow: any;
   private aoLayout: any;
+  private upLayout: any;
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
   private envTextures = new WeakMap<object, any>();
   private envSampler: any;
@@ -348,15 +351,22 @@ export class WebGPURenderer implements EngineRenderer {
       format: r.format,
       usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
     });
+    r.aoHalfTex = r.device.createTexture({
+      size: [
+        Math.max(1, Math.floor(canvas.width / 2)),
+        Math.max(1, Math.floor(canvas.height / 2)),
+      ],
+      format: r.format,
+      usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
+    });
     const aoModule = r.device.createShaderModule({ code: AO_WGSL });
     r.aoLayout = r.device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
-        { binding: 1, visibility: 0x2, buffer: { type: "uniform" } },
-        { binding: 2, visibility: 0x2, texture: { sampleType: "depth" } },
-        { binding: 3, visibility: 0x2, sampler: { type: "non-filtering" } },
-        { binding: 4, visibility: 0x2, texture: { sampleType: "float" } },
-        { binding: 5, visibility: 0x2, sampler: { type: "filtering" } },
+        { binding: 1, visibility: 0x2, texture: { sampleType: "depth" } },
+        { binding: 2, visibility: 0x2, sampler: { type: "non-filtering" } },
+        { binding: 3, visibility: 0x2, texture: { sampleType: "float" } },
+        { binding: 4, visibility: 0x2, sampler: { type: "filtering" } },
       ],
     });
     r.aoPipeline = r.device.createRenderPipeline({
@@ -364,6 +374,28 @@ export class WebGPURenderer implements EngineRenderer {
       vertex: { module: aoModule, entryPoint: "vs" },
       fragment: {
         module: aoModule,
+        entryPoint: "fs",
+        targets: [{ format: r.format }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+    const upModule = r.device.createShaderModule({ code: UPSAMPLE_WGSL });
+    r.upLayout = r.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
+        { binding: 1, visibility: 0x2, texture: { sampleType: "float" } },
+        { binding: 2, visibility: 0x2, sampler: { type: "filtering" } },
+        { binding: 3, visibility: 0x2, texture: { sampleType: "depth" } },
+        { binding: 4, visibility: 0x2, sampler: { type: "non-filtering" } },
+        { binding: 5, visibility: 0x2, texture: { sampleType: "float" } },
+        { binding: 6, visibility: 0x2, sampler: { type: "filtering" } },
+      ],
+    });
+    r.upPipeline = r.device.createRenderPipeline({
+      layout: r.device.createPipelineLayout({ bindGroupLayouts: [r.upLayout] }),
+      vertex: { module: upModule, entryPoint: "vs" },
+      fragment: {
+        module: upModule,
         entryPoint: "fs",
         targets: [{ format: r.format }],
       },
@@ -827,7 +859,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         pass.end();
       }
     }
-    const sceneTarget = scene.ssao ? this.sceneTex : target;
+    const aoActive = !!(scene.gtao ?? scene.ssao);
+    const sceneTarget = aoActive ? this.sceneTex : target;
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
@@ -841,7 +874,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         view: this.depthTex.createView(),
         depthClearValue: 1.0,
         depthLoadOp: "clear",
-        depthStoreOp: scene.ssao ? "store" : "discard",
+        depthStoreOp: aoActive ? "store" : "discard",
       },
     });
     let triangles = 0;
@@ -852,7 +885,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     // (#250) in the same 136-float layout; hashing the packed
     // block keys the pool, so a moving point light re-keys it.
     const csmData = scene.csm
-      ? packCSMUniforms(scene.csm)
+      ? packCSMUniforms(scene.csm, true)
       : packPointShadowUniforms(scene, true);
     const pbrData = packPBRUniforms(scene.pbr);
     const csmHash = csmData ? hashFloats(csmData) : "none";
@@ -955,54 +988,130 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       if (!mesh.lines) triangles += mesh.geometry.indices.length / 3;
     }
     pass.end();
-    if (scene.ssao) {
-      const ao = scene.ssao;
-      const aoData = new Float32Array(44);
-      aoData.set(ao.invProj.subarray(0, 16), 0);
-      aoData.set(ao.proj.subarray(0, 16), 16);
-      aoData.set(ao.upView, 32);
-      aoData[36] = this.canvas.width;
-      aoData[37] = this.canvas.height;
-      aoData[38] = ao.radius;
-      aoData[39] = ao.bias;
-      aoData[40] = ao.intensity;
-      const kernelPadded = new Float32Array(32 * 4);
-      for (let i = 0; i < 32; i++)
-        kernelPadded.set(ao.kernel.subarray(i * 3, i * 3 + 3), i * 4);
+    if (aoActive) {
+      const ao = scene.gtao ?? scene.ssao!;
       const mkUniform = (data: Float32Array) => {
         const buf = allocBuf(data.byteLength);
         this.device.queue.writeBuffer(buf, 0, data);
         return buf;
       };
-      const bindGroup = allocBindGroup(this.aoLayout, [
-        { binding: 0, resource: { buffer: mkUniform(aoData) } },
-        { binding: 1, resource: { buffer: mkUniform(kernelPadded) } },
-        { binding: 2, resource: this.depthTex.createView() },
-        { binding: 3, resource: this.device.createSampler({}) },
-        { binding: 4, resource: this.sceneTex.createView() },
-        {
-          binding: 5,
-          resource: this.device.createSampler({
-            magFilter: "linear",
-            minFilter: "linear",
-          }),
-        },
-      ]);
-      const aoPass = encoder.beginRenderPass({
-        colorAttachments: [
+      const aoBind = (w: number, h: number, mode: number) => {
+        const data = new Float32Array(40);
+        data.set(ao.invProj.subarray(0, 16), 0);
+        data.set(ao.proj.subarray(0, 16), 16);
+        data[32] = w;
+        data[33] = h;
+        data[34] = ao.radius;
+        data[35] = ao.bias;
+        data[36] = ao.intensity;
+        data[37] = ao.multiBounce === false ? 0 : 1;
+        data[38] = mode;
+        return allocBindGroup(this.aoLayout, [
+          { binding: 0, resource: { buffer: mkUniform(data) } },
+          { binding: 1, resource: this.depthTex.createView() },
+          { binding: 2, resource: this.device.createSampler({}) },
+          { binding: 3, resource: this.sceneTex.createView() },
           {
-            view: target.createView(),
-            loadOp: "clear",
-            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
-            storeOp: "store",
+            binding: 4,
+            resource: this.device.createSampler({
+              magFilter: "linear",
+              minFilter: "linear",
+            }),
           },
-        ],
-      });
-      aoPass.setPipeline(this.aoPipeline);
-      aoPass.setBindGroup(0, bindGroup);
-      aoPass.draw(3);
-      aoPass.end();
-      triangles += 1;
+        ]);
+      };
+      if (!ao.halfRes) {
+        const aoPass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: target.createView(),
+              loadOp: "clear",
+              clearValue: {
+                r: clear[0],
+                g: clear[1],
+                b: clear[2],
+                a: clear[3],
+              },
+              storeOp: "store",
+            },
+          ],
+        });
+        aoPass.setPipeline(this.aoPipeline);
+        aoPass.setBindGroup(
+          0,
+          aoBind(this.canvas.width, this.canvas.height, 0),
+        );
+        aoPass.draw(3);
+        aoPass.end();
+        triangles += 1;
+      } else {
+        const hw = Math.max(1, Math.floor(this.canvas.width / 2));
+        const hh = Math.max(1, Math.floor(this.canvas.height / 2));
+        const halfPass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: this.aoHalfTex.createView(),
+              loadOp: "clear",
+              clearValue: { r: 1, g: 0, b: 0, a: 1 },
+              storeOp: "store",
+            },
+          ],
+        });
+        halfPass.setPipeline(this.aoPipeline);
+        halfPass.setBindGroup(0, aoBind(hw, hh, 1));
+        halfPass.draw(3);
+        halfPass.end();
+        const upData = new Float32Array(6);
+        upData[0] = this.canvas.width;
+        upData[1] = this.canvas.height;
+        upData[2] = 1 / hw;
+        upData[3] = 1 / hh;
+        upData[4] = 0.01;
+        upData[5] = 0.1;
+        const upPass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: target.createView(),
+              loadOp: "clear",
+              clearValue: {
+                r: clear[0],
+                g: clear[1],
+                b: clear[2],
+                a: clear[3],
+              },
+              storeOp: "store",
+            },
+          ],
+        });
+        upPass.setPipeline(this.upPipeline);
+        upPass.setBindGroup(
+          0,
+          allocBindGroup(this.upLayout, [
+            { binding: 0, resource: { buffer: mkUniform(upData) } },
+            { binding: 1, resource: this.aoHalfTex.createView() },
+            {
+              binding: 2,
+              resource: this.device.createSampler({
+                magFilter: "linear",
+                minFilter: "linear",
+              }),
+            },
+            { binding: 3, resource: this.depthTex.createView() },
+            { binding: 4, resource: this.device.createSampler({}) },
+            { binding: 5, resource: this.sceneTex.createView() },
+            {
+              binding: 6,
+              resource: this.device.createSampler({
+                magFilter: "linear",
+                minFilter: "linear",
+              }),
+            },
+          ]),
+        );
+        upPass.draw(3);
+        upPass.end();
+        triangles += 2;
+      }
     }
     return { encoder, triangles: triangles + shadowTriangles, plan };
   }
@@ -1026,6 +1135,11 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       });
       this.sceneTex = this.device.createTexture({
         size: [w, h],
+        format: this.format,
+        usage: 0x10 | 0x04,
+      });
+      this.aoHalfTex = this.device.createTexture({
+        size: [Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2))],
         format: this.format,
         usage: 0x10 | 0x04,
       });
@@ -1093,13 +1207,19 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       this.device.queue.submit([encoder.finish()]);
     }
     if (presentTarget) this.presentCount++;
+    const aoDraws =
+      (scene.gtao ?? scene.ssao)
+        ? (scene.gtao ?? scene.ssao)!.halfRes
+          ? 2
+          : 1
+        : 0;
     return {
-      drawCalls: scene.meshes.length + (plan ? 6 : 0) + (scene.ssao ? 1 : 0),
+      drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
       triangles,
       mainDrawCalls: scene.meshes.length,
       mainTriangles:
         triangles -
-        (scene.ssao ? 1 : 0) -
+        aoDraws -
         (plan
           ? plan.casters.reduce(
               (a: number, m: SubmissionMesh) =>

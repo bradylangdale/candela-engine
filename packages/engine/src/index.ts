@@ -18,6 +18,7 @@ export * from "./device";
 export * from "./env";
 export * from "./gi";
 export * from "./gltf";
+export * from "./gtao";
 export * from "./math";
 export * from "./node";
 export * from "./pbr";
