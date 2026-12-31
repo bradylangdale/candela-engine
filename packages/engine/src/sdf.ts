@@ -165,6 +165,7 @@ export interface SDFBudgetReport {
   voxelBytes: number;
 }
 
+/** Report a baked SDF field's atlas size against the ADR budget. */
 export function sdfBudgetReport(field: SDFField): SDFBudgetReport {
   const bytes = field.data.byteLength;
   return {
