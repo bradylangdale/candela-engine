@@ -348,6 +348,16 @@ describe("buildPagedAsset", () => {
     expect(() => parsePagedAsset(JSON.stringify(pageTampered))).toThrow(
       /page .* triangleTotal/,
     );
+    const triStartTampered = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    triStartTampered.meshlets[1]!.triStart += 5;
+    expect(() => parsePagedAsset(JSON.stringify(triStartTampered))).toThrow(
+      /triStart/,
+    );
+    const materialTampered = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    materialTampered.pages[0]!.materialIds = ["bogus"];
+    expect(() => parsePagedAsset(JSON.stringify(materialTampered))).toThrow(
+      /materialIds/,
+    );
     expect(() => parsePagedAsset("not json")).toThrow(/invalid JSON/);
     expect(() => parsePagedAsset("{}")).toThrow(/v1/);
   });
@@ -362,7 +372,11 @@ describe("buildPagedAsset", () => {
     expect(asset.meshlets.every((m) => m.triCount <= 8)).toBe(true);
     expect(asset.header.maxTriangles).toBe(8);
     expect(asset.pages).toHaveLength(2); // 4 meshlets, 2 per page
-    expect(() => buildPagedAsset(positions, [{ materialId: "flat", indices }], { maxMeshletsPerPage: 0 })).toThrow(RangeError);
+    expect(() =>
+      buildPagedAsset(positions, [{ materialId: "flat", indices }], {
+        maxMeshletsPerPage: 0,
+      }),
+    ).toThrow(RangeError);
     expect(() => buildPagedAsset(positions, [], {})).toThrow();
   });
 });

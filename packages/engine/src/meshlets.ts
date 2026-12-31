@@ -566,7 +566,11 @@ export function decodeQuantizedVec(
   origin: readonly [number, number, number],
   step: number,
 ): [number, number, number] {
-  return [origin[0] + q.x * step, origin[1] + q.y * step, origin[2] + q.z * step];
+  return [
+    origin[0] + q.x * step,
+    origin[1] + q.y * step,
+    origin[2] + q.z * step,
+  ];
 }
 
 /** Decode a quantized AABB back to world space. */
@@ -606,15 +610,19 @@ export function buildPagedAsset(
   const dag = buildDag(meshlets);
 
   // Origin + step: grid over the union of meshlet bounds.
-  let sceneMin: [number, number, number] = [Infinity, Infinity, Infinity];
-  let sceneMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  const sceneMin: [number, number, number] = [Infinity, Infinity, Infinity];
+  const sceneMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   for (const m of meshlets) {
     for (let i = 0; i < 3; i++) {
       sceneMin[i] = Math.min(sceneMin[i]!, m.bounds.min[i]!);
       sceneMax[i] = Math.max(sceneMax[i]!, m.bounds.max[i]!);
     }
   }
-  const origin: [number, number, number] = [sceneMin[0]!, sceneMin[1]!, sceneMin[2]!];
+  const origin: [number, number, number] = [
+    sceneMin[0]!,
+    sceneMin[1]!,
+    sceneMin[2]!,
+  ];
   const span = Math.max(
     sceneMax[0]! - sceneMin[0]!,
     sceneMax[1]! - sceneMin[1]!,
@@ -703,7 +711,8 @@ export function buildPagedAsset(
     // No fixed point in range (unreachable for realistic sizes): stamp
     // the measured length of the current form so the header is close.
     asset.header.serializedBytes = encoder.encode(JSON.stringify(asset)).length;
-    asset.header.bytesPerTriangle = asset.header.serializedBytes / triangleTotal;
+    asset.header.bytesPerTriangle =
+      asset.header.serializedBytes / triangleTotal;
   }
   return asset;
 }
@@ -711,14 +720,18 @@ export function buildPagedAsset(
 /**
  * Parse + validate a serialized paged cluster asset.
  * Throws on bad format/version, duplicate meshlet ids, page ranges that
- * don't tile the meshlet array exactly, or dangling DAG references.
+ * don't tile the meshlet array exactly, per-material triStart gaps/overlaps,
+ * page materialIds that don't match the meshlets in range, or dangling DAG
+ * references.
  */
 export function parsePagedAsset(json: string): PagedClusterAsset {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
   } catch (err) {
-    throw new Error(`parsePagedAsset: invalid JSON (${(err as Error).message})`);
+    throw new Error(
+      `parsePagedAsset: invalid JSON (${(err as Error).message})`,
+    );
   }
   if (
     typeof parsed !== "object" ||
@@ -740,13 +753,25 @@ export function parsePagedAsset(json: string): PagedClusterAsset {
   }
   const ids = new Set<string>();
   for (const m of asset.meshlets) {
-    if (ids.has(m.id)) throw new Error(`parsePagedAsset: duplicate meshlet id ${m.id}`);
+    if (ids.has(m.id))
+      throw new Error(`parsePagedAsset: duplicate meshlet id ${m.id}`);
     ids.add(m.id);
   }
   if (asset.header.meshletCount !== asset.meshlets.length)
     throw new Error("parsePagedAsset: header meshletCount mismatch");
   if (asset.header.pageCount !== asset.pages.length)
     throw new Error("parsePagedAsset: header pageCount mismatch");
+  // triStart is per-material (partitionMeshlets restarts at 0 per group),
+  // so contiguity is tracked per materialId in meshlet-array order.
+  const nextTriStart = new Map<string, number>();
+  for (const m of asset.meshlets) {
+    const expected = nextTriStart.get(m.materialId) ?? 0;
+    if (m.triStart !== expected)
+      throw new Error(
+        `parsePagedAsset: meshlet ${m.id} triStart ${m.triStart} != expected ${expected} for material ${m.materialId}`,
+      );
+    nextTriStart.set(m.materialId, m.triStart + m.triCount);
+  }
   let nextStart = 0;
   for (const page of asset.pages) {
     const [start, end] = page.meshletRange;
@@ -755,12 +780,22 @@ export function parsePagedAsset(json: string): PagedClusterAsset {
         `parsePagedAsset: page ${page.index} range [${start}, ${end}] does not tile`,
       );
     nextStart = end + 1;
-    const pageTriangles = asset.meshlets
-      .slice(start, end + 1)
-      .reduce((sum, m) => sum + m.triCount, 0);
+    const pageMeshlets = asset.meshlets.slice(start, end + 1);
+    const pageTriangles = pageMeshlets.reduce((sum, m) => sum + m.triCount, 0);
     if (page.triangleTotal !== pageTriangles)
       throw new Error(
         `parsePagedAsset: page ${page.index} triangleTotal ${page.triangleTotal} != meshlet sum ${pageTriangles}`,
+      );
+    const expectedMaterials = [
+      ...new Set(pageMeshlets.map((m) => m.materialId)),
+    ].sort();
+    const actualMaterials = [...page.materialIds].sort();
+    if (
+      expectedMaterials.length !== actualMaterials.length ||
+      expectedMaterials.some((id, i) => id !== actualMaterials[i])
+    )
+      throw new Error(
+        `parsePagedAsset: page ${page.index} materialIds [${page.materialIds.join(", ")}] != meshlet materials [${expectedMaterials.join(", ")}]`,
       );
   }
   if (nextStart !== asset.meshlets.length)
@@ -776,7 +811,9 @@ export function parsePagedAsset(json: string): PagedClusterAsset {
       if (!nodeIds.has(child))
         throw new Error(`parsePagedAsset: node ${n.id} child ${child} missing`);
     if (n.meshletId !== null && !ids.has(n.meshletId))
-      throw new Error(`parsePagedAsset: node ${n.id} meshlet ${n.meshletId} missing`);
+      throw new Error(
+        `parsePagedAsset: node ${n.id} meshlet ${n.meshletId} missing`,
+      );
   }
   return asset;
 }
