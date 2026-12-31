@@ -183,11 +183,13 @@ jobs:
   # or its own staging server) and exits non-zero on failure; same
   # puppeteer-core + Chrome driver as the integration job. python-bridge
   # has a 120s Pyodide budget, hence the 20-minute job timeout.
-  # #340: self-serve-checks split into five parallel legs (checks /
-  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
-  # the slowest leg + setup, not the sum. No check, threshold, lane, or
-  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
-  # where the leg stages it) is repeated per leg, as before in one job.
+  # #340: self-serve-checks split into six parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / build-docs / landing) so
+  # wall clock is the slowest leg + setup, not the sum. Landing waits
+  # on build-docs (needs:) for the _site tree; the other five run
+  # independently. No check, threshold, lane, or resolution changed;
+  # setup (pnpm cache, Chrome reuse, Sponza cache where the leg stages
+  # it) is repeated per leg, as before in one job.
   self-serve-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -236,11 +238,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # #340: self-serve-checks split into five parallel legs (checks /
-  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
-  # the slowest leg + setup, not the sum. No check, threshold, lane, or
-  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
-  # where the leg stages it) is repeated per leg, as before in one job.
+  # #340: self-serve-checks split into six parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / build-docs / landing) so
+  # wall clock is the slowest leg + setup, not the sum. Landing waits
+  # on build-docs (needs:) for the _site tree; the other five run
+  # independently. No check, threshold, lane, or resolution changed;
+  # setup (pnpm cache, Chrome reuse, Sponza cache where the leg stages
+  # it) is repeated per leg, as before in one job.
   self-serve-cornell:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -274,11 +278,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # #340: self-serve-checks split into five parallel legs (checks /
-  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
-  # the slowest leg + setup, not the sum. No check, threshold, lane, or
-  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
-  # where the leg stages it) is repeated per leg, as before in one job.
+  # #340: self-serve-checks split into six parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / build-docs / landing) so
+  # wall clock is the slowest leg + setup, not the sum. Landing waits
+  # on build-docs (needs:) for the _site tree; the other five run
+  # independently. No check, threshold, lane, or resolution changed;
+  # setup (pnpm cache, Chrome reuse, Sponza cache where the leg stages
+  # it) is repeated per leg, as before in one job.
   self-serve-sponza-webgl2:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -320,11 +326,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # #340: self-serve-checks split into five parallel legs (checks /
-  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
-  # the slowest leg + setup, not the sum. No check, threshold, lane, or
-  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
-  # where the leg stages it) is repeated per leg, as before in one job.
+  # #340: self-serve-checks split into six parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / build-docs / landing) so
+  # wall clock is the slowest leg + setup, not the sum. Landing waits
+  # on build-docs (needs:) for the _site tree; the other five run
+  # independently. No check, threshold, lane, or resolution changed;
+  # setup (pnpm cache, Chrome reuse, Sponza cache where the leg stages
+  # it) is repeated per leg, as before in one job.
   self-serve-sponza-webgpu:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -366,12 +374,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # #340: self-serve-checks split into five parallel legs (checks /
-  # cornell / sponza-webgl2 / sponza-webgpu / landing) so wall clock is
-  # the slowest leg + setup, not the sum. No check, threshold, lane, or
-  # resolution changed; setup (pnpm cache, Chrome reuse, Sponza cache
-  # where the leg stages it) is repeated per leg, as before in one job.
-  self-serve-landing:
+  # #340: self-serve-checks split into six parallel legs (checks /
+  # cornell / sponza-webgl2 / sponza-webgpu / build-docs / landing) so
+  # wall clock is the slowest leg + setup, not the sum. Landing waits
+  # on build-docs (needs:) for the _site tree; the other five run
+  # independently. No check, threshold, lane, or resolution changed;
+  # setup (pnpm cache, Chrome reuse, Sponza cache where the leg stages
+  # it) is repeated per leg, as before in one job.
+  self-serve-build-docs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -384,8 +394,29 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
       - run: pnpm install --frozen-lockfile
+      # #340: build the docs site in its own leg so the landing leg
+      # (Chrome + landing-check) does not pay the 4.4m Astro build
+      # serially; landing downloads _site via needs:.
+      - run: python3 scripts/build-docs.py --out _site
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-serve-build-docs
+          path: _site
+          if-no-files-found: warn
+          retention-days: 14
+
+  self-serve-landing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: self-serve-build-docs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
       - run: |
           if command -v google-chrome-stable >/dev/null; then
@@ -395,11 +426,14 @@ jobs:
             sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
             which google-chrome-stable && google-chrome-stable --version
           fi
-      # #267: landing gate — build the docs site, then prove the
-      # homepage live embeds (hero GI/shadows, Python-first, drag
-      # orbits) in Chrome. pngjs already installed above.
+      # #267: landing gate — prove the homepage live embeds (hero
+      # GI/shadows, Python-first, drag orbits) in Chrome against the
+      # _site tree built by self-serve-build-docs. pngjs installed above.
+      - uses: actions/download-artifact@v4
+        with:
+          name: self-serve-build-docs
+          path: _site
       - run: |
-          python3 scripts/build-docs.py --out _site
           node scripts/landing-check.mjs --site _site --out landing-check.json --screenshot landing.png
           cat landing-check.json
       - uses: actions/upload-artifact@v4
