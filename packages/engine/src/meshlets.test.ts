@@ -407,9 +407,9 @@ describe("simplifyMeshlet (meshoptimizer LockBorder)", () => {
     await expect(
       simplifyMeshlet(positions, indices, { targetError: -1 }),
     ).rejects.toThrow(RangeError);
-    await expect(
-      simplifyMeshlet(positions, [0, 1, 999], {}),
-    ).rejects.toThrow(RangeError);
+    await expect(simplifyMeshlet(positions, [0, 1, 999], {})).rejects.toThrow(
+      RangeError,
+    );
   });
 });
 

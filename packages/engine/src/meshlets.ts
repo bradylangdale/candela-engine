@@ -15,6 +15,7 @@
  * culling. Geometry clusters are meshlets.
  */
 
+import { MeshoptSimplifier } from "meshoptimizer";
 import {
   type AABB,
   aabbCenter,
@@ -23,7 +24,6 @@ import {
   frustumIntersectsSphere,
 } from "./bounds";
 import { type Vec3, vec3Length, vec3Normalize } from "./math";
-import { MeshoptSimplifier } from "meshoptimizer";
 
 /** One triangle's worth of geometry, indexed into shared positions. */
 export interface TriangleGroup {
@@ -838,7 +838,15 @@ export interface SimplifyOptions {
   /** Max acceptable geometric error; 0 = unconstrained (default). */
   targetError?: number;
   /** Extra simplifier flags beyond LockBorder. */
-  flags?: Array<"Sparse" | "ErrorAbsolute" | "Prune" | "Regularize" | "Permissive" | "PreserveFolds" | "ErrorClamped">;
+  flags?: Array<
+    | "Sparse"
+    | "ErrorAbsolute"
+    | "Prune"
+    | "Regularize"
+    | "Permissive"
+    | "PreserveFolds"
+    | "ErrorClamped"
+  >;
 }
 
 /**
@@ -855,9 +863,7 @@ export async function simplifyMeshlet(
 ): Promise<{ indices: number[]; error: number }> {
   const targetRatio = options.targetRatio ?? 0.5;
   if (!(targetRatio > 0 && targetRatio <= 1))
-    throw new RangeError(
-      `targetRatio must be in (0, 1], got ${targetRatio}`,
-    );
+    throw new RangeError(`targetRatio must be in (0, 1], got ${targetRatio}`);
   const targetError = options.targetError ?? 0;
   if (!(targetError >= 0))
     throw new RangeError(`targetError must be >= 0, got ${targetError}`);
@@ -882,10 +888,7 @@ export async function simplifyMeshlet(
     flat[i * 3 + 1] = positions[i]![1];
     flat[i * 3 + 2] = positions[i]![2];
   }
-  const targetCount = Math.max(
-    3,
-    Math.floor(indices.length * targetRatio),
-  );
+  const targetCount = Math.max(3, Math.floor(indices.length * targetRatio));
   const [out, error] = MeshoptSimplifier.simplify(
     Uint32Array.from(indices),
     flat,
