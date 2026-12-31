@@ -343,4 +343,13 @@ describe("SDFClipmap", () => {
       /at least one static/,
     );
   });
+
+  it("rejects nearResolution below farResolution instead of baking a coarser near cascade", () => {
+    expect(() =>
+      buildSDFClipmap([unitBox], nearBounds, farBounds, 16, 32),
+    ).toThrow(/nearResolution/);
+    expect(() =>
+      buildSDFClipmap([unitBox], nearBounds, farBounds, 16, 16),
+    ).not.toThrow();
+  });
 });

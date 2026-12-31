@@ -342,6 +342,11 @@ export function buildSDFClipmap(
   if (staticInstances.length === 0) {
     throw new Error("SDF clipmap requires at least one static instance");
   }
+  if (nearResolution < farResolution) {
+    throw new Error(
+      `SDF clipmap nearResolution (${nearResolution}) must be >= farResolution (${farResolution})`,
+    );
+  }
   for (let i = 0; i < 3; i++) {
     const nLo = nearBounds.min[i];
     const nHi = nearBounds.max[i];
