@@ -536,8 +536,10 @@ export function ssaoCurve(occlusion) {
  */
 /** Directions in the tangent plane per pixel (Jimenez default 16). */
 export const GTAO_DIRECTIONS = 16;
-/** Jittered depth steps per direction (#314 HOLD #2: >= 8 steps so
- *  a ring edge cannot draw a step edge on the face). */
+/**
+ * Jittered depth steps per direction (#314 HOLD #2: >= 8 steps so
+ * a ring edge cannot draw a step edge on the face).
+ */
 export const GTAO_STEPS = 8;
 /** Legacy alias: the depth steps along a slice. */
 export const GTAO_RINGS = GTAO_STEPS;
@@ -549,14 +551,16 @@ export const GTAO_BIAS = 0.002;
 export const GTAO_INTENSITY = 0.85;
 /** Half-res AO buffer scale factor (0.5 = half resolution). */
 export const GTAO_HALF_RES_SCALE = 0.5;
-/** Horizon-angle gain shared by the CPU reference and both shaders:
- *  the ratio is now the true horizon tan (height above the tangent
- *  plane over tangent distance, see `gtaoOccluderRatio`), so the
- *  gain only lifts contact darkening; x4 saturated every hit above
- *  ratio 0.414 to pi/2 and drew step bands (#314 HOLD #2). The
- *  WGSL/GLSL passes apply `atan(maxRatio) * GTAO_HORIZON_SCALE`
- *  clamped to [0, pi/2]; `gtaoHorizonAngle` applies the same gain
- *  so the reference predicts shader output. */
+/**
+ * Horizon-angle gain shared by the CPU reference and both shaders:
+ * the ratio is now the true horizon tan (height above the tangent
+ * plane over tangent distance, see `gtaoOccluderRatio`), so the
+ * gain only lifts contact darkening; x4 saturated every hit above
+ * ratio 0.414 to pi/2 and drew step bands (#314 HOLD #2). The
+ * WGSL/GLSL passes apply `atan(maxRatio) * GTAO_HORIZON_SCALE`
+ * clamped to [0, pi/2]; `gtaoHorizonAngle` applies the same gain
+ * so the reference predicts shader output.
+ */
 export const GTAO_HORIZON_SCALE = 2.0;
 /**
  * Deterministic golden-angle azimuths in the tangent plane:
