@@ -237,6 +237,17 @@ export interface DynamicGIProbeGrid {
    *  `update` (call it once per frame after moving the sun);
    *  pass `undefined` for no sun. */
   setSun(sun: GISun | undefined): void;
+  /** Replace the emissive radiance of the capture box at
+   *  `boxIndex` (index into the `boxes` array at capture /
+   *  `refreshCapture`). Re-bakes the cached hit emissive in
+   *  place — no re-raycast, no `refreshCapture` needed — and
+   *  takes effect on the next `update`. Geometry and albedo
+   *  stay as captured; only the emissive term is dynamic.
+   *  Pass `undefined` for black (non-emissive). */
+  setEmissive(
+    boxIndex: number,
+    emissive: readonly [number, number, number] | undefined,
+  ): void;
   /** Relight cached hits under the current lights: direct
    *  (shadow-ray occluded) + previous-grid indirect, SH2-projected
    *  with hysteresis. `dtSeconds` scales hysteresis to the frame
@@ -1198,6 +1209,27 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
     recomputeMissRadiance(sky);
   }
 
+  function setEmissive(
+    boxIndex: number,
+    emissive: readonly [number, number, number] | undefined,
+  ): void {
+    if (!Number.isInteger(boxIndex) || boxIndex < 0 || boxIndex >= boxCount)
+      throw new Error(`setEmissive: boxIndex ${boxIndex} out of range`);
+    const e: readonly [number, number, number] = emissive ?? [0, 0, 0];
+    if (
+      !Number.isFinite(e[0]) ||
+      !Number.isFinite(e[1]) ||
+      !Number.isFinite(e[2])
+    )
+      throw new Error("setEmissive: emissive must be finite");
+    for (let hit = 0; hit < hitCount; hit++) {
+      if (hitBox[hit] !== boxIndex) continue;
+      hitEmissive[hit * 3] = e[0];
+      hitEmissive[hit * 3 + 1] = e[1];
+      hitEmissive[hit * 3 + 2] = e[2];
+    }
+  }
+
   capture(input.boxes);
   setLights(input.lights ?? (input.light ? [input.light] : []));
   setSun(input.sun);
@@ -1209,6 +1241,7 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
     setLights,
     setSky,
     setSun,
+    setEmissive,
     update(dtSeconds?: number): DynamicGIStats {
       const t0 = giNow();
       // Hysteresis is specified per 60 Hz frame; scale to dt so
