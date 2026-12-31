@@ -5805,6 +5805,22 @@ export function createGIProbeGrid(input) {
     function setSky(sky) {
         recomputeMissRadiance(sky);
     }
+    function setEmissive(boxIndex, emissive) {
+        if (!Number.isInteger(boxIndex) || boxIndex < 0 || boxIndex >= boxCount)
+            throw new Error(`setEmissive: boxIndex ${boxIndex} out of range`);
+        const e = emissive ?? [0, 0, 0];
+        if (!Number.isFinite(e[0]) ||
+            !Number.isFinite(e[1]) ||
+            !Number.isFinite(e[2]))
+            throw new Error("setEmissive: emissive must be finite");
+        for (let hit = 0; hit < hitCount; hit++) {
+            if (hitBox[hit] !== boxIndex)
+                continue;
+            hitEmissive[hit * 3] = e[0];
+            hitEmissive[hit * 3 + 1] = e[1];
+            hitEmissive[hit * 3 + 2] = e[2];
+        }
+    }
     capture(input.boxes);
     setLights(input.lights ?? (input.light ? [input.light] : []));
     setSun(input.sun);
@@ -5815,6 +5831,7 @@ export function createGIProbeGrid(input) {
         setLights,
         setSky,
         setSun,
+        setEmissive,
         update(dtSeconds) {
             const t0 = giNow();
             // Hysteresis is specified per 60 Hz frame; scale to dt so
