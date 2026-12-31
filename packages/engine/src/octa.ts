@@ -535,6 +535,13 @@ export function octahedralComputeDispatch(
  * `octahedralBin` on the CPU, which is the reference this
  * pass is checked against; no GPU SDF texture exists yet, so
  * ray casting stays on the caller side of this slice.
+ * Batch contract: the caller uploads the dispatch `batch`
+ * (probe ids, cursor-contiguous, possibly wrapped) as the
+ * `@binding(3)` array; `gid.x` indexes the batch, the probe
+ * id is `batch[gid.x]`, and the rays buffer is batch-position
+ * indexed (`gid.x * raysPerProbe + r`) — never probe-id
+ * indexed, so a batch starting at cursor≠0 or wrapping
+ * touches exactly the planned probes.
  */
 export function octahedralProbeUpdateWgsl(): string {
   return `// Octahedral probe update (#318 slice 5) — WebGPU compute pass.
@@ -548,6 +555,7 @@ struct Params {
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> rays: array<RayResult>;
 @group(0) @binding(2) var<storage, read_write> cache: array<f32>;
+@group(0) @binding(3) var<storage, read> batch: array<u32>;
 struct RayResult {
   dir: vec3<f32>,
   dist: f32,
@@ -570,8 +578,10 @@ fn octahedralBin(dir: vec3<f32>) -> u32 {
   } else {
     let px = n.x / d;
     let py = n.y / d;
-    u = (1.0 - abs(py)) * sign(px);
-    v = (1.0 - abs(px)) * sign(py);
+    // CPU parity: px < 0 ? -1 : 1 — sign() returns 0 at zero,
+    // which would zero the axis fold (octahedralBin, octa.ts:203).
+    u = (1.0 - abs(py)) * (px < 0.0 ? -1.0 : 1.0);
+    v = (1.0 - abs(px)) * (py < 0.0 ? -1.0 : 1.0);
   }
   let gx = clamp(u32(floor((u + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
   let gy = clamp(u32(floor((v + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
@@ -579,7 +589,11 @@ fn octahedralBin(dir: vec3<f32>) -> u32 {
 }
 @compute @workgroup_size(${OCTA_WORKGROUP_PROBES})
 fn octahedralProbeUpdateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let probe = gid.x;
+  // gid.x is the batch position; the probe id comes from the
+  // batch binding, so cursor≠0 / wrapping batches touch the
+  // planned probes only. Rays are batch-position indexed.
+  if (gid.x >= arrayLength(&batch)) { return; }
+  let probe = batch[gid.x];
   var counts: array<u32, ${OCTA_BINS}>;
   var sumDist: array<f32, ${OCTA_BINS}>;
   var sumDistSq: array<f32, ${OCTA_BINS}>;
@@ -591,7 +605,7 @@ fn octahedralProbeUpdateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     sumRad[b] = vec3<f32>(0.0);
   }
   for (var r: u32 = 0u; r < params.raysPerProbe; r++) {
-    let idx = probe * params.raysPerProbe + r;
+    let idx = gid.x * params.raysPerProbe + r;
     if (idx >= arrayLength(&rays)) { return; }
     let res = rays[idx];
     let dist = select(params.maxDist, res.dist, res.dist >= 0.0);

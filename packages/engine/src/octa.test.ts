@@ -405,5 +405,18 @@ describe("#318 GPU compute probe update (slice 5)", () => {
     expect(src).toContain("cache[base + b * 5u + 3u] = mean");
     expect(src).toContain("cache[base + b * 5u + 4u] = variance");
     expect(src).toContain("let base = probe * (BINS * 5u);");
+    // Batch-index binding: probe id from batch[gid.x], rays by
+    // batch position — a batch like [1,2,3] must not emit 0,1.
+    expect(src).toContain(
+      "@group(0) @binding(3) var<storage, read> batch: array<u32>;",
+    );
+    expect(src).toContain("let probe = batch[gid.x];");
+    expect(src).toContain("let idx = gid.x * params.raysPerProbe + r;");
+    expect(src).not.toContain("let probe = gid.x;");
+    // CPU fold parity: px<0?-1:1, not sign() (0 at zero).
+    expect(src).toContain("u = (1.0 - abs(py)) * (px < 0.0 ? -1.0 : 1.0);");
+    expect(src).toContain("v = (1.0 - abs(px)) * (py < 0.0 ? -1.0 : 1.0);");
+    expect(src).not.toContain("sign(px)");
+    expect(src).not.toContain("sign(py)");
   });
 });
