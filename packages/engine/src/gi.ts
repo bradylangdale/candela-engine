@@ -74,6 +74,20 @@ export interface GILight {
   intensity: number;
 }
 
+/** Sky radiance for probe rays that miss every box (#319 slice 1).
+ *  Miss radiance interpolates horizon -> zenith by the ray's
+ *  vertical component (clamp(dirY, 0, 1)): rays at/below the horizon
+ *  see `horizon`, straight-up rays see `zenith`. Dynamic: the
+ *  gradient is baked per Fibonacci sample at grid creation, so a
+ *  changed sky needs a new grid (no capture refresh); callers
+ *  relight lights per frame as before. */
+export interface GISkyRadiance {
+  /** Radiance for rays at/below the horizon (and all downward rays). */
+  horizon: readonly [number, number, number];
+  /** Radiance for straight-up rays. */
+  zenith: readonly [number, number, number];
+}
+
 /** Inputs for one probe-grid bake. */
 export interface GIBakeInput {
   /** Capture geometry. */
@@ -92,6 +106,9 @@ export interface GIBakeInput {
   samples?: number;
   /** Radiance for rays that miss every box. Default black. */
   envRadiance?: readonly [number, number, number];
+  /** Horizon->zenith sky gradient for miss rays (#319); overrides
+   *  `envRadiance` when set. */
+  skyRadiance?: GISkyRadiance;
 }
 
 /** Inputs for a dynamic (relightable) probe grid.
@@ -118,6 +135,9 @@ export interface GIProbeGridInput {
   samples?: number;
   /** Radiance for rays that miss every box. Default black. */
   envRadiance?: readonly [number, number, number];
+  /** Horizon->zenith sky gradient for miss rays (#319); overrides
+   *  `envRadiance` when set. */
+  skyRadiance?: GISkyRadiance;
   /** Temporal history blend 0..0.98 per 60 Hz frame. Default
    *  0.85 (time constant ~6 frames: smooth orbit, no lag smear).
    *  0 = no history, every update is a fresh one-bounce-feedback
@@ -350,6 +370,28 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
       giBasis(x, y, z, tmp);
       for (let k = 0; k < 9; k++)
         basisW[i * 9 + k] = tmp[k]! * dOmega * GI_CONVOLUTION[k]!;
+    }
+  }
+  // Per-sample miss radiance: horizon->zenith gradient by ray
+  // vertical component when skyRadiance is set (#319), else the
+  // flat envRadiance. Precomputed once; relight reads it by s.
+  const missRad = new Float32Array(samples * 3);
+  const missZero = new Uint8Array(samples);
+  {
+    const horizon = input.skyRadiance?.horizon ?? env;
+    const zenith = input.skyRadiance?.zenith ?? env;
+    for (let i = 0; i < samples; i++) {
+      const t = Math.min(Math.max(dirs[i * 3 + 1]!, 0), 1);
+      for (let c = 0; c < 3; c++) {
+        missRad[i * 3 + c] =
+          horizon[c]! + (zenith[c]! - horizon[c]!) * t;
+      }
+      missZero[i] =
+        missRad[i * 3]! === 0 &&
+        missRad[i * 3 + 1]! === 0 &&
+        missRad[i * 3 + 2]! === 0
+          ? 1
+          : 0;
     }
   }
   // SH basis for the 6 axis normals (box faces): indirect irradiance
@@ -801,10 +843,6 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
   ): void {
     refreshProbeIrradiance(useIndirect);
     const coeffs = grid.coefficients;
-    const envR = env[0]!;
-    const envG = env[1]!;
-    const envB = env[2]!;
-    const envBlack = envR === 0 && envG === 0 && envB === 0;
     let shadowRays = 0;
     let hitsShaded = 0;
     for (let i = 0; i < count; i++) {
@@ -846,10 +884,10 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
         let radG: number;
         let radB: number;
         if (hitBox[hit]! < 0) {
-          if (envBlack) continue; // zero radiance projects to zero
-          radR = envR;
-          radG = envG;
-          radB = envB;
+          if (missZero[s]!) continue; // zero radiance projects to zero
+          radR = missRad[s * 3]!;
+          radG = missRad[s * 3 + 1]!;
+          radB = missRad[s * 3 + 2]!;
         } else {
           hitsShaded++;
           const hx = hitPos[hit * 3]!;
@@ -1117,6 +1155,9 @@ export function bakeGIProbeGrid(input: GIBakeInput): GIProbeGrid {
     ...(input.samples !== undefined ? { samples: input.samples } : {}),
     ...(input.envRadiance !== undefined
       ? { envRadiance: input.envRadiance }
+      : {}),
+    ...(input.skyRadiance !== undefined
+      ? { skyRadiance: input.skyRadiance }
       : {}),
     hysteresis: 0,
   }).grid;

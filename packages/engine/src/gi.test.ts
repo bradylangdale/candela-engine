@@ -236,6 +236,54 @@ describe("scene-capture GI probe grid (#234)", () => {
   });
 });
 
+describe("sky on probe-ray miss (#319 slice 1)", () => {
+  const farBox: GIBox[] = [
+    {
+      min: [10, 10, 10],
+      max: [11, 11, 11],
+      albedo: [0.5, 0.5, 0.5] as [number, number, number],
+    },
+  ];
+  const base = {
+    boxes: farBox,
+    light: LIGHT,
+    origin: [0, 0, 0] as [number, number, number],
+    spacing: [1, 1, 1] as [number, number, number],
+    dims: [2, 2, 2] as [number, number, number],
+    samples: 64,
+    bounces: 1,
+  };
+  const sky = {
+    horizon: [0.9, 0.7, 0.4] as [number, number, number],
+    zenith: [0.2, 0.4, 1.0] as [number, number, number],
+  };
+
+  it("upward normal sees zenith blue, downward normal sees horizon warm", () => {
+    const grid = bakeGIProbeGrid({ ...base, skyRadiance: sky });
+    const up = sampleGIProbeGrid(grid, [0.5, 0.5, 0.5], [0, 1, 0]);
+    const down = sampleGIProbeGrid(grid, [0.5, 0.5, 0.5], [0, -1, 0]);
+    expect(up[2]).toBeGreaterThan(up[0]); // zenith blue dominates upward
+    expect(down[0]).toBeGreaterThan(down[2]); // horizon warm dominates downward
+    expect(up[2]).toBeGreaterThan(down[2]);
+    expect(down[0]).toBeGreaterThan(up[0]);
+  });
+
+  it("flat sky (horizon == zenith) matches flat envRadiance exactly", () => {
+    const flat: [number, number, number] = [0.3, 0.5, 0.8];
+    const viaSky = bakeGIProbeGrid({
+      ...base,
+      skyRadiance: { horizon: flat, zenith: flat },
+    });
+    const viaEnv = bakeGIProbeGrid({ ...base, envRadiance: flat });
+    expect(viaSky.coefficients.length).toBe(viaEnv.coefficients.length);
+    for (let i = 0; i < viaSky.coefficients.length; i++)
+      expect(viaSky.coefficients[i]).toBeCloseTo(
+        viaEnv.coefficients[i] ?? 0,
+        6,
+      );
+  });
+});
+
 describe("real-time dynamic-light GI (cached-hit relighting)", () => {
   const base = {
     boxes: CORNELL_BOXES,
