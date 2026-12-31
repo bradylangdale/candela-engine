@@ -140,3 +140,32 @@ jobs:
           path: gtao-perf-check.json
           if-no-files-found: warn
           retention-days: 14
+  # Manual golden re-seed: runs m2-visual-check --update-golden on the
+  # ubuntu SwiftShader runner (local Chrome WebGPU is flaky) and
+  # uploads the regenerated goldens as an artifact for the worker to
+  # commit. Trigger: gh workflow run visual.yml --ref feat/314-gtao.
+  seed-m2-goldens:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install capture deps (no repo dependency)
+        run: npm install --no-save --no-package-lock puppeteer-core pixelmatch pngjs
+      - name: Vulkan loader/ICD for the WebGPU lane
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
+      - name: "Re-seed m2 goldens (#314: WebGL2 + WebGPU, both lanes)"
+        run: node scripts/m2-visual-check.mjs --api all --lane all --update-golden --out m2-visual-seed.json --out-dir m2-visual-seed
+      - name: Upload seeded goldens
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2-goldens-seed
+          path: |
+            tests/visual/golden/m2-*.png
+            m2-visual-seed.json
+          if-no-files-found: warn
+          retention-days: 14
