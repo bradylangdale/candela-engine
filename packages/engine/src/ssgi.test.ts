@@ -13,6 +13,7 @@ import {
   ssgiHalfResDimensions,
   ssgiHemisphereDirections,
   ssgiMarch,
+  ssgiPerspectiveProjector,
   ssgiSampleDepth,
 } from "./ssgi";
 
@@ -224,5 +225,82 @@ describe("#315 SSGI — compute (slice 1 orchestration)", () => {
     expect(() => ssgiCompute({ ...base, depth: new Float32Array(3) })).toThrow(
       "depth buffer too small",
     );
+  });
+});
+
+describe("#315 SSGI slice 2 — perspective projector", () => {
+  const fovY = Math.PI / 3; // 60 degrees
+  const proj = ssgiPerspectiveProjector(21, 11, fovY);
+  const tanHalf = Math.tan(fovY / 2);
+
+  it("maps the frustum centre to the buffer centre with depth = -z", () => {
+    const p = proj.project([0, 0, -5]);
+    expect(p).not.toBeNull();
+    expect(p!.x).toBeCloseTo((21 - 1) / 2, 6);
+    expect(p!.y).toBeCloseTo((11 - 1) / 2, 6);
+    expect(p!.depth).toBe(5);
+  });
+
+  it("scales by depth and flips view +y to decreasing pixel y", () => {
+    const depth = 4;
+    // Half the vertical frustum extent at this depth: yNdc = 0.5.
+    const up = proj.project([0, 0.5 * depth * tanHalf, -depth]);
+    const down = proj.project([0, -0.5 * depth * tanHalf, -depth]);
+    expect(up!.y).toBeLessThan(down!.y);
+    expect(up!.y).toBeCloseTo(2.25, 6);
+    expect(down!.y).toBeCloseTo(7.75, 6);
+    // Doubling depth halves the NDC offset (perspective, not orthographic).
+    const near = proj.project([0, 0.5 * 2 * tanHalf, -2]);
+    expect(near!.y).toBeCloseTo(up!.y, 6);
+  });
+
+  it("uses the buffer aspect for the horizontal frustum", () => {
+    const depth = 4;
+    const right = proj.project([depth * tanHalf * (21 / 11), 0, -depth]);
+    expect(right).toBeNull(); // exactly on the edge: pixel width - 0.5 > width - 1
+    const inside = proj.project([0.9 * depth * tanHalf * (21 / 11), 0, -depth]);
+    expect(inside).not.toBeNull();
+    expect(inside!.x).toBeGreaterThan((21 - 1) / 2);
+  });
+
+  it("returns null behind the camera, at z = 0, and off-frame", () => {
+    expect(proj.project([0, 0, 1])).toBeNull();
+    expect(proj.project([0, 0, 0])).toBeNull();
+    expect(proj.project([0, 10 * tanHalf, -1])).toBeNull();
+    expect(proj.project([Number.NaN, 0, -1])).toBeNull();
+  });
+
+  it("validates width, height, and fovY", () => {
+    expect(() => ssgiPerspectiveProjector(0, 10, fovY)).toThrow(
+      "positive integer",
+    );
+    expect(() => ssgiPerspectiveProjector(10, 1.5, fovY)).toThrow(
+      "positive integer",
+    );
+    expect(() => ssgiPerspectiveProjector(10, 10, 0)).toThrow("(0, PI)");
+    expect(() => ssgiPerspectiveProjector(10, 10, Math.PI)).toThrow("(0, PI)");
+  });
+
+  it("drives a march hit against a constant-depth floor", () => {
+    const w = 21;
+    const h = 11;
+    const depth = new Float32Array(w * h).fill(5);
+    // Origin at depth 4, ray forward-and-down: depth grows past the
+    // floor's 5 within the march budget.
+    const hit = ssgiMarch(proj, depth, w, h, [0, 0, -4], [0, -0.5, -1], {
+      steps: 12,
+      maxDist: 3,
+    });
+    expect(hit.hit).toBe(true);
+    if (hit.hit) {
+      expect(hit.distance).toBeGreaterThan(0);
+      expect(hit.x).toBeCloseTo((w - 1) / 2, 6);
+    }
+    // Ray away from the floor (straight up) never reaches depth 5.
+    const miss = ssgiMarch(proj, depth, w, h, [0, 0, -4], [0, 1, 0], {
+      steps: 12,
+      maxDist: 3,
+    });
+    expect(miss.hit).toBe(false);
   });
 });
