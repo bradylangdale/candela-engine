@@ -307,6 +307,114 @@ describe("sky on probe-ray miss (#319 slice 1)", () => {
   });
 });
 
+describe("directional sun in the GI direct term (#319 slice 2)", () => {
+  const white: [number, number, number] = [0.85, 0.85, 0.85];
+  const floor: GIBox = {
+    min: [-2, -0.1, -2],
+    max: [2, 0, 2],
+    albedo: white,
+  };
+  const blocker: GIBox = {
+    min: [0.5, 0.5, -1],
+    max: [1.5, 2, 1],
+    albedo: white,
+  };
+  const base = {
+    boxes: [floor, blocker],
+    light: LIGHT,
+    origin: [-2, 0, -2] as [number, number, number],
+    spacing: [1, 1, 1] as [number, number, number],
+    dims: [4, 2, 4] as [number, number, number],
+    samples: 64,
+    bounces: 1,
+  };
+  const sun = {
+    direction: [0, 1, 0] as [number, number, number],
+    color: [1, 0.8, 0.5] as [number, number, number],
+    intensity: 2,
+  };
+
+  it("sun from above lights the floor, sun from below does not", () => {
+    const lit = bakeGIProbeGrid({ ...base, sun });
+    const below = bakeGIProbeGrid({
+      ...base,
+      sun: { ...sun, direction: [0, -1, 0] as [number, number, number] },
+    });
+    const upLit = sampleGIProbeGrid(lit, [0, 0.02, 0], [0, 1, 0]);
+    const upBelow = sampleGIProbeGrid(below, [0, 0.02, 0], [0, 1, 0]);
+    expect(upLit[0]).toBeGreaterThan(upBelow[0]);
+    expect(upLit[0]).toBeGreaterThan(upLit[2]); // warm sun dominates
+  });
+
+  it("a blocker casts a sun shadow on the floor below it", () => {
+    const lit = bakeGIProbeGrid({ ...base, sun });
+    const open = sampleGIProbeGrid(lit, [0, 0.02, 0], [0, 1, 0]);
+    const shadowed = sampleGIProbeGrid(lit, [1, 0.02, 0], [0, 1, 0]);
+    expect(open[0]).toBeGreaterThan(shadowed[0]);
+    expect(shadowed[0]).toBeLessThan(open[0] * 0.5);
+  });
+
+  it("setSun relights the same grid without a capture refresh", () => {
+    const gi = createGIProbeGrid({ ...base, hysteresis: 0 });
+    const before = sampleGIProbeGrid(gi.grid, [0, 0.02, 0], [0, 1, 0]);
+    gi.setSun(sun);
+    gi.update(1 / 60);
+    const after = sampleGIProbeGrid(gi.grid, [0, 0.02, 0], [0, 1, 0]);
+    expect(after[0]).toBeGreaterThan(before[0]);
+    expect(after[0]).toBeGreaterThan(after[2]); // warm sun dominates
+    // No capture refresh needed: the same grid lights up in place.
+  });
+
+  it("setSun rejects a zero direction", () => {
+    const gi = createGIProbeGrid({ ...base, hysteresis: 0 });
+    expect(() =>
+      gi.setSun({ ...sun, direction: [0, 0, 0] as [number, number, number] }),
+    ).toThrow(/non-zero/);
+  });
+
+  it("setSun rejects NaN/Infinity directions and bad intensity", () => {
+    const gi = createGIProbeGrid({ ...base, hysteresis: 0 });
+    expect(() =>
+      gi.setSun({
+        ...sun,
+        direction: [Number.NaN, 1, 0] as [number, number, number],
+      }),
+    ).toThrow(/finite/);
+    expect(() =>
+      gi.setSun({
+        ...sun,
+        direction: [Number.POSITIVE_INFINITY, 1, 0] as [number, number, number],
+      }),
+    ).toThrow(/finite/);
+    expect(() => gi.setSun({ ...sun, intensity: -1 })).toThrow(/intensity/);
+    expect(() => gi.setSun({ ...sun, intensity: Number.NaN })).toThrow(
+      /intensity/,
+    );
+  });
+
+  it("setSun rejects NaN/Infinity color", () => {
+    const gi = createGIProbeGrid({ ...base, hysteresis: 0 });
+    expect(() =>
+      gi.setSun({
+        ...sun,
+        color: [Number.NaN, 0.8, 0.5] as [number, number, number],
+      }),
+    ).toThrow(/color/);
+    expect(() =>
+      gi.setSun({
+        ...sun,
+        color: [1, Number.POSITIVE_INFINITY, 0.5] as [number, number, number],
+      }),
+    ).toThrow(/color/);
+    expect(() =>
+      gi.setSun({
+        ...sun,
+        color: [1, 0.8, Number.NEGATIVE_INFINITY] as [number, number, number],
+      }),
+    ).toThrow(/color/);
+  });
+});
+
 describe("real-time dynamic-light GI (cached-hit relighting)", () => {
   const base = {
     boxes: CORNELL_BOXES,

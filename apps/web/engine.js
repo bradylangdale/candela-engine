@@ -5168,6 +5168,10 @@ export function createGIProbeGrid(input) {
     // Dynamic lights, flattened: position xyz, colour x intensity rgb.
     let lightFlat = new Float32Array(0);
     let lightCount = 0;
+    // Directional sun: [dx, dy, dz, r, g, b] (direction normalised,
+    // colour pre-scaled by intensity); hasSun=false when unset.
+    const sunFlat = new Float32Array(6);
+    let hasSun = false;
     let cursor = 0; // round-robin start for probesPerFrame < all
     function capture(boxes) {
         const t0 = giNow();
@@ -5588,6 +5592,23 @@ export function createGIProbeGrid(input) {
                         directG += lightFlat[lo + 4] * atten;
                         directB += lightFlat[lo + 5] * atten;
                     }
+                    // Directional sun: no distance attenuation, shadow ray
+                    // to infinity (ndl is the signed axis component, since
+                    // the normal is axis-aligned).
+                    if (hasSun) {
+                        const sx = sunFlat[0];
+                        const sy = sunFlat[1];
+                        const sz = sunFlat[2];
+                        const sundl = nx !== 0 ? nx * sx : ny !== 0 ? ny * sy : nz * sz;
+                        if (sundl > 0) {
+                            shadowRays++;
+                            if (!occluded(hx + nx * 1e-4, hy + ny * 1e-4, hz + nz * 1e-4, sx === 0 ? 1e9 : 1 / sx, sy === 0 ? 1e9 : 1 / sy, sz === 0 ? 1e9 : 1 / sz, Number.POSITIVE_INFINITY, hitBox[hit])) {
+                                directR += sunFlat[3] * sundl;
+                                directG += sunFlat[4] * sundl;
+                                directB += sunFlat[5] * sundl;
+                            }
+                        }
+                    }
                     // Indirect: previous grid at the hit point (temporal
                     // feedback). Clamp after the blend, like sampleGIProbeGrid.
                     let indR = 0;
@@ -5757,17 +5778,43 @@ export function createGIProbeGrid(input) {
         });
         stats.lightCount = lightCount;
     }
+    function setSun(sun) {
+        if (sun === undefined) {
+            hasSun = false;
+            return;
+        }
+        const len = Math.hypot(sun.direction[0], sun.direction[1], sun.direction[2]);
+        if (!Number.isFinite(len) || len < 1e-12)
+            throw new Error("setSun: direction must be finite and non-zero");
+        if (!Number.isFinite(sun.intensity) || sun.intensity < 0)
+            throw new Error("setSun: intensity must be finite and non-negative");
+        if (!Number.isFinite(sun.color[0]) ||
+            !Number.isFinite(sun.color[1]) ||
+            !Number.isFinite(sun.color[2]))
+            throw new Error("setSun: color must be finite");
+        sunFlat.set([
+            sun.direction[0] / len,
+            sun.direction[1] / len,
+            sun.direction[2] / len,
+            sun.color[0] * sun.intensity,
+            sun.color[1] * sun.intensity,
+            sun.color[2] * sun.intensity,
+        ]);
+        hasSun = true;
+    }
     function setSky(sky) {
         recomputeMissRadiance(sky);
     }
     capture(input.boxes);
     setLights(input.lights ?? (input.light ? [input.light] : []));
+    setSun(input.sun);
     solveSynchronously();
     return {
         grid,
         stats,
         setLights,
         setSky,
+        setSun,
         update(dtSeconds) {
             const t0 = giNow();
             // Hysteresis is specified per 60 Hz frame; scale to dt so
@@ -5814,6 +5861,7 @@ export function bakeGIProbeGrid(input) {
         ...(input.skyRadiance !== undefined
             ? { skyRadiance: input.skyRadiance }
             : {}),
+        ...(input.sun !== undefined ? { sun: input.sun } : {}),
         hysteresis: 0,
     }).grid;
 }
