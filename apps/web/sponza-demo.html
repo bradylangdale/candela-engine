@@ -387,6 +387,19 @@ async function main() {
       try { giOffRenderer.render(buildScene()); } catch (e) { log('GI-off render:', String(e?.message ?? e)); throw e; }
       try { giOffSamples.push(await giOffRenderer.sample()); } catch (e) { log('GI-off sample:', String(e?.message ?? e)); throw e; }
     }
+    // Shadow pair with AO OFF on both legs: GTAO multiplies final
+    // colour, so leaving AO on compresses the CSM luminance delta
+    // (measured 0.20 vs the 0.25 gate on WebGPU CI) without the
+    // shadow pass itself changing. Isolating CSM means GI and AO
+    // both off, shadow the only difference; gate unchanged. The
+    // AO-on giOff samples above stay for the GI delta.
+    aoEl.checked = false;
+    const shadowOnSamples = [];
+    for (let rep = 0; rep < 3; rep++) {
+      const shadowOnRenderer = await freshRenderer();
+      try { shadowOnRenderer.render(buildScene()); } catch (e) { log('shadow-on render:', String(e?.message ?? e)); throw e; }
+      try { shadowOnSamples.push(await shadowOnRenderer.sample()); } catch (e) { log('shadow-on sample:', String(e?.message ?? e)); throw e; }
+    }
     shadowEl.checked = false;
     const bothOffLums = [];
     for (let rep = 0; rep < 3; rep++) {
@@ -398,10 +411,10 @@ async function main() {
     }
     const lum = (s) => { let sum = 0; for (let i = 0; i < s.px.length; i += 4) sum += (s.px[i] + s.px[i + 1] + s.px[i + 2]) / 3; return sum / (s.px.length / 4); };
     const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
-    const shadowDelta = Math.round((median(giOffSamples.map(lum)) - median(bothOffLums.map(lum))) * 100) / 100;
+    const shadowDelta = Math.round((median(shadowOnSamples.map(lum)) - median(bothOffLums.map(lum))) * 100) / 100;
     giEl.checked = wasGi; shadowEl.checked = wasShadow; aoEl.checked = wasAo;
-    // GI delta isolates GI (shadow on both legs); shadow delta isolates
-    // the CSM pass (GI off both legs); AO delta isolates GTAO (GI and
+    // GI delta isolates GI (shadow+AO on both legs); shadow delta
+    // isolates the CSM pass (GI+AO off both legs); AO delta isolates GTAO (GI and
     // shadow on both legs, AO on vs off).
     const medianLumGiOff = median(giOffSamples.map(lum));
     const giDelta = Math.round((lum(on) - medianLumGiOff) * 100) / 100;
