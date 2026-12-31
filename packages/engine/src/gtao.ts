@@ -7,16 +7,21 @@
  * Where SSAO tests a Fibonacci hemisphere kernel against depth,
  * GTAO integrates the horizon angle in the tangent plane: for
  * each of `GTAO_DIRECTIONS` directions it walks
- * `GTAO_RINGS` depth samples, finds the occluder with the
- * steepest horizon, and takes the ambient factor from the
- * horizon angle. The result is exact contact darkening at
- * ~16 directions x 3 rings, no kernel upload, and (with the
+ * `GTAO_STEPS` jittered depth samples, finds the occluder with
+ * the steepest horizon (Jimenez slice integration: horizon
+ * angle from the occluder vector against the tangent plane,
+ * with distance falloff), and takes the ambient factor from
+ * the horizon angle. The result is contact darkening at
+ * ~16 directions x 8 steps, no kernel upload, and (with the
  * half-res option) a bilateral-upsampled AO buffer.
  *
  * This module is the CPU reference the WGSL/GLSL passes in
  * `submission-shaders.ts` mirror:
  *   - `gtaoDirections()`  — deterministic golden-angle azimuths
  *   - `gtaoHorizonAngle()` — max occluder ratio -> horizon angle
+ *   - `gtaoOccluderRatio()` — height above tangent plane over
+ *     tangent distance, with distance falloff (proper horizon tan)
+ *   - `gtaoStepDistance()` — jittered step distance per direction
  *   - `gtaoVisibility()`   — horizon angle -> per-direction visibility
  *   - `gtaoAmbient()`      — mean visibility over directions
  *   - `gtaoCurve()`        — quadratic response + intensity blend
@@ -29,8 +34,11 @@ import type { Vec3 } from "./math";
 
 /** Directions in the tangent plane per pixel (Jimenez default 16). */
 export const GTAO_DIRECTIONS = 16;
-/** Depth rings per direction (Jimenez default 3). */
-export const GTAO_RINGS = 3;
+/** Jittered depth steps per direction (#314 HOLD #2: >= 8 steps so
+ *  a ring edge cannot draw a step edge on the face). */
+export const GTAO_STEPS = 8;
+/** Legacy alias: the depth steps along a slice. */
+export const GTAO_RINGS = GTAO_STEPS;
 /** Horizon sample radius in view units (matches SSAO occluder scale). */
 export const GTAO_RADIUS = 0.6;
 /** Depth bias in [0,1] depth units: self-sampling guard. */
@@ -40,12 +48,14 @@ export const GTAO_INTENSITY = 0.85;
 /** Half-res AO buffer scale factor (0.5 = half resolution). */
 export const GTAO_HALF_RES_SCALE = 0.5;
 /** Horizon-angle gain shared by the CPU reference and both shaders:
- *  depth differences at this scene scale are small, so a wall hit
- *  must read as steep to darken a contact point. The WGSL/GLSL
- *  passes apply `atan(maxRatio) * GTAO_HORIZON_SCALE` clamped to
- *  [0, pi/2]; `gtaoHorizonAngle` applies the same gain so the
- *  reference predicts shader output. */
-export const GTAO_HORIZON_SCALE = 4.0;
+ *  the ratio is now the true horizon tan (height above the tangent
+ *  plane over tangent distance, see `gtaoOccluderRatio`), so the
+ *  gain only lifts contact darkening; x4 saturated every hit above
+ *  ratio 0.414 to pi/2 and drew step bands (#314 HOLD #2). The
+ *  WGSL/GLSL passes apply `atan(maxRatio) * GTAO_HORIZON_SCALE`
+ *  clamped to [0, pi/2]; `gtaoHorizonAngle` applies the same gain
+ *  so the reference predicts shader output. */
+export const GTAO_HORIZON_SCALE = 2.0;
 
 /**
  * Deterministic golden-angle azimuths in the tangent plane:
@@ -67,19 +77,67 @@ export function gtaoDirections(count: number): Float32Array {
 
 /**
  * Horizon angle for one direction from the occluder ratios
- * found along its rings. Each ratio is
- * `(occluderZ - expectedZ) / screenDistance` measured in view
- * space: positive when the occluder is closer than the tangent
- * plane point at that ring, negative (or absent) otherwise.
- * The horizon is the steepest occluder: `atan(max ratio)` scaled
- * by `GTAO_HORIZON_SCALE` and clamped to [0, pi/2] — the same
- * gain the WGSL/GLSL passes apply, so the reference predicts
- * shader output. Empty / all-negative input = no horizon.
+ * found along its steps. Each ratio is the proper horizon tan
+ * from `gtaoOccluderRatio` (height above the tangent plane
+ * over tangent distance): positive when the occluder rises
+ * above the tangent plane in this direction, 0 otherwise.
+ * The horizon is the steepest occluder: `atan(max ratio)`
+ * scaled by `GTAO_HORIZON_SCALE` and clamped to [0, pi/2] —
+ * the same gain the WGSL/GLSL passes apply, so the reference
+ * predicts shader output. Empty / all-zero input = no horizon.
  */
 export function gtaoHorizonAngle(ratios: readonly number[]): number {
   let maxRatio = 0;
   for (const r of ratios) if (r > maxRatio) maxRatio = r;
   return Math.min(Math.PI / 2, Math.atan(maxRatio) * GTAO_HORIZON_SCALE);
+}
+
+/**
+ * Proper horizon ratio for one occluder (Jimenez slice
+ * integration): the occluder vector from the surface point
+ * against the tangent plane — height above the plane over
+ * distance along the slice direction — with a linear
+ * distance falloff (far occluders count at half strength).
+ * Zero when the occluder is behind the surface point along
+ * the direction or at/below the tangent plane. `normal` and
+ * `dir` are unit and orthogonal (the slice basis).
+ */
+export function gtaoOccluderRatio(
+  occluder: readonly [number, number, number],
+  normal: readonly [number, number, number],
+  dir: readonly [number, number, number],
+  radius: number = GTAO_RADIUS,
+): number {
+  const tangentDist =
+    occluder[0] * dir[0] + occluder[1] * dir[1] + occluder[2] * dir[2];
+  if (tangentDist <= 1e-6) return 0;
+  const height =
+    occluder[0] * normal[0] + occluder[1] * normal[1] + occluder[2] * normal[2];
+  if (height <= 0) return 0;
+  const falloff = 1 - 0.5 * Math.min(1, tangentDist / radius);
+  return (height / tangentDist) * falloff;
+}
+
+/** Deterministic per-direction step jitter in [0, 1): golden
+ *  ratio fractional part of the direction index, so the step
+ *  lattice does not draw a stationary ring edge on the face. */
+export function gtaoStepOffset(direction: number): number {
+  const v = direction * 0.618033988749895;
+  return v - Math.floor(v);
+}
+
+/** Distance of one jittered step along a direction: the
+ *  step's centre in its `radius / steps` cell, shifted up to
+ *  half a cell by the per-direction jitter. Always in
+ *  (0, radius) and increasing in `step`. */
+export function gtaoStepDistance(
+  step: number,
+  steps: number,
+  direction: number,
+  radius: number = GTAO_RADIUS,
+): number {
+  const jitter = gtaoStepOffset(direction);
+  return (radius * (step + 0.5 + (jitter - 0.5) * 0.5)) / steps;
 }
 
 /**

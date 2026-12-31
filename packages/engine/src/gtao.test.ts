@@ -7,12 +7,16 @@ import {
   GTAO_INTENSITY,
   GTAO_RADIUS,
   GTAO_RINGS,
+  GTAO_STEPS,
   gtaoAmbient,
   gtaoCurve,
   gtaoDirections,
   gtaoHalfResScale,
   gtaoHorizonAngle,
   gtaoMultiBounce,
+  gtaoOccluderRatio,
+  gtaoStepDistance,
+  gtaoStepOffset,
   gtaoVisibility,
 } from "./gtao";
 
@@ -31,11 +35,46 @@ describe("#314 GTAO — horizon integration reference", () => {
   it("horizon angle is the steepest occluder ratio, scaled like the shaders", () => {
     expect(gtaoHorizonAngle([])).toBe(0);
     expect(gtaoHorizonAngle([-1, -0.5])).toBe(0);
-    // GTAO_HORIZON_SCALE x4: ratio 1 clamps to pi/2, 0.2 scales up.
+    // Scale x2 (no x4 saturation): ratio 1 -> atan(1)*2 = pi/2,
+    // ratio 0.2 scales up, ratio 0.5 -> atan(0.5)*2.
     expect(gtaoHorizonAngle([1])).toBeCloseTo(Math.PI / 2, 6);
     expect(gtaoHorizonAngle([0.2, 1, 0.5])).toBeCloseTo(Math.PI / 2, 6);
-    expect(gtaoHorizonAngle([0.2])).toBeCloseTo(Math.atan(0.2) * 4, 6);
-    expect(GTAO_HORIZON_SCALE).toBe(4);
+    expect(gtaoHorizonAngle([0.2])).toBeCloseTo(Math.atan(0.2) * 2, 6);
+    expect(gtaoHorizonAngle([0.5])).toBeCloseTo(Math.atan(0.5) * 2, 6);
+    expect(GTAO_HORIZON_SCALE).toBe(2);
+  });
+
+  it("occluder ratio is height above tangent plane over tangent distance, with falloff", () => {
+    const normal: [number, number, number] = [0, 1, 0];
+    const dir: [number, number, number] = [1, 0, 0];
+    // Occluder 1 along dir, 0.5 above plane, radius 10:
+    // ratio 0.5 * (1 - 0.5 * 1/10) = 0.475.
+    expect(gtaoOccluderRatio([1, 0.5, 0], normal, dir, 10)).toBeCloseTo(0.475, 6);
+    // At/below the tangent plane: no horizon.
+    expect(gtaoOccluderRatio([1, 0, 0], normal, dir, 10)).toBe(0);
+    expect(gtaoOccluderRatio([1, -0.5, 0], normal, dir, 10)).toBe(0);
+    // Behind the surface point along the direction: no horizon.
+    expect(gtaoOccluderRatio([-1, 0.5, 0], normal, dir, 10)).toBe(0);
+    // Far occluder (tangentDist >= radius) falls to half strength.
+    expect(gtaoOccluderRatio([2, 1, 0], normal, dir, 1)).toBeCloseTo(0.25, 6);
+  });
+
+  it("step distances are jittered, increasing, and inside the radius", () => {
+    expect(GTAO_STEPS).toBe(8);
+    expect(GTAO_RINGS).toBe(GTAO_STEPS);
+    for (let d = 0; d < GTAO_DIRECTIONS; d++) {
+      const off = gtaoStepOffset(d);
+      expect(off).toBeGreaterThanOrEqual(0);
+      expect(off).toBeLessThan(1);
+      let prev = 0;
+      for (let s = 0; s < GTAO_STEPS; s++) {
+        const dist = gtaoStepDistance(s, GTAO_STEPS, d);
+        expect(dist).toBeGreaterThan(0);
+        expect(dist).toBeLessThan(GTAO_RADIUS);
+        expect(dist).toBeGreaterThan(prev);
+        prev = dist;
+      }
+    }
   });
 
   it("visibility falls smoothly from flat horizon to wall", () => {
@@ -60,7 +99,8 @@ describe("#314 GTAO — horizon integration reference", () => {
     expect(gtaoCurve(0.5)).toBeGreaterThan(gtaoCurve(0));
     expect(gtaoCurve(2)).toBe(1);
     expect(GTAO_DIRECTIONS).toBe(16);
-    expect(GTAO_RINGS).toBe(3);
+    expect(GTAO_STEPS).toBe(8);
+    expect(GTAO_RINGS).toBe(GTAO_STEPS);
     expect(GTAO_RADIUS).toBe(0.6);
     expect(GTAO_BIAS).toBe(0.002);
     expect(GTAO_INTENSITY).toBe(0.85);
