@@ -1,0 +1,228 @@
+import { describe, expect, it } from "vitest";
+import {
+  SSGI_DISOCCLUSION_DEPTH,
+  SSGI_EDGE_FADE_PX,
+  SSGI_HALF_RES_SCALE,
+  SSGI_RAYS,
+  type SSGIProjector,
+  ssgiBlend,
+  ssgiBounceSample,
+  ssgiCompute,
+  ssgiConfidence,
+  ssgiFeedback,
+  ssgiHalfResDimensions,
+  ssgiHemisphereDirections,
+  ssgiMarch,
+  ssgiSampleDepth,
+} from "./ssgi";
+
+/** Toy projector: view x/y -> pixels at 10 px per unit, depth = -z. */
+const toyProjector: SSGIProjector = {
+  project: (p) => ({ x: p[0] * 10, y: p[1] * 10, depth: -p[2] }),
+};
+
+describe("#315 SSGI slice 1 — hemisphere directions", () => {
+  it("are deterministic, unit length, and stay in the upper hemisphere", () => {
+    const a = ssgiHemisphereDirections(SSGI_RAYS);
+    const b = ssgiHemisphereDirections(SSGI_RAYS);
+    expect(a).toEqual(b);
+    expect(a.length).toBe(SSGI_RAYS);
+    for (const d of a) {
+      expect(Math.hypot(d[0], d[1], d[2])).toBeCloseTo(1, 6);
+      expect(d[1]).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("throws on non-positive count", () => {
+    expect(() => ssgiHemisphereDirections(0)).toThrow("count must be > 0");
+  });
+});
+
+describe("#315 SSGI — half-res dimensions", () => {
+  it("halves and floors, keeping odd sizes sane", () => {
+    expect(SSGI_HALF_RES_SCALE).toBe(0.5);
+    expect(ssgiHalfResDimensions(1920, 1080)).toEqual([960, 540]);
+    expect(ssgiHalfResDimensions(1919, 1079)).toEqual([959, 539]);
+    expect(() => ssgiHalfResDimensions(1, 1)).toThrow("would be empty");
+    expect(() => ssgiHalfResDimensions(0, 10)).toThrow("positive integers");
+  });
+});
+
+describe("#315 SSGI — depth sampling", () => {
+  it("bilinearly interpolates and reads Infinity outside / on non-finite", () => {
+    const depth = new Float32Array([1, 2, 3, 4]);
+    expect(ssgiSampleDepth(depth, 2, 2, 0, 0)).toBe(1);
+    expect(ssgiSampleDepth(depth, 2, 2, 0.5, 0)).toBeCloseTo(1.5, 6);
+    expect(ssgiSampleDepth(depth, 2, 2, 0.5, 0.5)).toBeCloseTo(2.5, 6);
+    expect(ssgiSampleDepth(depth, 2, 2, 2, 0)).toBe(Number.POSITIVE_INFINITY);
+    expect(ssgiSampleDepth(depth, 2, 2, -0.1, 0)).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+    const poisoned = new Float32Array([Number.NaN, 2, 3, 4]);
+    expect(ssgiSampleDepth(poisoned, 2, 2, 0, 0)).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+  });
+});
+
+describe("#315 SSGI — depth march", () => {
+  it("hits a plane at the sampled depth and misses along empty space", () => {
+    // 21x21 half-res buffer: a wall plane at depth 5 everywhere.
+    const depth = new Float32Array(21 * 21).fill(5);
+    const hit = ssgiMarch(toyProjector, depth, 21, 21, [0, 0, 0], [0, 0, -1], {
+      steps: 12,
+      maxDist: 6,
+    });
+    expect(hit.hit).toBe(true);
+    if (hit.hit) {
+      expect(hit.distance).toBeCloseTo(5, 6);
+      expect(hit.x).toBeCloseTo(0, 6);
+      expect(hit.y).toBeCloseTo(0, 6);
+    }
+    const miss = ssgiMarch(toyProjector, depth, 21, 21, [0, 0, 0], [1, 0, 0], {
+      steps: 12,
+      maxDist: 6,
+    });
+    expect(miss.hit).toBe(false);
+  });
+
+  it("validates steps / maxDist", () => {
+    const depth = new Float32Array(4);
+    expect(() =>
+      ssgiMarch(toyProjector, depth, 2, 2, [0, 0, 0], [0, 0, -1], { steps: 0 }),
+    ).toThrow("steps must be > 0");
+    expect(() =>
+      ssgiMarch(toyProjector, depth, 2, 2, [0, 0, 0], [0, 0, -1], {
+        maxDist: 0,
+      }),
+    ).toThrow("maxDist must be > 0");
+  });
+});
+
+describe("#315 SSGI — confidence fade", () => {
+  it("is 1 in the interior, 0 at the border, and fades on disocclusion", () => {
+    const w = 32;
+    const h = 32;
+    expect(ssgiConfidence(16, 16, w, h, 5, 5)).toBe(1);
+    expect(ssgiConfidence(0, 16, w, h, 5, 5)).toBe(0);
+    expect(
+      ssgiConfidence(16, 16, w, h, 5, 5 + SSGI_DISOCCLUSION_DEPTH * 2),
+    ).toBe(0);
+    expect(
+      ssgiConfidence(16, 16, w, h, 5, 5 + SSGI_DISOCCLUSION_DEPTH / 2),
+    ).toBe(1);
+    // Frame 1: no previous depth — edge term only, interior stays 1.
+    expect(ssgiConfidence(16, 16, w, h, 5, Number.NaN)).toBe(1);
+    // Edge fade spans SSGI_EDGE_FADE_PX pixels from the border.
+    expect(ssgiConfidence(SSGI_EDGE_FADE_PX, 16, w, h, 5, 5)).toBe(1);
+    expect(ssgiConfidence(SSGI_EDGE_FADE_PX / 2, 16, w, h, 5, 5)).toBeCloseTo(
+      0.5,
+      6,
+    );
+  });
+});
+
+describe("#315 SSGI — blend and feedback", () => {
+  it("blend at confidence 0 returns the probe term exactly; 1 adds the bounce", () => {
+    expect(ssgiBlend([0.2, 0.3, 0.4], [1, 1, 1], 0)).toEqual([0.2, 0.3, 0.4]);
+    expect(ssgiBlend([0.2, 0.3, 0.4], [1, 1, 1], 1)).toEqual([1.2, 1.3, 1.4]);
+    expect(ssgiBlend([0.2, Number.NaN, 0.4], [1, 1, 1], 1)).toEqual([
+      1.2, 1, 1.4,
+    ]);
+  });
+
+  it("feedback blends history and current, and never propagates NaN", () => {
+    const blended = ssgiFeedback([1, 0, 0], [0, 1, 0], 0.85);
+    expect(blended[0]).toBeCloseTo(0.85, 6);
+    expect(blended[1]).toBeCloseTo(0.15, 6);
+    expect(blended[2]).toBe(0);
+    expect(ssgiFeedback([Number.NaN, 1, 1], [0, 0, 0], 0.85)).toEqual([
+      0, 0.85, 0.85,
+    ]);
+  });
+
+  it("feedback converges over N frames toward the steady state, no ghosting", () => {
+    let prev: [number, number, number] = [0, 0, 0];
+    const current: [number, number, number] = [1, 0.5, 0];
+    for (let frame = 0; frame < 50; frame++) {
+      prev = ssgiFeedback(prev, current, 0.85);
+      for (const v of prev) expect(Number.isFinite(v)).toBe(true);
+    }
+    expect(prev[0]).toBeCloseTo(1, 3);
+    expect(prev[1]).toBeCloseTo(0.5, 3);
+  });
+});
+
+describe("#315 SSGI — bounce sampling", () => {
+  it("samples feedback bilinearly with cosine and distance falloff", () => {
+    const feedback = new Float32Array(4 * 2 * 3); // width*height*3
+    feedback[1 * 4 * 3 + 1 * 3] = 2; // pixel (1,1), red channel
+    const s = ssgiBounceSample(feedback, 4, 2, 1, 1, 1, 0.5);
+    expect(s[0]).toBeCloseTo((2 * 0.5) / 2, 6);
+    expect(s[1]).toBe(0);
+    expect(ssgiBounceSample(feedback, 4, 2, 99, 1, 1, 1)).toEqual([0, 0, 0]);
+  });
+});
+
+describe("#315 SSGI — compute (slice 1 orchestration)", () => {
+  it("adds bounce over a probe base, fades at edges, and stays finite", () => {
+    const w = 20;
+    const h = 20;
+    const pixels = w * h;
+    // Floor plane at depth 5 in the toy projector; origins on the
+    // floor looking up-normal, feedback holds a red emissive source.
+    const depth = new Float32Array(pixels).fill(5);
+    const origins = new Float32Array(pixels * 3);
+    const normals = new Float32Array(pixels * 3);
+    for (let i = 0; i < pixels; i++) {
+      normals[i * 3 + 1] = 1; // up normal
+    }
+    // Feedback holds a red emissive source over the whole frame:
+    // any march hit samples red, so the centre pixel's bounce is
+    // unambiguously above the probe term.
+    const prevFeedback = new Float32Array(pixels * 3);
+    for (let i = 0; i < pixels; i++) prevFeedback[i * 3] = 3;
+    const probeTerm = new Float32Array(pixels * 3).fill(0.1);
+    // Scale-1 projector: hits stay inside the 12x12 buffer (the
+    // scale-10 toy projector pushes every hit out of frame).
+    const computeProjector: SSGIProjector = {
+      project: (p) => ({ x: p[0], y: p[1], depth: -p[2] }),
+    };
+    const result = ssgiCompute({
+      width: w,
+      height: h,
+      depth,
+      prevFeedback,
+      origins,
+      normals,
+      projector: computeProjector,
+      probeTerm,
+      options: { rays: 16, steps: 12, maxDist: 6 },
+    });
+    expect(result.hits).toBeGreaterThan(0);
+    for (const v of result.indirect) expect(Number.isFinite(v)).toBe(true);
+    // Centre pixel: confidence 1, bounce adds red above the probe term.
+    const centre = 10 * w + 10;
+    expect(result.confidence[centre]).toBe(1);
+    expect(result.indirect[centre * 3]).toBeGreaterThan(0.1);
+    expect(result.indirect[centre * 3 + 1]).toBeCloseTo(0.1, 6);
+    // Border pixel: confidence 0 -> exactly the probe term (SSGI off).
+    expect(result.confidence[0]).toBe(0);
+    expect(result.indirect[0]).toBeCloseTo(0.1, 6);
+  });
+
+  it("throws on undersized buffers and zero normals", () => {
+    const base = {
+      width: 2,
+      height: 2,
+      depth: new Float32Array(4).fill(5),
+      origins: new Float32Array(12),
+      normals: new Float32Array(12).fill(0),
+      projector: toyProjector,
+    };
+    expect(() => ssgiCompute(base)).toThrow("normal must be non-zero");
+    expect(() => ssgiCompute({ ...base, depth: new Float32Array(3) })).toThrow(
+      "depth buffer too small",
+    );
+  });
+});

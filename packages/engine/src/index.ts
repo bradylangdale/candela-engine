@@ -33,4 +33,5 @@ export * from "./renderer";
 export * from "./shaders";
 export * from "./smoke-demo";
 export * from "./ssao";
+export * from "./ssgi";
 export * from "./submission";

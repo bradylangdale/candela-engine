@@ -115,6 +115,44 @@ export function mat4Perspective(fovY, aspect, near, far, zeroToOne = false) {
     }
     return m;
 }
+/**
+ * View matrix looking from `eye` toward `target` with `up` as the
+ * approximate up direction. Right-handed, column-major: the camera
+ * looks down -Z, the right axis is column 0 and up is column 1.
+ * `up` must not be parallel to the view direction.
+ */
+export function mat4LookAt(eye, target, up) {
+    const f = vec3Normalize([
+        target[0] - eye[0],
+        target[1] - eye[1],
+        target[2] - eye[2],
+    ]);
+    const r = vec3Normalize([
+        f[1] * up[2] - f[2] * up[1],
+        f[2] * up[0] - f[0] * up[2],
+        f[0] * up[1] - f[1] * up[0],
+    ]);
+    const u = [
+        r[1] * f[2] - r[2] * f[1],
+        r[2] * f[0] - r[0] * f[2],
+        r[0] * f[1] - r[1] * f[0],
+    ];
+    const m = new Float32Array(16);
+    m[0] = r[0];
+    m[4] = r[1];
+    m[8] = r[2];
+    m[1] = u[0];
+    m[5] = u[1];
+    m[9] = u[2];
+    m[2] = -f[0];
+    m[6] = -f[1];
+    m[10] = -f[2];
+    m[12] = -(r[0] * eye[0] + r[1] * eye[1] + r[2] * eye[2]);
+    m[13] = -(u[0] * eye[0] + u[1] * eye[1] + u[2] * eye[2]);
+    m[14] = f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2];
+    m[15] = 1;
+    return m;
+}
 /** Transform a point (w = 1). Throws if the result is at infinity (w = 0). */
 export function transformPoint(m, p) {
     const x = p[0];
@@ -4223,6 +4261,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
 
 
 
+
 /** Sentinel key for the shared 1x1 fallback texture in WebGPU caches. */
 export const FALLBACK_TEX_KEY = { fallback: true };
 /** Cube face forward/up axes, index order +X,-X,+Y,-Y,+Z,-Z. The
@@ -4246,13 +4285,13 @@ export const POINT_SHADOW_FACES = [
  * and receivers closer than `near` / beyond `far` compare lit.
  */
 export function pointShadowFaceVPs(position, near, far, remapDepth) {
-    const proj = matPerspective(Math.PI / 2, 1, near, far);
+    const proj = mat4Perspective(Math.PI / 2, 1, near, far);
     if (remapDepth) {
         // z' = 0.5*z + 0.5*w (row 2 of the projection).
         proj[10] = proj[10] * 0.5 + proj[11] * 0.5;
         proj[14] = proj[14] * 0.5 + proj[15] * 0.5;
     }
-    return POINT_SHADOW_FACES.map(({ dir, up }) => matMul(proj, matLookAt([position[0], position[1], position[2]], [position[0] + dir[0], position[1] + dir[1], position[2] + dir[2]], [up[0], up[1], up[2]])));
+    return POINT_SHADOW_FACES.map(({ dir, up }) => mat4Multiply(proj, mat4LookAt([position[0], position[1], position[2]], [position[0] + dir[0], position[1] + dir[1], position[2] + dir[2]], [up[0], up[1], up[2]])));
 }
 /**
  * Pack point-shadow face VPs into the CSM uniform layout (136
@@ -4426,60 +4465,6 @@ export async function probeWebGPU() {
  * back and counts shadowed/lit/cube pixels. Moved from the M1
  * demo page into the engine (#204).
  */
-function matMul(a, b) {
-    const o = new Float32Array(16);
-    for (let c = 0; c < 4; c++)
-        for (let r = 0; r < 4; r++) {
-            let v = 0;
-            for (let k = 0; k < 4; k++)
-                v += a[k * 4 + r] * b[c * 4 + k];
-            o[c * 4 + r] = v;
-        }
-    return o;
-}
-function matLookAt(eye, target, up) {
-    const sub = (a, b) => a.map((v, i) => v - b[i]);
-    const norm = (v) => {
-        const l = Math.hypot(...v);
-        return v.map((x) => x / l);
-    };
-    const f = norm(sub(target, eye));
-    const r = norm([
-        f[1] * up[2] - f[2] * up[1],
-        f[2] * up[0] - f[0] * up[2],
-        f[0] * up[1] - f[1] * up[0],
-    ]);
-    const u = [
-        r[1] * f[2] - r[2] * f[1],
-        r[2] * f[0] - r[0] * f[2],
-        r[0] * f[1] - r[1] * f[0],
-    ];
-    const m = new Float32Array(16);
-    m[0] = r[0];
-    m[4] = r[1];
-    m[8] = r[2];
-    m[1] = u[0];
-    m[5] = u[1];
-    m[9] = u[2];
-    m[2] = -f[0];
-    m[6] = -f[1];
-    m[10] = -f[2];
-    m[12] = -(r[0] * eye[0] + r[1] * eye[1] + r[2] * eye[2]);
-    m[13] = -(u[0] * eye[0] + u[1] * eye[1] + u[2] * eye[2]);
-    m[14] = f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2];
-    m[15] = 1;
-    return m;
-}
-function matPerspective(fovY, aspect, near, far) {
-    const f = 1 / Math.tan(fovY / 2);
-    const m = new Float32Array(16);
-    m[0] = f / aspect;
-    m[5] = f;
-    m[10] = (far + near) / (near - far);
-    m[11] = -1;
-    m[14] = (2 * far * near) / (near - far);
-    return m;
-}
 function boxPositions(h) {
     const faces = [
         [
@@ -4619,8 +4604,8 @@ export async function webgpuShadowProof() {
                 o[i] = -o[i];
             return o;
         };
-        const shadowVP = matMul(orthoLocal(-5, 5, -5, 5, 0.1, 20), matLookAt([4, 6, 4], [0, 0, 0], [0, 1, 0]));
-        const viewProj = flipY(matMul(matPerspective(Math.PI / 3, W / H, 0.1, 100), matLookAt([0, 4.5, 7], [0, 0, 0], [0, 1, 0])));
+        const shadowVP = mat4Multiply(orthoLocal(-5, 5, -5, 5, 0.1, 20), mat4LookAt([4, 6, 4], [0, 0, 0], [0, 1, 0]));
+        const viewProj = flipY(mat4Multiply(mat4Perspective(Math.PI / 3, W / H, 0.1, 100), mat4LookAt([0, 4.5, 7], [0, 0, 0], [0, 1, 0])));
         // Positions-only cube (cubeGeometry from shared.js is interleaved
         // pos+normal+faceColor, stride 9 — .data alias).
         const box = boxPositions(0.7);
