@@ -348,8 +348,15 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
       shadow = lit * 0.25; }
     let keyDir = normalize(csm.keyPos - in.worldPos);
     let key = max(dot(n, keyDir), 0.0) * shadow;
-    rgb = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
+    // Combined (#355): IBL + GI probe + shadowed key, then ACES +
+    // sRGB encode — the same filmic tail as modes 5 and 7.
+    var combined = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
         + csm.keyColor * key);
+    let x = max(combined, vec3f(0.0));
+    let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
+      vec3f(0.0), vec3f(1.0));
+    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
+      step(vec3f(0.0031308), aces));
   } else if (u.mode > 2.5 && u.mode < 3.5) {
     let n = normalize(in.normal);
     let viewDir = normalize(in.worldPos - u.cameraPos);
@@ -359,10 +366,10 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let diff = textureSampleLevel(envTex, envSamp, n, u.pad1).rgb;
     rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
   } else if (u.mode > 6.5 && u.mode < 7.5) {
-    // Merged (#262): textured albedo x (CSM-shadowed key + point
-    // direct + GI probe indirect) + ACES. GI is NOT shadow-mapped
-    // again (probes already integrate occlusion/bounce); no env/fill
-    // term — deferred, stated in the PR.
+    // Merged (#262, #355): textured albedo x (CSM-shadowed key +
+    // point direct + GI probe indirect + env/fill term) + ACES. GI
+    // is NOT shadow-mapped again (probes already integrate
+    // occlusion/bounce).
     var n = normalize(in.normal);
     var metal = u.metalness;
     var rough = u.pad0;
@@ -414,6 +421,13 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     radiance += albedo * occ * u.lightColor * diff * atten
       + u.lightColor * spec * atten;
     radiance += albedo * occ * u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265;
+    // Env/fill term (#355): same PBR env form as mode 5 — diffuse
+    // fill scaled by (1 - metal), plus Fresnel-weighted specular.
+    // pbr.envRadiance is the zero-filled PBR pack when scene.pbr
+    // is absent, so the term is exact-zero without a PBR scene.
+    let f0 = mix(vec3f(0.04), albedo, metal);
+    radiance += albedo * occ * pbr.envRadiance * (1.0 - metal)
+      + f0 * pbr.envRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
     let x = max(radiance, vec3f(0.0));
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
@@ -820,8 +834,14 @@ void main() {
     }
     vec3 keyDir = normalize(uKeyPos - vWorld);
     float key = max(dot(n, keyDir), 0.0) * shadow;
-    rgb = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
+    // Combined (#355): IBL + GI probe + shadowed key, then ACES +
+    // sRGB encode — the same filmic tail as modes 5 and 7.
+    vec3 combined = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
         + uKeyColor * key);
+    vec3 x = max(combined, vec3(0.0));
+    vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
+      step(0.0031308, aces));
   } else if (uMode > 4.5 && uMode < 5.5) {
     // Textured material (#260): flags select which slots sample.
     vec3 n = normalize(vNormal);
@@ -898,10 +918,10 @@ void main() {
     vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
     rgb = base * (0.15 + diff * 0.4 + spec * 1.2);
   } else if (uMode > 6.5 && uMode < 7.5) {
-    // Merged (#262): textured albedo x (CSM-shadowed key + point
-    // direct + GI probe indirect) + ACES. GI is NOT shadow-mapped
-    // again (probes already integrate occlusion/bounce); no env/fill
-    // term — deferred, stated in the PR.
+    // Merged (#262, #355): textured albedo x (CSM-shadowed key +
+    // point direct + GI probe indirect + env/fill term) + ACES. GI
+    // is NOT shadow-mapped again (probes already integrate
+    // occlusion/bounce).
     vec3 n = normalize(vNormal);
     float metal = uMetalness;
     float rough = uRoughness;
@@ -953,6 +973,13 @@ void main() {
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35 * metal;
     radiance += albedo * occ * uLightColor * diff * atten + uLightColor * spec * atten;
     radiance += albedo * occ * uGiIntensity * giIrradiance(vWorld, n) / 3.14159265;
+    // Env/fill term (#355): same PBR env form as mode 5 — diffuse
+    // fill scaled by (1 - metal), plus Fresnel-weighted specular.
+    // uEnvRadiance is set from the PBR pack whenever scene.pbr is
+    // present (submission-webgl2), zero otherwise.
+    vec3 f0 = mix(vec3(0.04), albedo, metal);
+    radiance += albedo * occ * uEnvRadiance * (1.0 - metal)
+      + f0 * uEnvRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
     vec3 x = max(radiance, vec3(0.0));
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
