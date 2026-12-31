@@ -427,3 +427,321 @@ export function meshletReport(
     atCap,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Paged cluster asset (slice 2, issue #320, ADR §4.1 builder output).
+//
+// `buildPagedAsset` turns the slice-1 partition + DAG into a serializable
+// paged asset: meshlets chunked into pages (maxMeshletsPerPage each, in
+// build order), bounds/spheres stored in a quantized pool relative to a
+// scene origin, and a bytes/tri + cluster-distribution report. No
+// simplification yet — the DAG error stays the slice-1 bounding-sphere
+// proxy until the meshoptimizer lock-border pass lands (slice 3).
+// ---------------------------------------------------------------------------
+
+/** Options for `buildPagedAsset`. */
+export interface PagedAssetOptions extends MeshletOptions {
+  /** Max meshlets per page (default 32). */
+  maxMeshletsPerPage?: number;
+  /** Grid steps across the scene span for the quantized pool (default 2^16). */
+  quantizationSteps?: number;
+}
+
+/** Quantized vector: integer grid coordinates relative to the asset origin. */
+export interface QuantizedVec {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Quantized AABB: grid coordinates relative to the asset origin. */
+export interface QuantizedAabb {
+  min: QuantizedVec;
+  max: QuantizedVec;
+}
+
+/** Quantized bounding sphere: grid center + radius in grid units. */
+export interface QuantizedSphere {
+  center: QuantizedVec;
+  /** Radius in grid units (world units = radius * header.step). */
+  radius: number;
+}
+
+/** One meshlet record in the quantized pool. */
+export interface SerializedMeshlet {
+  id: string;
+  materialId: string;
+  triStart: number;
+  triCount: number;
+  bounds: QuantizedAabb;
+  sphere: QuantizedSphere;
+  /** Normal cone: unit axis + cosine of the widest half-angle. */
+  cone: { axis: [number, number, number]; cosAngle: number };
+}
+
+/** One DAG node record in the quantized pool. */
+export interface SerializedDagNode {
+  id: string;
+  materialId: string;
+  children: string[];
+  meshletId: string | null;
+  bounds: QuantizedAabb;
+  sphere: QuantizedSphere;
+  /** Monotone error: bounding-sphere radius (0 for leaves). */
+  error: number;
+}
+
+/** One page of the asset: a contiguous meshlet range plus a page AABB. */
+export interface PagedAssetPage {
+  index: number;
+  /** Inclusive meshlet index range into `asset.meshlets`. */
+  meshletRange: [number, number];
+  materialIds: string[];
+  triangleTotal: number;
+  bounds: QuantizedAabb;
+}
+
+/** Serializable paged cluster asset (JSON, deterministic key order). */
+export interface PagedClusterAsset {
+  format: "candela/paged-clusters";
+  version: 1;
+  header: {
+    meshletCount: number;
+    triangleTotal: number;
+    pageCount: number;
+    maxTriangles: number;
+    maxMeshletsPerPage: number;
+    /** World-space origin the quantized pool is relative to. */
+    origin: [number, number, number];
+    /** World units per quantized grid unit. */
+    step: number;
+    quantizationSteps: number;
+    /** Bytes of the serialized asset per input triangle. */
+    bytesPerTriangle: number;
+    /** Byte length of the serialized asset (UTF-8). */
+    serializedBytes: number;
+  };
+  pages: PagedAssetPage[];
+  meshlets: SerializedMeshlet[];
+  dag: SerializedDagNode[];
+}
+
+function quantizeVec(
+  v: readonly [number, number, number],
+  origin: readonly [number, number, number],
+  step: number,
+): QuantizedVec {
+  return {
+    x: Math.round((v[0] - origin[0]) / step),
+    y: Math.round((v[1] - origin[1]) / step),
+    z: Math.round((v[2] - origin[2]) / step),
+  };
+}
+
+function quantizeAabb(
+  box: AABB,
+  origin: readonly [number, number, number],
+  step: number,
+): QuantizedAabb {
+  return {
+    min: quantizeVec(box.min, origin, step),
+    max: quantizeVec(box.max, origin, step),
+  };
+}
+
+function quantizeSphere(
+  sphere: { center: [number, number, number]; radius: number },
+  origin: readonly [number, number, number],
+  step: number,
+): QuantizedSphere {
+  return {
+    center: quantizeVec(sphere.center, origin, step),
+    radius: Math.round(sphere.radius / step),
+  };
+}
+
+/** Decode a quantized vector back to world space (error <= step/2 per axis). */
+export function decodeQuantizedVec(
+  q: QuantizedVec,
+  origin: readonly [number, number, number],
+  step: number,
+): [number, number, number] {
+  return [origin[0] + q.x * step, origin[1] + q.y * step, origin[2] + q.z * step];
+}
+
+/** Decode a quantized AABB back to world space. */
+export function decodeQuantizedAabb(
+  q: QuantizedAabb,
+  origin: readonly [number, number, number],
+  step: number,
+): AABB {
+  return {
+    min: decodeQuantizedVec(q.min, origin, step),
+    max: decodeQuantizedVec(q.max, origin, step),
+  };
+}
+
+/**
+ * Build a paged cluster asset from positions + triangle groups.
+ * Deterministic: same input and options -> byte-identical JSON.
+ */
+export function buildPagedAsset(
+  positions: readonly Vec3[],
+  groups: readonly TriangleGroup[],
+  options: PagedAssetOptions = {},
+): PagedClusterAsset {
+  const maxMeshletsPerPage = options.maxMeshletsPerPage ?? 32;
+  const quantizationSteps = options.quantizationSteps ?? 2 ** 16;
+  if (!Number.isInteger(maxMeshletsPerPage) || maxMeshletsPerPage <= 0)
+    throw new RangeError(
+      `maxMeshletsPerPage must be a positive integer, got ${maxMeshletsPerPage}`,
+    );
+  if (!Number.isInteger(quantizationSteps) || quantizationSteps <= 0)
+    throw new RangeError(
+      `quantizationSteps must be a positive integer, got ${quantizationSteps}`,
+    );
+  const meshlets = partitionMeshlets(positions, groups, options);
+  if (meshlets.length === 0)
+    throw new Error("buildPagedAsset: need at least one meshlet");
+  const dag = buildDag(meshlets);
+
+  // Origin + step: grid over the union of meshlet bounds.
+  let sceneMin: [number, number, number] = [Infinity, Infinity, Infinity];
+  let sceneMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  for (const m of meshlets) {
+    for (let i = 0; i < 3; i++) {
+      sceneMin[i] = Math.min(sceneMin[i]!, m.bounds.min[i]!);
+      sceneMax[i] = Math.max(sceneMax[i]!, m.bounds.max[i]!);
+    }
+  }
+  const origin: [number, number, number] = [sceneMin[0]!, sceneMin[1]!, sceneMin[2]!];
+  const span = Math.max(
+    sceneMax[0]! - sceneMin[0]!,
+    sceneMax[1]! - sceneMin[1]!,
+    sceneMax[2]! - sceneMin[2]!,
+  );
+  // A degenerate (zero-span) scene still needs a positive step.
+  const step = span > 0 ? span / quantizationSteps : 1;
+
+  const serializeMeshlets: SerializedMeshlet[] = meshlets.map((m) => ({
+    id: m.id,
+    materialId: m.materialId,
+    triStart: m.triStart,
+    triCount: m.triCount,
+    bounds: quantizeAabb(m.bounds, origin, step),
+    sphere: quantizeSphere(m.sphere, origin, step),
+    cone: { axis: m.cone.axis, cosAngle: m.cone.cosAngle },
+  }));
+  const serializeDag: SerializedDagNode[] = dag.map((n) => ({
+    id: n.id,
+    materialId: n.materialId,
+    children: [...n.children],
+    meshletId: n.meshletId,
+    bounds: quantizeAabb(n.bounds, origin, step),
+    sphere: quantizeSphere(n.sphere, origin, step),
+    error: n.error,
+  }));
+
+  const pages: PagedAssetPage[] = [];
+  for (let start = 0; start < meshlets.length; start += maxMeshletsPerPage) {
+    const end = Math.min(start + maxMeshletsPerPage, meshlets.length) - 1;
+    const slice = meshlets.slice(start, end + 1);
+    let pageBox: AABB = slice[0]!.bounds;
+    for (const m of slice.slice(1)) pageBox = unionAabb(pageBox, m.bounds);
+    pages.push({
+      index: pages.length,
+      meshletRange: [start, end],
+      materialIds: [...new Set(slice.map((m) => m.materialId))],
+      triangleTotal: slice.reduce((s, m) => s + m.triCount, 0),
+      bounds: quantizeAabb(pageBox, origin, step),
+    });
+  }
+
+  const triangleTotal = meshlets.reduce((s, m) => s + m.triCount, 0);
+  const asset: PagedClusterAsset = {
+    format: "candela/paged-clusters",
+    version: 1,
+    header: {
+      meshletCount: meshlets.length,
+      triangleTotal,
+      pageCount: pages.length,
+      maxTriangles: options.maxTriangles ?? 128,
+      maxMeshletsPerPage,
+      origin,
+      step,
+      quantizationSteps,
+      bytesPerTriangle: 0,
+      serializedBytes: 0,
+    },
+    pages,
+    meshlets: serializeMeshlets,
+    dag: serializeDag,
+  };
+  // Two-pass: measure the serialized form, then stamp the byte counts.
+  const probe = JSON.stringify(asset);
+  const serializedBytes = new TextEncoder().encode(probe).length;
+  asset.header.serializedBytes = serializedBytes;
+  asset.header.bytesPerTriangle = serializedBytes / triangleTotal;
+  return asset;
+}
+
+/**
+ * Parse + validate a serialized paged cluster asset.
+ * Throws on bad format/version, duplicate meshlet ids, page ranges that
+ * don't tile the meshlet array exactly, or dangling DAG references.
+ */
+export function parsePagedAsset(json: string): PagedClusterAsset {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch (err) {
+    throw new Error(`parsePagedAsset: invalid JSON (${(err as Error).message})`);
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    (parsed as { format?: unknown }).format !== "candela/paged-clusters" ||
+    (parsed as { version?: unknown }).version !== 1
+  ) {
+    throw new Error("parsePagedAsset: not a v1 candela/paged-clusters asset");
+  }
+  const asset = parsed as PagedClusterAsset;
+  if (
+    !Array.isArray(asset.pages) ||
+    !Array.isArray(asset.meshlets) ||
+    !Array.isArray(asset.dag) ||
+    typeof asset.header !== "object" ||
+    asset.header === null
+  ) {
+    throw new Error("parsePagedAsset: missing pages/meshlets/dag/header");
+  }
+  const ids = new Set<string>();
+  for (const m of asset.meshlets) {
+    if (ids.has(m.id)) throw new Error(`parsePagedAsset: duplicate meshlet id ${m.id}`);
+    ids.add(m.id);
+  }
+  if (asset.header.meshletCount !== asset.meshlets.length)
+    throw new Error("parsePagedAsset: header meshletCount mismatch");
+  if (asset.header.pageCount !== asset.pages.length)
+    throw new Error("parsePagedAsset: header pageCount mismatch");
+  let nextStart = 0;
+  for (const page of asset.pages) {
+    const [start, end] = page.meshletRange;
+    if (start !== nextStart || end < start || end >= asset.meshlets.length)
+      throw new Error(
+        `parsePagedAsset: page ${page.index} range [${start}, ${end}] does not tile`,
+      );
+    nextStart = end + 1;
+  }
+  if (nextStart !== asset.meshlets.length)
+    throw new Error("parsePagedAsset: pages do not cover every meshlet");
+  const nodeIds = new Set(asset.dag.map((n) => n.id));
+  for (const n of asset.dag) {
+    for (const child of n.children)
+      if (!nodeIds.has(child))
+        throw new Error(`parsePagedAsset: node ${n.id} child ${child} missing`);
+    if (n.meshletId !== null && !ids.has(n.meshletId))
+      throw new Error(`parsePagedAsset: node ${n.id} meshlet ${n.meshletId} missing`);
+  }
+  return asset;
+}
