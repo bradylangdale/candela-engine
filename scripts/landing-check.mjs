@@ -29,6 +29,15 @@ const out = opt('out', 'landing-check.json');
 // into parallel legs, #340). Default: every section.
 const only = new Set((opt('only', '') || '').split(',')
   .map((s) => s.trim()).filter(Boolean));
+const KNOWN_SECTIONS = new Set(
+  ['hero', 'audit', 'python', 'typescript', 'atrium', 'order']);
+const unknownOnly = [...only].filter((s) => !KNOWN_SECTIONS.has(s));
+if (unknownOnly.length > 0) {
+  console.error(
+    `landing-check: unknown --only section(s): ${unknownOnly.join(', ')} ` +
+    `(known: ${[...KNOWN_SECTIONS].join(',')})`);
+  process.exit(2);
+}
 const runSection = (name) => only.size === 0 || only.has(name);
 
 if (!existsSync(join(site, 'index.html'))) {
