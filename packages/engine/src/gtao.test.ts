@@ -49,7 +49,10 @@ describe("#314 GTAO — horizon integration reference", () => {
     const dir: [number, number, number] = [1, 0, 0];
     // Occluder 1 along dir, 0.5 above plane, radius 10:
     // ratio 0.5 * (1 - 0.5 * 1/10) = 0.475.
-    expect(gtaoOccluderRatio([1, 0.5, 0], normal, dir, 10)).toBeCloseTo(0.475, 6);
+    expect(gtaoOccluderRatio([1, 0.5, 0], normal, dir, 10)).toBeCloseTo(
+      0.475,
+      6,
+    );
     // At/below the tangent plane: no horizon.
     expect(gtaoOccluderRatio([1, 0, 0], normal, dir, 10)).toBe(0);
     expect(gtaoOccluderRatio([1, -0.5, 0], normal, dir, 10)).toBe(0);
