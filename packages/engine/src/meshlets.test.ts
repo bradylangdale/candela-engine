@@ -8,9 +8,12 @@ import {
 } from "./math";
 import {
   buildDag,
+  buildPagedAsset,
   cutLeaves,
   dagRoots,
+  decodeQuantizedAabb,
   meshletReport,
+  parsePagedAsset,
   partitionMeshlets,
   selectCut,
   validateDag,
@@ -265,5 +268,115 @@ describe("selectCut", () => {
       errorThresholdPx: 1e9,
     });
     expect(cut).toHaveLength(0);
+  });
+});
+
+describe("buildPagedAsset", () => {
+  const buildGrid = (nx: number, ny: number) => {
+    const { positions, indices } = gridMesh(nx, ny);
+    return buildPagedAsset(positions, [{ materialId: "flat", indices }]);
+  };
+
+  it("pages tile the meshlet array and report bytes/tri", () => {
+    const asset = buildPagedAsset(
+      gridMesh(10, 10).positions,
+      [{ materialId: "flat", indices: gridMesh(10, 10).indices }],
+      { maxMeshletsPerPage: 1 },
+    );
+    expect(asset.header.meshletCount).toBe(2);
+    expect(asset.header.triangleTotal).toBe(TRI_COUNT(10, 10));
+    expect(asset.pages).toHaveLength(2);
+    expect(asset.pages[0]!.meshletRange).toEqual([0, 0]);
+    expect(asset.pages[1]!.meshletRange).toEqual([1, 1]);
+    expect(asset.pages[0]!.triangleTotal).toBe(128);
+    expect(asset.pages[1]!.triangleTotal).toBe(72);
+    expect(asset.header.pageCount).toBe(2);
+    expect(asset.header.serializedBytes).toBeGreaterThan(0);
+    // Fixed-point stamp: the header must measure the final JSON, not a
+    // pre-stamp probe.
+    expect(asset.header.serializedBytes).toBe(
+      new TextEncoder().encode(JSON.stringify(asset)).length,
+    );
+    expect(asset.header.bytesPerTriangle).toBeCloseTo(
+      asset.header.serializedBytes / asset.header.triangleTotal,
+    );
+    expect(asset.header.maxTriangles).toBe(128);
+  });
+
+  it("is deterministic: same input -> byte-identical JSON", () => {
+    const { positions, indices } = gridMesh(6, 6);
+    const groups = [{ materialId: "flat", indices }] as const;
+    const a = buildPagedAsset(positions, groups);
+    const b = buildPagedAsset(positions, groups);
+    expect(JSON.stringify(b)).toBe(JSON.stringify(a));
+  });
+
+  it("quantized bounds decode within one grid step", () => {
+    const asset = buildGrid(8, 8);
+    const { origin, step } = asset.header;
+    for (const m of asset.meshlets) {
+      const decoded = decodeQuantizedAabb(m.bounds, origin, step);
+      expect(decoded.min[0]).toBeGreaterThanOrEqual(0 - step);
+      expect(decoded.max[0]).toBeLessThanOrEqual(8 + step);
+      expect(decoded.min[2]).toBeCloseTo(0, 6);
+      expect(decoded.max[2]).toBeCloseTo(0, 6);
+    }
+    // Step is span/steps over the 8-unit scene.
+    expect(step).toBeCloseTo(8 / 2 ** 16, 12);
+  });
+
+  it("parsePagedAsset round-trips and rejects tampered assets", () => {
+    const asset = buildPagedAsset(
+      gridMesh(10, 10).positions,
+      [{ materialId: "flat", indices: gridMesh(10, 10).indices }],
+      { maxMeshletsPerPage: 1 },
+    );
+    expect(parsePagedAsset(JSON.stringify(asset))).toEqual(asset);
+    const broken = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    broken.pages[1]!.meshletRange = [0, 1];
+    expect(() => parsePagedAsset(JSON.stringify(broken))).toThrow(/tile/);
+    const dup = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    dup.meshlets[1]!.id = dup.meshlets[0]!.id;
+    expect(() => parsePagedAsset(JSON.stringify(dup))).toThrow(/duplicate/);
+    const headerTampered = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    headerTampered.header.triangleTotal = asset.header.triangleTotal + 1;
+    expect(() => parsePagedAsset(JSON.stringify(headerTampered))).toThrow(
+      /header triangleTotal/,
+    );
+    const pageTampered = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    pageTampered.pages[0]!.triangleTotal += 1;
+    expect(() => parsePagedAsset(JSON.stringify(pageTampered))).toThrow(
+      /page .* triangleTotal/,
+    );
+    const triStartTampered = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    triStartTampered.meshlets[1]!.triStart += 5;
+    expect(() => parsePagedAsset(JSON.stringify(triStartTampered))).toThrow(
+      /triStart/,
+    );
+    const materialTampered = JSON.parse(JSON.stringify(asset)) as typeof asset;
+    materialTampered.pages[0]!.materialIds = ["bogus"];
+    expect(() => parsePagedAsset(JSON.stringify(materialTampered))).toThrow(
+      /materialIds/,
+    );
+    expect(() => parsePagedAsset("not json")).toThrow(/invalid JSON/);
+    expect(() => parsePagedAsset("{}")).toThrow(/v1/);
+  });
+
+  it("honours maxTriangles and validates options", () => {
+    const { positions, indices } = gridMesh(4, 4);
+    const asset = buildPagedAsset(
+      positions,
+      [{ materialId: "flat", indices }],
+      { maxTriangles: 8, maxMeshletsPerPage: 2 },
+    );
+    expect(asset.meshlets.every((m) => m.triCount <= 8)).toBe(true);
+    expect(asset.header.maxTriangles).toBe(8);
+    expect(asset.pages).toHaveLength(2); // 4 meshlets, 2 per page
+    expect(() =>
+      buildPagedAsset(positions, [{ materialId: "flat", indices }], {
+        maxMeshletsPerPage: 0,
+      }),
+    ).toThrow(RangeError);
+    expect(() => buildPagedAsset(positions, [], {})).toThrow();
   });
 });
