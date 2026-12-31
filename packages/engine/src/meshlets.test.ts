@@ -48,7 +48,7 @@ describe("partitionMeshlets", () => {
     expect(meshlets[1]!.triCount).toBe(72);
     expect(meshlets[0]!.triStart).toBe(0);
     expect(meshlets[1]!.triStart).toBe(128);
-    const report = meshletReport(meshlets);
+    const report = meshletReport(meshlets, 128);
     expect(report.triangleTotal).toBe(TRI_COUNT(10, 10));
     expect(report.atCap).toBe(1);
   });
@@ -71,7 +71,14 @@ describe("partitionMeshlets", () => {
     expect(new Set(meshlets.map((m) => m.id)).size).toBe(meshlets.length);
     // All four meshlets sit at the custom cap of 8, not the 128 default.
     expect(meshletReport(meshlets, 8).atCap).toBe(4);
-    expect(meshletReport(meshlets).atCap).toBe(4);
+    // A lone sub-cap meshlet is not atCap under the cap it was built to.
+    const subCap = partitionMeshlets(positions, [
+      { materialId: "flat", indices: indices.slice(0, 6) },
+    ]);
+    expect(subCap).toHaveLength(1);
+    expect(subCap[0]!.triCount).toBe(2);
+    expect(meshletReport(subCap, 128).atCap).toBe(0);
+    expect(meshletReport(subCap, 2).atCap).toBe(1);
   });
 
   it("is deterministic and computes bounds + cone for a flat plane", () => {
@@ -92,6 +99,23 @@ describe("partitionMeshlets", () => {
       expect(m.cone.axis).toEqual([0, 0, 1]);
       expect(m.sphere.radius).toBeGreaterThan(0);
     }
+  });
+
+  it("does not report a tight cone for opposite normals", () => {
+    const positions: Vec3[] = [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+    ];
+    const meshlets = partitionMeshlets(positions, [
+      // Same triangle twice, opposite winding: normals +Z and -Z.
+      { materialId: "x", indices: [0, 1, 2, 0, 2, 1] },
+    ]);
+    expect(meshlets).toHaveLength(1);
+    // Sum cancels to zero; the cone must stay wide (half-angle 180°),
+    // not claim cosAngle 1 around a fallback axis.
+    expect(meshlets[0]!.cone.cosAngle).toBeCloseTo(-1);
+    expect(Math.abs(meshlets[0]!.cone.axis[2])).toBeCloseTo(1);
   });
 
   it("rejects non-triple index buffers, bad caps, out-of-range indices, and non-finite positions", () => {
@@ -132,7 +156,7 @@ describe("partitionMeshlets", () => {
     expect(meshlets).toHaveLength(4);
     expect(meshlets.every((m) => m.triCount === 2)).toBe(true);
     expect(meshletReport(meshlets, 2).atCap).toBe(4);
-    expect(meshletReport(meshlets).atCap).toBe(4);
+    expect(() => meshletReport(meshlets, 0)).toThrow(RangeError);
   });
 });
 

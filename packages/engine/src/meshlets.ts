@@ -163,25 +163,43 @@ export function partitionMeshlets(
         if (nrm) normals.push(nrm);
       }
       const bounds = aabbFromPoints(pts);
-      // Normal cone: axis = normalised sum of face normals; half-angle
-      // = widest deviation from that axis.
-      const axis: [number, number, number] = [0, 0, 0];
-      for (const nrm of normals) {
-        axis[0] += nrm[0];
-        axis[1] += nrm[1];
-        axis[2] += nrm[2];
-      }
+      // Normal cone: pick the axis maximising the minimum dot with every
+      // face normal (maximin), so a cancelling sum — opposite normals
+      // summing to ~0 — cannot masquerade as a tight cone. Candidates:
+      // the normalised sum (when it survives) plus each face normal and
+      // its negation; the winner's min dot is the cone's cosAngle.
       let coneAxis: [number, number, number] = [0, 0, 1];
       let cosAngle = 1;
-      if (normals.length > 0 && vec3Length(axis) > 0) {
-        const normed = vec3Normalize(axis);
-        coneAxis = [normed[0], normed[1], normed[2]];
-        for (const nrm of normals)
-          cosAngle = Math.min(
-            cosAngle,
-            nrm[0] * coneAxis[0] + nrm[1] * coneAxis[1] + nrm[2] * coneAxis[2],
-          );
-        cosAngle = Math.max(-1, Math.min(1, cosAngle));
+      if (normals.length > 0) {
+        const sum: [number, number, number] = [0, 0, 0];
+        for (const nrm of normals) {
+          sum[0] += nrm[0];
+          sum[1] += nrm[1];
+          sum[2] += nrm[2];
+        }
+        const candidates: [number, number, number][] = [];
+        if (vec3Length(sum) > 0) {
+          const normed = vec3Normalize(sum);
+          candidates.push([normed[0], normed[1], normed[2]]);
+        }
+        for (const nrm of normals) {
+          candidates.push(nrm);
+          candidates.push([-nrm[0], -nrm[1], -nrm[2]]);
+        }
+        let bestScore = -Infinity;
+        for (const cand of candidates) {
+          let score = Infinity;
+          for (const nrm of normals)
+            score = Math.min(
+              score,
+              nrm[0] * cand[0] + nrm[1] * cand[1] + nrm[2] * cand[2],
+            );
+          if (score > bestScore) {
+            bestScore = score;
+            coneAxis = cand;
+          }
+        }
+        cosAngle = Math.max(-1, Math.min(1, bestScore));
       }
       out.push({
         id: `m${group.materialId}#${n++}`,
@@ -373,7 +391,7 @@ export function cutLeaves(
 /** Triangle-count distribution over meshlets (builder report, ADR §4.1). */
 export function meshletReport(
   meshlets: readonly Meshlet[],
-  cap?: number,
+  cap: number,
 ): {
   meshletCount: number;
   triangleTotal: number;
@@ -384,6 +402,10 @@ export function meshletReport(
 } {
   if (meshlets.length === 0)
     throw new Error("meshletReport: need at least one meshlet");
+  if (!Number.isInteger(cap) || cap <= 0)
+    throw new RangeError(
+      `meshletReport: cap must be a positive integer, got ${cap}`,
+    );
   let total = 0;
   let min = Infinity;
   let max = -Infinity;
@@ -392,12 +414,10 @@ export function meshletReport(
     min = Math.min(min, m.triCount);
     max = Math.max(max, m.triCount);
   }
-  // `atCap` counts meshlets at the cap used. Sequential chunking fills
-  // every non-final meshlet to the cap, so when the caller omits `cap`
-  // the largest observed triCount is the cap actually used — never a
-  // hard-coded 128, which reported 0 for a custom cap of 2.
-  const effectiveCap = cap ?? max;
-  const atCap = meshlets.filter((m) => m.triCount === effectiveCap).length;
+  // `atCap` counts meshlets at the cap actually used. The cap is a
+  // required argument: inferring it from the largest observed triCount
+  // reported a lone sub-cap meshlet as atCap: 1 under a cap of 128.
+  const atCap = meshlets.filter((m) => m.triCount === cap).length;
   return {
     meshletCount: meshlets.length,
     triangleTotal: total,
