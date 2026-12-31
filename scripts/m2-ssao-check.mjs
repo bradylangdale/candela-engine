@@ -4,6 +4,15 @@
 // glError null), and the AO pixel proof: a ground point beside
 // the occluder cube is darker than an open ground point on both
 // lanes (WebGL2 via scene FBO + GTAO quad, WebGPU via sceneTex).
+// Acceptance 2: AO-off (?ao=off, pass omitted) crevice is brighter
+// than AO-on by >=15% — a fail-able before/after contact check.
+// Acceptance 3: multi-bounce (?bounce=1) crevice is brighter than
+// single-bounce by >=10% — sampled coloured-bounce pixel evidence.
+// Acceptance 4: sustained fps over a relative 120-frame window
+// (starting at frame>=30) AO-on vs AO-off per lane, recorded as
+// ms/frame; Tier 0 budget: GTAO pass < 1.0ms @ 1080p
+// (Jimenez ~0.5ms class). Headless SwiftShader here is
+// correctness evidence only — no 1080p GPU claim from this run.
 //   node scripts/m2-ssao-check.mjs [--out m2-ssao-check.json]
 import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
@@ -31,12 +40,60 @@ async function lumAt(page, sample, x, y, z, api) {
   return n ? +(sum / n).toFixed(2) : null;
 }
 
+function urlFor(api, extra) {
+  const q = [];
+  if (api === 'webgpu') q.push('api=webgpu', 'sample=1');
+  if (extra) q.push(extra);
+  return q.length ? `?${q.join('&')}` : '';
+}
+
+async function sustainedFps(page, timeout) {
+  return page.evaluate(() => new Promise((resolve) => {
+    let start = null;
+    const tick = () => {
+      const frame = window.__candelaFrame ?? 0;
+      if (start === null) {
+        if (frame < 30) { requestAnimationFrame(tick); return; }
+        start = { frame, t: performance.now() };
+      }
+      if (frame >= start.frame + 120) {
+        const elapsedMs = performance.now() - start.t;
+        resolve({ startFrame: start.frame, endFrame: frame, elapsedMs,
+          fps: Math.round((frame - start.frame) / (elapsedMs / 1000) * 100) / 100,
+          msPerFrame: Math.round((elapsedMs / (frame - start.frame)) * 100) / 100 });
+      } else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  })).catch((e) => ({ error: String(e.message || e) }));
+}
+
+async function loadVariant(browser, api, extra, timeout) {
+  const page = await browser.newPage();
+  const pageErrors = collectPageErrors(page);
+  const entry = { candela: null, proof: null, creviceLum: null, openLum: null, fps: null, errors: pageErrors };
+  try {
+    await page.goto(`${base}/apps/web/m2-ssao-demo.html${urlFor(api, extra)}`, { waitUntil: 'domcontentloaded', timeout });
+    await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout }, minFrames);
+    entry.candela = await page.evaluate(() => window.__candela);
+    entry.proof = await page.evaluate(() => window.__candelaGTAOProof);
+    if (!entry.candela?.initError) {
+      const sample = await page.evaluate(() => window.__candelaSample());
+      entry.creviceLum = await lumAt(page, sample, 0.75, -0.5, 0, api);
+      entry.openLum = await lumAt(page, sample, 2.5, -0.5, 0, api);
+      entry.fps = await sustainedFps(page, timeout);
+    }
+  } catch (e) { entry.errors.push(`exception: ${e.message}`); }
+  await page.close();
+  return entry;
+}
+
 async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) {
-  const entry = { api, ok: false, failures: [], candela: null, proof: null, creviceLum: null, openLum: null, darkening: null };
+  const entry = { api, ok: false, failures: [], candela: null, proof: null, creviceLum: null, openLum: null, darkening: null,
+    aoOff: null, bounce: null, aoDelta: null, bounceLift: null, fpsOn: null, fpsOff: null, aoPassMs: null };
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
   try {
-    await page.goto(`${base}/apps/web/m2-ssao-demo.html${api === 'webgpu' ? '?api=webgpu&sample=1' : ''}`, { waitUntil: 'domcontentloaded', timeout });
+    await page.goto(`${base}/apps/web/m2-ssao-demo.html${urlFor(api, null)}`, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout }, minFrames);
     entry.candela = await page.evaluate(() => window.__candela);
     entry.proof = await page.evaluate(() => window.__candelaGTAOProof);
@@ -58,10 +115,35 @@ async function runLane(browser, api, expectDrawCalls, expectTriangles, timeout) 
         entry.darkening = +(((entry.openLum - entry.creviceLum) / entry.openLum) * 100).toFixed(1);
         if (entry.darkening < 15) entry.failures.push(`darkening=${entry.darkening}% < 15%`);
       }
+      entry.fpsOn = await sustainedFps(page, timeout);
     }
   } catch (e) { entry.failures.push(`exception: ${e.message}`); }
   if (pageErrors.length) entry.failures.push(`pageerror: ${pageErrors.join('; ')}`);
   await page.close();
+  // Variants: AO-off and multi-bounce, same browser.
+  if (!entry.failures.some((f) => f.startsWith('exception')) && entry.creviceLum !== null) {
+    const off = await loadVariant(browser, api, 'ao=off', timeout);
+    entry.aoOff = { candela: off.candela, proof: off.proof, creviceLum: off.creviceLum, openLum: off.openLum };
+    if (off.errors.length) entry.failures.push(`ao=off: ${off.errors.join('; ')}`);
+    if (off.proof?.aoPass !== false) entry.failures.push(`ao=off aoPass=${off.proof?.aoPass} != false`);
+    if (off.creviceLum === null) entry.failures.push('ao=off projection missed');
+    else {
+      entry.aoDelta = +(((off.creviceLum - entry.creviceLum) / entry.creviceLum) * 100).toFixed(1);
+      if (entry.aoDelta < 15) entry.failures.push(`aoDelta=${entry.aoDelta}% < 15%`);
+    }
+    entry.fpsOff = off.fps;
+    if (entry.fpsOn?.msPerFrame != null && off.fps?.msPerFrame != null)
+      entry.aoPassMs = +(entry.fpsOn.msPerFrame - off.fps.msPerFrame).toFixed(2);
+    const bnc = await loadVariant(browser, api, 'bounce=1', timeout);
+    entry.bounce = { candela: bnc.candela, proof: bnc.proof, creviceLum: bnc.creviceLum, openLum: bnc.openLum };
+    if (bnc.errors.length) entry.failures.push(`bounce=1: ${bnc.errors.join('; ')}`);
+    if (bnc.proof?.multiBounce !== true) entry.failures.push(`bounce=1 multiBounce=${bnc.proof?.multiBounce} != true`);
+    if (bnc.creviceLum === null) entry.failures.push('bounce=1 projection missed');
+    else {
+      entry.bounceLift = +(((bnc.creviceLum - entry.creviceLum) / entry.creviceLum) * 100).toFixed(1);
+      if (entry.bounceLift < 10) entry.failures.push(`bounceLift=${entry.bounceLift}% < 10%`);
+    }
+  }
   entry.ok = entry.failures.length === 0;
   return entry;
 }
