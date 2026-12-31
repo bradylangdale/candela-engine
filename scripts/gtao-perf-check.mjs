@@ -139,15 +139,17 @@ try {
   // window analysis of 150 local frames/variant (960x540, same
   // pattern) gives ratio p95/max of 3.07/3.66 at n=10 (over the 3.5
   // gate — 10 is not defensible), 2.89/2.95 at n=20, 2.86/2.90 at
-  // n=30, 2.63/2.69 at n=60. n=30 is the smallest count whose worst
-  // window stays >20% under the gate; warmup 30 -> 15 frames (median
+  // n=30, 2.63/2.69 at n=60. n=30's worst window 2.90 is only 17.1%
+  // under the 3.5 gate; n=60 (max 2.69, 23.1% under) is the smallest
+  // count whose worst window stays >20% under the gate. Warmup 30 -> 15
+  // frames (median
   // of 60 moved <5% between skip-0 and skip-18 locally; proof is set
   // before sampling, so shader compile is already past). Thresholds,
   // resolution and lanes unchanged. WebGPU keeps 300: its delta
   // budget is sub-ms noise-bound and 300 frames costs ~1.25 s at the
   // rAF cap, so cutting it saves nothing measurable.
-  results.push(await measure('webgl2-ao-on', glLaunch, pageUrl('webgl2', true), glAdapter, 30, 15));
-  results.push(await measure('webgl2-ao-off', glLaunch, pageUrl('webgl2', false), glAdapter, 30, 15));
+  results.push(await measure('webgl2-ao-on', glLaunch, pageUrl('webgl2', true), glAdapter, 60, 15));
+  results.push(await measure('webgl2-ao-off', glLaunch, pageUrl('webgl2', false), glAdapter, 60, 15));
 } finally { await served.close(); }
 
 for (const r of results) console.log(`${r.label}: ${r.frameMs} ms/frame — ${r.adapter} (aoPass=${r.proof.aoPass})`);
@@ -181,7 +183,7 @@ if (outIdx >= 0 && process.argv[outIdx + 1]) {
     halfRes: true,
     budgetMs: 1.0,
     webgl2RatioBudget: 3.5,
-    method: 'median __candelaFrameMs (CPU submission time, not GPU pass cost) over 300 frames WebGPU / 30 frames after 15 warmup frames WebGL2-SwiftShader (#340), signed AO-on minus AO-off delta, WebGPU --use-angle=d3d11 native GPU, WebGL2 --use-angle=swiftshader (headless d3d11 yields no WebGL2 context)',
+    method: 'median __candelaFrameMs (CPU submission time, not GPU pass cost) over 300 frames WebGPU / 60 frames after 15 warmup frames WebGL2-SwiftShader (#340), signed AO-on minus AO-off delta, WebGPU --use-angle=d3d11 native GPU, WebGL2 --use-angle=swiftshader (headless d3d11 yields no WebGL2 context)',
     results,
     webgpuDeltaMs: gpuDelta,
     webgl2DeltaMs: glDelta,
