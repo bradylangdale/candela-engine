@@ -654,6 +654,86 @@ function aoConeCore(
 }
 
 /**
+ * Thin-geometry leak measurement (#316 final acceptance leg): for a
+ * thin plate baked into `bounds` at each requested resolution, report
+ * whether the bake *sees* the plate at all and whether a sphere trace
+ * down onto it hits. A plate thinner than a voxel can fall between
+ * voxel centres and vanish from the field entirely — the ray then
+ * leaks straight through it, and a soft shadow / AO query sees no
+ * geometry. The report states the threshold instead of hiding it:
+ * detection flips when a voxel centre lands inside the plate
+ * (|halfThickness| vs voxelSize / 2), not at a magic resolution.
+ */
+export interface ThinGeometryLeakRow {
+  /** Grid resolution per axis baked for this row. */
+  resolution: number;
+  /** Voxel edge length in world units (max-axis extent / resolution). */
+  voxelSize: number;
+  /** Full plate thickness in world units (2 * halfThickness). */
+  thickness: number;
+  /** sampleSDF at the plate centre is negative (plate seen). */
+  detected: boolean;
+  /** Sampled distance at the plate centre. */
+  centreSample: number;
+  /** sphereTrace from `ray.origin` along `ray.direction`: hit distance, or -1 on leak. */
+  traceDistance: number;
+  /** Marching steps the trace took. */
+  traceSteps: number;
+}
+
+/** Thin-geometry leak report: one row per requested resolution. */
+export interface ThinGeometryLeakReport {
+  /** Rows in the order resolutions were requested. */
+  rows: ThinGeometryLeakRow[];
+  /** The plate instance each row was baked from. */
+  plate: SDFInstance;
+  /** Bounds each row was baked over. */
+  bounds: SDFBounds;
+}
+
+export function measureThinGeometryLeak(
+  plate: SDFInstance,
+  bounds: SDFBounds,
+  resolutions: readonly number[],
+  ray: { origin: Vec3; direction: Vec3; maxDist: number },
+): ThinGeometryLeakReport {
+  if (resolutions.length === 0)
+    throw new Error("measureThinGeometryLeak requires at least one resolution");
+  for (const resolution of resolutions) {
+    if (!Number.isInteger(resolution) || resolution < 2)
+      throw new Error(
+        `measureThinGeometryLeak resolution must be an integer >= 2, got ${resolution}`,
+      );
+  }
+  const extent = Math.max(
+    bounds.max[0] - bounds.min[0],
+    bounds.max[1] - bounds.min[1],
+    bounds.max[2] - bounds.min[2],
+  );
+  const rows: ThinGeometryLeakRow[] = [];
+  for (const resolution of resolutions) {
+    const field = bakeSDF([plate], bounds, resolution);
+    const centre: Vec3 = [
+      plate.box.center[0] + plate.offset[0],
+      plate.box.center[1] + plate.offset[1],
+      plate.box.center[2] + plate.offset[2],
+    ];
+    const centreSample = sampleSDF(field, centre);
+    const trace = sphereTrace(field, ray.origin, ray.direction, ray.maxDist);
+    rows.push({
+      resolution,
+      voxelSize: extent / resolution,
+      thickness: 2 * plate.box.halfExtents[1],
+      detected: centreSample < 0,
+      centreSample,
+      traceDistance: trace.distance,
+      traceSteps: trace.steps,
+    });
+  }
+  return { rows, plate, bounds };
+}
+
+/**
  * AO cone factor at a surface point: fraction of Fibonacci
  * directions (hemisphere biased toward `normal`) that travel
  * `radius` without hitting geometry. 1 = open, 0 = fully enclosed.
