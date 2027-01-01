@@ -34,6 +34,10 @@ jobs:
       # #258: m2-bake.json sync gate (generator gained --check; bake fixture
       # must match the probe/csm/lightmap inputs)
       - run: node scripts/gen-m2-bake.mjs --check
+      # #365 item 2: m4/m5 HTML + rapier vendor sync gates (generators gained --check)
+      - run: python3 scripts/build-m4-demo.py --check
+      - run: python3 scripts/build-m5-demo.py --check
+      - run: node scripts/build-vendor.mjs --check
       - run: node scripts/demo-engine-gate.mjs
 
   harness:

@@ -11,6 +11,7 @@ Regenerate with:  python3 scripts/build-m5-demo.py
 """
 import html
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,6 +195,8 @@ let running = false;
 let published = false;
 let ticking = false;
 const apiParam = new URLSearchParams(location.search).get('api');
+let shadowsOn = new URLSearchParams(location.search).get('shadows') !== '0'; // #250
+window.__candelaM5SetShadows = (on) => { shadowsOn = !!on; };
 const api = apiParam === 'webgpu' ? 'webgpu' : 'webgl2';
 const report = { ok: false, lane: api, boxCount: 0, boxes: [],
   bodies: [], bodyCount: 0,
@@ -318,14 +321,19 @@ function render() {
     meshes.push({ geometry: boxGeometry, model: modelMatrix(b.position, b.eulerDeg || [0, 0, 0], size) });
   }
   // Visible light marker so the orbit itself is obvious.
-  meshes.push({ geometry: boxGeometry,
+  meshes.push({ geometry: boxGeometry, castShadow: false,
     model: modelMatrix(light.position, [0, 0, 0], 0.18),
     emissive: light.color.map((c) => c * 1.6) });
   const stats = renderer.render({ meshes, viewProj: vp, cameraPosition: eye,
     clearColor: [0.04, 0.06, 0.09, 1], shading: 'lit', ambient: 0.16,
-    light: { position: light.position, color: light.color, intensity: light.intensity } });
+    light: { position: light.position, color: light.color, intensity: light.intensity,
+      // Point-light cube shadows (#250): physics boxes cast ground
+      // shadows under the Python-driven orbiting light.
+      shadow: shadowsOn ? { mapSize: 1024, bias: 0.0015,
+        normalBias: 0.02, near: 0.1, far: 25 } : false } });
   frame++;
   report.frame = frame;
+  report.shadowsOn = shadowsOn;
   report.drawCalls = stats.drawCalls;
   report.error = renderer.error();
   syncReport();
@@ -475,6 +483,13 @@ def main() -> int:
         "__DEFAULT_SCRIPT_HTML__", html.escape(default_script)
     )
     out = ROOT / "apps/web/m5-demo.html"
+    if "--check" in sys.argv:
+        current = out.read_text().replace("\r\n", "\n")
+        if current != html_text.replace("\r\n", "\n"):
+            print(f"build-m5-demo: {out.relative_to(ROOT)} is out of sync — run python3 scripts/build-m5-demo.py")
+            return 1
+        print(f"build-m5-demo: {out.relative_to(ROOT)} in sync")
+        return 0
     out.write_text(html_text)
     print(f"wrote {out.relative_to(ROOT)} ({len(html_text)} bytes)")
     return 0
