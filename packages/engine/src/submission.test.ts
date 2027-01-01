@@ -619,3 +619,46 @@ describe("packCSMUniforms / packPBRUniforms (#244 S4)", () => {
     expect(u[64]).toBe(0); // envRadiance not clobbered by 9th light
   });
 });
+
+describe("unified shading composition (#355)", () => {
+  // Extract one mode's block: from its guard to the next `} else if`
+  // (or end of main). Guards are unique per lane.
+  function modeBlock(src: string, guard: string): string {
+    const start = src.indexOf(guard);
+    expect(start, `guard ${guard} present`).toBeGreaterThanOrEqual(0);
+    const next = src.indexOf("\n  } else if", start);
+    return next < 0 ? src.slice(start) : src.slice(start, next);
+  }
+
+  it("merged (7) carries the mode-5 env/fill term in both lanes", () => {
+    const wgsl = modeBlock(WGSL, "u.mode > 6.5 && u.mode < 7.5");
+    expect(wgsl).toContain("pbr.envRadiance * (1.0 - metal)");
+    expect(wgsl).toContain("(1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0))");
+    const glsl = modeBlock(GLSL_FRAG, "uMode > 6.5 && uMode < 7.5");
+    expect(glsl).toContain("uEnvRadiance * (1.0 - metal)");
+    expect(glsl).toContain("(1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0))");
+  });
+
+  it("combined (4) runs the ACES + sRGB tail in both lanes", () => {
+    const wgsl = modeBlock(WGSL, "u.mode > 3.5 && u.mode < 4.5");
+    expect(wgsl).toContain("2.51 * x + 0.03");
+    expect(wgsl).toContain("pow(aces, vec3f(1.0 / 2.4))");
+    // #357 filmic retune: unshadowed floor x0.4, key x1.5.
+    expect(wgsl).toContain(
+      "0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265",
+    );
+    expect(wgsl).toContain("csm.keyColor * key * 1.5");
+    const glsl = modeBlock(GLSL_FRAG, "uMode > 3.5 && uMode < 4.5");
+    expect(glsl).toContain("2.51 * x + 0.03");
+    expect(glsl).toContain("step(0.0031308, aces)");
+    expect(glsl).toContain(
+      "0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265",
+    );
+    expect(glsl).toContain("uKeyColor * key * 1.5");
+  });
+
+  it("no mode still claims the deferred env term", () => {
+    expect(WGSL).not.toContain("no env/fill");
+    expect(GLSL_FRAG).not.toContain("no env/fill");
+  });
+});
