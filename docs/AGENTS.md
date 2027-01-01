@@ -118,6 +118,17 @@ failures were twins.
    escalate with what's missing. Weakening a check, re-seeding a
    golden, or narrowing a contract to get green requires Brady's
    waiver, stated in the PR.
+4. A slice is vertical or it does not count. Work counts toward a
+   parent/milestone only when it reaches a rendered frame a human can
+   open: submission/renderer field wired, lane pass(es) executing (or
+   an explicit Tier gate on the demo page), included in the web bundle
+   SOURCES, exercised by a demo toggle, with before/after pixel
+   evidence. A planner, CPU mirror, report, budget assert, or
+   WGSL/GLSL string that nothing dispatches is scaffolding — it may
+   merge as scaffolding if labelled as such, but it never ticks a
+   parent checkbox, never closes a parent, and never gets reported as
+   progress toward closure. Public export is not a consumer: `export
+   *`, tests, and the module's own helpers do not count as callers.
 
 ## Role doctrines
 
@@ -131,6 +142,30 @@ failures were twins.
   any item verified only by a gate that the PR itself wrote.
 - If the worker's approach routes around the engine, reject the
   approach, not just the code.
+- Slice vertically. Every Ready issue names the rendered frame it
+  changes: which demo/page, which toggle or scene change, what a
+  human sees before vs after. If you cannot name the frame, the issue
+  is scaffolding — label it `scaffolding`, keep it out of milestone
+  progress, and pair it with the vertical slice that consumes it
+  before marking either Ready.
+- Reject horizontal slices at triage. "Planner + mirror + report",
+  "budget/contract only", and "shader string + string-match test"
+  are not Ready material for a rendering parent. Send them back for
+  a vertical cut, however small: one lane, one demo, one visible
+  delta beats a complete library nobody calls.
+- Parent closure requires the delivery chain, checked by you: bundle
+  inclusion, demo wiring, pixel evidence both lanes (or explicit
+  Tier gate), and acceptance legs ticked against merged PRs. A
+  parent whose code has zero non-test callers cannot close — reopen
+  it if it did (see #316).
+- Status reports separate "slices merged" from "acceptance
+  remaining" and never convert slice count into a percent-done. If
+  a parent's merged slices are all scaffolding, say so in those
+  words.
+- Before approving, ask the island question: "If this PR merged and
+  nothing else ever did, would any pixel on any page change?" If
+  no, it is scaffolding — approve only as scaffolding, with the
+  consuming vertical slice already filed and owned.
 
 ### Worker — build the real thing, prove the visible thing
 
@@ -142,6 +177,30 @@ failures were twins.
   anything you deferred — deferred items are listed, never silent.
 - Check CI at your final head before calling anything done; a
   conflicted PR with zero check runs is unverified, not green.
+- Start from the frame, not the library. Before branching, name the
+  demo page and toggle your slice changes and the pixel delta you
+  will show. If the issue does not name one, comment asking PM for
+  the vertical cut instead of building the horizontal version.
+- Wire it or label it. A slice that adds engine code must, in the
+  same PR: add the module to `scripts/build-engine-web.mjs` SOURCES
+  (or state why it is native-only), wire the submission/renderer
+  field and lane pass, and exercise it from a demo. If any leg is
+  deferred, the PR title/body says `scaffolding:` and lists the
+  consuming slice issue — never silent, never implied done.
+- No fake surfaces. Executors take real `GPUBuffer`/device objects,
+  dispatch is real `createComputePipeline` + dispatch, simplified
+  geometry is stored and used, error terms are read by the cut. A
+  `Uint32Array` stand-in, an undispatched shader string, or a
+  discarded result is a twin of the real thing — rule 1 applies.
+- PR body must include: caller evidence (`grep` showing non-test,
+  non-index callers of every new public API), bundle evidence
+  (SOURCES line or generated `engine.js` diff), and before/after
+  screenshots or pixel deltas from the demo toggle, both lanes or
+  the explicit Tier gate. "Tests pass" is not a substitute for any
+  of the three.
+- Hit shading, not just hit geometry: a radiance/AO/GI term must
+  consult what it hit (albedo/emissive/sky) — a same-direction
+  red-wall vs sky test that would fail if it didn't.
 
 ### Reviewer — assume the gate is lying (6-pass gate)
 
@@ -152,6 +211,26 @@ failures were twins.
   wrong enum, sampled-only gate, unwired check, dead citation,
   implied deferral). Nothing obviously broken, green CI, or
   passing worker tests is not proof.
+- Island check on every PR, every head: (a) grep callers of each
+  new/changed public API — callers only in tests, `index.ts`
+  re-export, or the same module = blocked unless the PR is labelled
+  scaffolding with a filed consuming slice; (b) check
+  `scripts/build-engine-web.mjs` SOURCES includes new engine modules
+  a demo should reach; (c) confirm a demo/page actually exercises
+  the feature with a toggle and the PR shows before/after pixels;
+  (d) confirm dispatch/execution is real (compute pipeline
+  dispatched, draw calls issued, triangles actually reduced) —
+  string-matched WGSL and planner output are not execution.
+- Acceptance map must map each parent checkbox to a rendered-frame
+  artifact, not a unit test. A checkbox ticked by a CPU mirror alone
+  is unmapped = blocked.
+- Closure audit: before `Approved:` on a PR that closes a parent,
+  verify zero island code remains under that parent (callers +
+  bundle + demo). If closure overstates acceptance, block and name
+  the missing legs — do not let PM close it on slice count.
+- If a Muse audit/HOLD finds island code you approved, supersede
+  with `blocked` and `Reviewer self-check: missed by pass <n> —
+  <what>`, per existing doctrine.
 - The reviewer works in its own clone, `C:/Users/brady/candela-engine-reviewer`
   (cron `cef1a3a39eb0` workdir), never the worker's `lumen-engine` tree:
   fetch, check out the head branch clean, `git status --short` empty.

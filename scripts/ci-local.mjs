@@ -78,6 +78,7 @@ const GROUPS = [
           '--test',
           'scripts/harness.test.mjs',
           'scripts/demo-engine-gate.test.mjs',
+          'scripts/island-gate.test.mjs',
           'scripts/static-demo-check.test.mjs',
           'scripts/build-engine-web.test.mjs',
         ],
@@ -92,6 +93,7 @@ const GROUPS = [
       ['python3', ['scripts/build-m5-demo.py', '--check']],
       ['node', ['scripts/build-vendor.mjs', '--check']],
       ['node', ['scripts/demo-engine-gate.mjs']],
+      ['node', ['scripts/island-gate.mjs']],
     ],
   },
   {
