@@ -20,13 +20,52 @@
 <script type="module">
 import { createEngineRenderer, cubeGeometry, bakeProbe, sampleSH2,
   OctahedralCache, OctahedralUpdatePlanner, retraceOctahedralProbe,
-  bakeSDF, fixedCameraMatrices } from './engine.js';
+  bakeSDF, fixedCameraMatrices, prefilterEquirectangular } from './engine.js';
 const out = document.querySelector('#out');
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const params = new URLSearchParams(location.search);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 const probesOn = params.get('probes') !== 'off';
 const skyMode = params.get('sky') === 'flat' ? 'flat' : 'gradient';
+// Glossy/SSR mip leg (#402): ?glossy=on renders the cube in `ibl`
+// shading from a real prefilterEquirectangular chain (engine.js
+// bundle export, no demo-local twin) at ?rough= (default 0.1:
+// sharp mip = glossy highlight). Gated on probes: probes=off stays
+// unlit, so the highlight appears only with probes on.
+const glossy = params.get('glossy') === 'on';
+const roughness = Math.min(1, Math.max(0, Number(params.get('rough') ?? (glossy ? '0.1' : '0.9')) || (glossy ? 0.1 : 0.9)));
+let glossyEnvChain = null, glossyMipLevels = 0;
+if (glossy && probesOn) {
+  const W = 64, H = 32, data = new Float32Array(W * H * 3);
+  for (let y = 0; y < H; y++) {
+    const v = ((y + 0.5) / H) * 2 - 1; // -1 zenith (v=0) .. +1 nadir
+    const dirY = -v; // +1 at zenith
+    const t = Math.min(1, Math.max(-1, dirY));
+    const top = [1.0, 0.85, 0.55], horizon = [0.3, 0.45, 0.7], floor = [0.08, 0.08, 0.12];
+    const base = t > 0 ? top.map((c, i) => c * t + horizon[i] * (1 - t)) : horizon.map((c, i) => c * (1 + t) + floor[i] * -t);
+    // White hot spot hugging the zenith (v ~ 0): sharp at rough 0.1,
+    // blurred/diluted at rough 0.9 — the mip LOD the leg proves.
+    const spot = t > 0 ? 3.0 * Math.exp(-((v - 0.05) ** 2) / (2 * 0.08 ** 2)) : 0;
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 3;
+      data[i] = base[0] + spot; data[i + 1] = base[1] + spot; data[i + 2] = base[2] + spot;
+    }
+  }
+  const env = prefilterEquirectangular({ data, width: W, height: H }, { baseResolution: 16, samples: 32, floatTarget: true });
+  glossyMipLevels = env.mips.length;
+  glossyEnvChain = env.mips.map(mip => mip.faces.map(face => {
+    const px = new Uint8Array(mip.size * mip.size * 4);
+    for (let k = 0; k < mip.size * mip.size; k++) {
+      const j = k * 4, s = k * 3;
+      px[j] = Math.round(Math.min(1, Math.max(0, face[s] ?? 0)) * 255);
+      px[j + 1] = Math.round(Math.min(1, Math.max(0, face[s + 1] ?? 0)) * 255);
+      px[j + 2] = Math.round(Math.min(1, Math.max(0, face[s + 2] ?? 0)) * 255);
+      px[j + 3] = 255;
+    }
+    return px;
+  }));
+}
+window.__candelaGlossy = { glossy, roughness, mipLevels: glossyMipLevels, probes: probesOn };
 
 // Octahedral cache leg (bundle exports, no demo-local twin): unit-box
 // SDF field, one probe at [3,0,0], planner-budgeted batch. Retrace is
@@ -57,14 +96,15 @@ try {
   const { eye, vp } = fixedCameraMatrices(null);
   const scene = { meshes: [{ geometry: cubeGeometry(0.5) }], viewProj: vp,
     cameraPosition: eye,
-    ...(probesOn ? { shading: 'sh2', shCoefficients: probeCoeffs } : { shading: 'unlit' }) };
+    ...(glossy && probesOn ? { shading: 'ibl', envChain: glossyEnvChain, roughness } : probesOn ? { shading: 'sh2', shCoefficients: probeCoeffs } : { shading: 'unlit' }) };
   let frame = 0;
   const render = () => {
     const stats = renderer.render(scene);
     frame++;
     window.__candelaFrame = frame;
     window.__candela = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
-      ok: renderer.error() === null, glError: renderer.error(), probes: probesOn, api };
+      ok: renderer.error() === null, glError: renderer.error(), probes: probesOn, api,
+      glossy, roughness, mipLevels: glossyMipLevels };
     requestAnimationFrame(render);
   };
   window.__candelaSample = () => renderer.sample();
