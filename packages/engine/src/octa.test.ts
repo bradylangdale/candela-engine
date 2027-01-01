@@ -536,12 +536,18 @@ describe("#362 octahedral hit-shading (first vertical slice)", () => {
   const sky = (dir: readonly [number, number, number]) =>
     dir[2] > 0 ? ([0, 0.2, 1] as const) : ([0.3, 0.3, 0.3] as const);
   // Red wall: hits store albedo * incoming + emissive; misses keep sky.
-  const redWall = (_p: readonly [number, number, number], _d: readonly [number, number, number], _dist: number) =>
-    ({ albedo: [1, 0.1, 0.1] as const, emissive: [0, 0, 0] as const });
+  const redWall = (
+    _p: readonly [number, number, number],
+    _d: readonly [number, number, number],
+    _dist: number,
+  ) => ({ albedo: [1, 0.1, 0.1] as const, emissive: [0, 0, 0] as const });
 
   it("same-direction hits store wall albedo, misses keep sky radiance", () => {
     const plain = new OctahedralCache(1);
-    retraceOctahedralProbe(plain, 0, [3, 0, 0], field, sky, { maxDist: 4, rays: 128 });
+    retraceOctahedralProbe(plain, 0, [3, 0, 0], field, sky, {
+      maxDist: 4,
+      rays: 128,
+    });
     const shaded = new OctahedralCache(1);
     retraceOctahedralProbe(shaded, 0, [3, 0, 0], field, sky, {
       maxDist: 4,
@@ -555,11 +561,16 @@ describe("#362 octahedral hit-shading (first vertical slice)", () => {
     expect(hitShaded[1]).toBeLessThan(hitPlain[1]);
     expect(hitShaded[2]).toBeLessThan(hitPlain[2]);
     // Away from the box (miss, sky) the hit callback must not fire.
-    expect(shaded.sample(0, [1, 0, 0], 0.5)).toEqual(plain.sample(0, [1, 0, 0], 0.5));
+    expect(shaded.sample(0, [1, 0, 0], 0.5)).toEqual(
+      plain.sample(0, [1, 0, 0], 0.5),
+    );
   });
 
   it("packed ray results apply hit-shading only on hits", () => {
-    const plain = buildOctahedralRayResults([0], [[3, 0, 0]], field, sky, { maxDist: 4, rays: 128 });
+    const plain = buildOctahedralRayResults([0], [[3, 0, 0]], field, sky, {
+      maxDist: 4,
+      rays: 128,
+    });
     const shaded = buildOctahedralRayResults([0], [[3, 0, 0]], field, sky, {
       maxDist: 4,
       rays: 128,
@@ -569,8 +580,12 @@ describe("#362 octahedral hit-shading (first vertical slice)", () => {
     let missDiff = 0;
     for (let i = 0; i < plain.length; i += OCTA_RAY_RESULT_FLOATS) {
       const dist = plain[i + 3] ?? 0;
-      const d = Math.abs((plain[i + 4] ?? 0) - (shaded[i + 4] ?? 0)) + Math.abs((plain[i + 5] ?? 0) - (shaded[i + 5] ?? 0)) + Math.abs((plain[i + 6] ?? 0) - (shaded[i + 6] ?? 0));
-      if (dist >= 0) hitDiff += d; else missDiff += d;
+      const d =
+        Math.abs((plain[i + 4] ?? 0) - (shaded[i + 4] ?? 0)) +
+        Math.abs((plain[i + 5] ?? 0) - (shaded[i + 5] ?? 0)) +
+        Math.abs((plain[i + 6] ?? 0) - (shaded[i + 6] ?? 0));
+      if (dist >= 0) hitDiff += d;
+      else missDiff += d;
     }
     expect(hitDiff).toBeGreaterThan(0);
     expect(missDiff).toBe(0);

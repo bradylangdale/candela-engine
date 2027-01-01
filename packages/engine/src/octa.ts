@@ -359,11 +359,18 @@ function applyOctaHitShading(
 ): [number, number, number] {
   const emis: readonly [number, number, number] = hit.emissive ?? [0, 0, 0];
   if (
-    ![hit.albedo[0], hit.albedo[1], hit.albedo[2], emis[0], emis[1], emis[2]].every(
-      Number.isFinite,
-    )
+    ![
+      hit.albedo[0],
+      hit.albedo[1],
+      hit.albedo[2],
+      emis[0],
+      emis[1],
+      emis[2],
+    ].every(Number.isFinite)
   ) {
-    throw new Error("retraceOctahedralProbe: hitShading returned non-finite albedo/emissive");
+    throw new Error(
+      "retraceOctahedralProbe: hitShading returned non-finite albedo/emissive",
+    );
   }
   return [
     hit.albedo[0] * incoming[0] + emis[0],
@@ -388,7 +395,9 @@ export function retraceOctahedralProbe(
   origin: Vec3,
   field: SDFField,
   radiance: (dir: Vec3) => readonly [number, number, number],
-  options: { maxDist: number; rays?: number; hitShading?: OctaHitShadingFn } = { maxDist: 32 },
+  options: { maxDist: number; rays?: number; hitShading?: OctaHitShadingFn } = {
+    maxDist: 32,
+  },
 ): number {
   const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
   if (!Number.isInteger(rays) || rays < 2)
@@ -422,7 +431,10 @@ export function retraceOctahedralProbe(
         origin[1] + dir[1] * hit.distance,
         origin[2] + dir[2] * hit.distance,
       ];
-      rad = applyOctaHitShading(rad as readonly [number, number, number], options.hitShading(hp, dir, hit.distance));
+      rad = applyOctaHitShading(
+        rad as readonly [number, number, number],
+        options.hitShading(hp, dir, hit.distance),
+      );
     }
     const bin = octahedralBin(dir);
     let acc = bins.get(bin);
@@ -467,7 +479,12 @@ export function updateOctahedralBatch(
   positions: readonly Vec3[],
   field: SDFField,
   radiance: (dir: Vec3) => readonly [number, number, number],
-  options: { budget: number; maxDist: number; rays?: number; hitShading?: OctaHitShadingFn },
+  options: {
+    budget: number;
+    maxDist: number;
+    rays?: number;
+    hitShading?: OctaHitShadingFn;
+  },
 ): { probes: number[]; raysTraced: number } {
   if (!Number.isInteger(options.budget) || options.budget < 1)
     throw new Error(
@@ -498,7 +515,9 @@ export function updateOctahedralBatch(
       {
         maxDist: options.maxDist,
         ...(options.rays === undefined ? {} : { rays: options.rays }),
-        ...(options.hitShading === undefined ? {} : { hitShading: options.hitShading }),
+        ...(options.hitShading === undefined
+          ? {}
+          : { hitShading: options.hitShading }),
       },
     );
   }
@@ -610,7 +629,9 @@ export function buildOctahedralRayResults(
   positions: readonly Vec3[],
   field: SDFField,
   radiance: (dir: Vec3) => readonly [number, number, number],
-  options: { maxDist: number; rays?: number; hitShading?: OctaHitShadingFn } = { maxDist: 32 },
+  options: { maxDist: number; rays?: number; hitShading?: OctaHitShadingFn } = {
+    maxDist: 32,
+  },
 ): Float32Array {
   const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
   if (!Number.isInteger(rays) || rays < 2)
@@ -654,7 +675,10 @@ export function buildOctahedralRayResults(
           origin[1] + dir[1] * hit.distance,
           origin[2] + dir[2] * hit.distance,
         ];
-        rad = applyOctaHitShading(rad as readonly [number, number, number], options.hitShading(hp, dir, hit.distance));
+        rad = applyOctaHitShading(
+          rad as readonly [number, number, number],
+          options.hitShading(hp, dir, hit.distance),
+        );
       }
       if (
         !Number.isFinite(rad[0]) ||
