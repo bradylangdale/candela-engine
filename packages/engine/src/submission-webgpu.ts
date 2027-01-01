@@ -26,6 +26,7 @@ import type {
 import {
   FALLBACK_TEX_KEY,
   packPointShadowUniforms,
+  shadowDrawCalls,
   shadowPlan,
 } from "./submission";
 import { AO_WGSL, UPSAMPLE_WGSL, WGSL } from "./submission-shaders";
@@ -1214,7 +1215,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
           : 1
         : 0;
     return {
-      drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
+      drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws,
       triangles,
       mainDrawCalls: scene.meshes.length,
       mainTriangles:

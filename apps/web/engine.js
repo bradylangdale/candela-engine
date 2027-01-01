@@ -3049,7 +3049,7 @@ void main() {
         this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
         this.presentCount++;
         return {
-            drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
+            drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws,
             triangles: triangles + shadowTriangles + aoDraws,
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles,
@@ -4188,7 +4188,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 : 1
             : 0;
         return {
-            drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
+            drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws,
             triangles,
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles -
@@ -4380,6 +4380,12 @@ export function shadowPlan(scene, remapDepth) {
         resolution: shadow.mapSize,
         casters: shadowCasters(scene),
     };
+}
+/** Shadow depth draw calls for a plan: every caster is drawn once
+ *  per cube face / cascade layer (6). #364: the stats used to add
+ *  a flat 6 regardless of caster count, undercounting by ~7x. */
+export function shadowDrawCalls(plan) {
+    return plan ? plan.casters.length * 6 : 0;
 }
 
 
