@@ -444,6 +444,1097 @@ export class ProbeSet {
     }
 }
 
+// ---- packages/engine/src/sdf.ts ----
+/**
+ * Mesh SDF bake + query API (#316, ADR-009 §3.2): the software ray
+ * accelerator for probe re-trace, soft shadows and AO.
+ *
+ * WebGPU has no hardware RT and no mesh shaders, so Lumen traces
+ * against signed distance fields (iq / Shadertoy lineage) instead.
+ * This slice is the bake + query core; the global clipmap (slice 2,
+ * below) and the tracer integration — soft-shadow / AO cone on both
+ * the field and clipmap backends via shared sampler cores — are
+ * follow-on slices. Demo wiring is a later slice.
+ *
+ * Bake: voxelize a set of axis-aligned box instances (the engine's
+ * capture geometry — see gi.ts) on a uniform grid of voxel centres,
+ * storing the exact analytic box SDF (min over instances) as float32.
+ * Pure function of inputs: no RNG, no time, no allocation order
+ * dependence — the same inputs bake byte-identical data.
+ *
+ * Query: trilinear sampling of the baked grid, conservative
+ * sphere-tracing, an iq-style soft-shadow cone, and an AO cone factor
+ * from Fibonacci directions. Sampling outside the baked AABB clamps
+ * to the edge voxel — stated, never silently extrapolated.
+ *
+ * Budget: ADR-009 caps the SDF atlas at 16 MiB. A 32³ float32 grid
+ * is 128 KiB; the report makes the headroom explicit and throws
+ * loudly rather than silently overrunning.
+ */
+
+/** Default bake resolution per axis (#316 acceptance: 32³ start). */
+export const SDF_DEFAULT_RESOLUTION = 32;
+/** ADR-009 SDF atlas budget in bytes (<=16 MiB). */
+export const SDF_BUDGET_BYTES = 16 * 1024 * 1024;
+/** Bytes per voxel in the baked grid (float32). */
+export const SDF_VOXEL_BYTES = 4;
+/** Analytic signed distance to an axis-aligned box. */
+export function boxSDF(point, box) {
+    const qx = Math.abs(point[0] - box.center[0]) - box.halfExtents[0];
+    const qy = Math.abs(point[1] - box.center[1]) - box.halfExtents[1];
+    const qz = Math.abs(point[2] - box.center[2]) - box.halfExtents[2];
+    const ox = Math.max(qx, 0);
+    const oy = Math.max(qy, 0);
+    const oz = Math.max(qz, 0);
+    const outside = Math.hypot(ox, oy, oz);
+    const inside = Math.min(Math.max(qx, Math.max(qy, qz)), 0);
+    return outside + inside;
+}
+/**
+ * Bake a signed distance field over `bounds` from `instances`.
+ * Voxel centres at origin + (i + 0.5) * voxelSize; each voxel stores
+ * the minimum analytic box SDF over all instances. Deterministic.
+ */
+export function bakeSDF(instances, bounds, resolution = SDF_DEFAULT_RESOLUTION) {
+    if (instances.length === 0) {
+        throw new Error("SDF bake requires at least one instance");
+    }
+    if (!Number.isInteger(resolution) || resolution < 2) {
+        throw new Error(`SDF resolution must be an integer >= 2, got ${resolution}`);
+    }
+    for (let i = 0; i < 3; i++) {
+        const lo = bounds.min[i];
+        const hi = bounds.max[i];
+        if (lo === undefined ||
+            hi === undefined ||
+            !Number.isFinite(lo) ||
+            !Number.isFinite(hi) ||
+            !(hi > lo)) {
+            throw new Error(`SDF bounds must be finite and increase on every axis (axis ${i}: min ${lo} max ${hi})`);
+        }
+    }
+    for (const inst of instances) {
+        for (let i = 0; i < 3; i++) {
+            const h = inst.box.halfExtents[i];
+            const c = inst.box.center[i];
+            const o = inst.offset[i];
+            if (h === undefined || !Number.isFinite(h) || !(h > 0)) {
+                throw new Error(`SDF instance ${inst.name} half-extents must be finite and positive (axis ${i}: ${h})`);
+            }
+            if (c === undefined || !Number.isFinite(c)) {
+                throw new Error(`SDF instance ${inst.name} center must be finite (axis ${i}: ${c})`);
+            }
+            if (o === undefined || !Number.isFinite(o)) {
+                throw new Error(`SDF instance ${inst.name} offset must be finite (axis ${i}: ${o})`);
+            }
+        }
+    }
+    const extent = Math.max(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2]);
+    const voxelSize = extent / resolution;
+    const data = new Float32Array(resolution ** 3);
+    const t0 = performance.now();
+    for (let z = 0; z < resolution; z++) {
+        for (let y = 0; y < resolution; y++) {
+            for (let x = 0; x < resolution; x++) {
+                const p = [
+                    bounds.min[0] + (x + 0.5) * voxelSize,
+                    bounds.min[1] + (y + 0.5) * voxelSize,
+                    bounds.min[2] + (z + 0.5) * voxelSize,
+                ];
+                let d = Number.POSITIVE_INFINITY;
+                for (const inst of instances) {
+                    const local = [
+                        p[0] - inst.offset[0],
+                        p[1] - inst.offset[1],
+                        p[2] - inst.offset[2],
+                    ];
+                    const di = boxSDF(local, inst.box);
+                    if (di < d)
+                        d = di;
+                }
+                data[(z * resolution + y) * resolution + x] = d;
+            }
+        }
+    }
+    return {
+        resolution,
+        origin: bounds.min,
+        voxelSize,
+        data,
+        instances,
+        bounds,
+        bakeMs: performance.now() - t0,
+    };
+}
+/** Report a baked SDF field's atlas size against the ADR budget. */
+export function sdfBudgetReport(field) {
+    const bytes = field.data.byteLength;
+    return {
+        bytes,
+        budgetBytes: SDF_BUDGET_BYTES,
+        withinBudget: bytes <= SDF_BUDGET_BYTES,
+        resolution: field.resolution,
+        voxels: field.resolution ** 3,
+        voxelBytes: SDF_VOXEL_BYTES,
+    };
+}
+/** Throw loudly if the field exceeds the ADR SDF budget. */
+export function assertSDFBudget(field) {
+    const report = sdfBudgetReport(field);
+    if (!report.withinBudget) {
+        throw new Error(`SDF atlas ${report.bytes} bytes exceeds budget ${report.budgetBytes} bytes`);
+    }
+    return report;
+}
+function gridIndex(field, x, y, z) {
+    return (z * field.resolution + y) * field.resolution + x;
+}
+function sampleGrid(field, gx, gy, gz) {
+    const res = field.resolution;
+    const cx = Math.min(Math.max(gx, 0), res - 1);
+    const cy = Math.min(Math.max(gy, 0), res - 1);
+    const cz = Math.min(Math.max(gz, 0), res - 1);
+    const x0 = Math.floor(cx);
+    const y0 = Math.floor(cy);
+    const z0 = Math.floor(cz);
+    const fx = cx - x0;
+    const fy = cy - y0;
+    const fz = cz - z0;
+    const x1 = Math.min(x0 + 1, res - 1);
+    const y1 = Math.min(y0 + 1, res - 1);
+    const z1 = Math.min(z0 + 1, res - 1);
+    const c000 = field.data[gridIndex(field, x0, y0, z0)] ?? 0;
+    const c100 = field.data[gridIndex(field, x1, y0, z0)] ?? 0;
+    const c010 = field.data[gridIndex(field, x0, y1, z0)] ?? 0;
+    const c110 = field.data[gridIndex(field, x1, y1, z0)] ?? 0;
+    const c001 = field.data[gridIndex(field, x0, y0, z1)] ?? 0;
+    const c101 = field.data[gridIndex(field, x1, y0, z1)] ?? 0;
+    const c011 = field.data[gridIndex(field, x0, y1, z1)] ?? 0;
+    const c111 = field.data[gridIndex(field, x1, y1, z1)] ?? 0;
+    const lerp = (a, b, t) => a + (b - a) * t;
+    return lerp(lerp(lerp(c000, c100, fx), lerp(c010, c110, fx), fy), lerp(lerp(c001, c101, fx), lerp(c011, c111, fx), fy), fz);
+}
+/**
+ * Trilinear signed distance at a world point. Points outside the
+ * baked AABB clamp to the edge voxel (documented behaviour).
+ */
+export function sampleSDF(field, point) {
+    if (!point.every((v) => Number.isFinite(v))) {
+        throw new Error(`sampleSDF point must be finite, got [${point}]`);
+    }
+    const gx = (point[0] - field.origin[0]) / field.voxelSize - 0.5;
+    const gy = (point[1] - field.origin[1]) / field.voxelSize - 0.5;
+    const gz = (point[2] - field.origin[2]) / field.voxelSize - 0.5;
+    return sampleGrid(field, gx, gy, gz);
+}
+/** Alias used by callers that name the query by intent. */
+export const sdfDistance = sampleSDF;
+/** Sum both cascades and check the combined atlas against the budget. */
+export function clipmapBudgetReport(map) {
+    const bytes = map.near.data.byteLength + map.far.data.byteLength;
+    return {
+        bytes,
+        budgetBytes: SDF_BUDGET_BYTES,
+        withinBudget: bytes <= SDF_BUDGET_BYTES,
+        nearBytes: map.near.data.byteLength,
+        farBytes: map.far.data.byteLength,
+    };
+}
+/**
+ * Build a two-cascade clipmap from static instances. Near bounds must
+ * lie inside far bounds (a clipmap's fine region is a sub-region of
+ * the coarse one); both cascades are baked deterministically.
+ */
+export function buildSDFClipmap(staticInstances, nearBounds, farBounds, nearResolution = SDF_DEFAULT_RESOLUTION, farResolution = 16) {
+    if (staticInstances.length === 0) {
+        throw new Error("SDF clipmap requires at least one static instance");
+    }
+    if (nearResolution < farResolution) {
+        throw new Error(`SDF clipmap nearResolution (${nearResolution}) must be >= farResolution (${farResolution})`);
+    }
+    for (let i = 0; i < 3; i++) {
+        const nLo = nearBounds.min[i];
+        const nHi = nearBounds.max[i];
+        const fLo = farBounds.min[i];
+        const fHi = farBounds.max[i];
+        if (nLo === undefined ||
+            nHi === undefined ||
+            fLo === undefined ||
+            fHi === undefined ||
+            !(nLo >= fLo && nHi <= fHi)) {
+            throw new Error(`SDF clipmap near bounds must lie inside far bounds (axis ${i})`);
+        }
+    }
+    const far = bakeSDF(staticInstances, farBounds, farResolution);
+    const near = bakeSDF(staticInstances, nearBounds, nearResolution);
+    return {
+        near,
+        far,
+        staticInstances,
+        proxies: [],
+        nearBounds,
+        farBounds,
+        nearResolution,
+        farResolution,
+        lastUpdateMs: 0,
+    };
+}
+/**
+ * Re-bake the near cascade from static instances plus `proxies`
+ * (dynamic objects, translation-only as in the bake). The far
+ * cascade is returned unchanged. Measures the update cost.
+ */
+export function updateClipmapProxies(map, proxies) {
+    const t0 = performance.now();
+    const near = bakeSDF([...map.staticInstances, ...proxies], map.nearBounds, map.nearResolution);
+    return {
+        ...map,
+        near,
+        proxies,
+        lastUpdateMs: performance.now() - t0,
+    };
+}
+/**
+ * Signed distance via the clipmap: near cascade inside the near
+ * bounds, far cascade elsewhere. Points outside the far bounds
+ * clamp to the far edge voxel (documented, as in sampleSDF).
+ */
+export function sampleClipmap(map, point) {
+    if (!point.every((v) => Number.isFinite(v))) {
+        throw new Error(`sampleClipmap point must be finite, got [${point}]`);
+    }
+    const insideNear = point.every((v, i) => {
+        const lo = map.nearBounds.min[i];
+        const hi = map.nearBounds.max[i];
+        return lo !== undefined && hi !== undefined && v >= lo && v <= hi;
+    });
+    return insideNear ? sampleSDF(map.near, point) : sampleSDF(map.far, point);
+}
+/** Alias used by callers that name the query by intent. */
+export const clipmapDistance = sampleClipmap;
+/** Sphere trace against the clipmap (near/far selection per step). */
+export function sphereTraceClipmap(map, origin, direction, maxDist, maxSteps = 64) {
+    const len = Math.hypot(direction[0], direction[1], direction[2]);
+    if (!Number.isInteger(maxSteps) || maxSteps < 1)
+        throw new Error(`sphereTraceClipmap maxSteps must be an integer >= 1, got ${maxSteps}`);
+    if (!Number.isFinite(maxDist) || !(maxDist > 0))
+        throw new Error(`sphereTraceClipmap maxDist must be finite and positive, got ${maxDist}`);
+    if (!origin.every((v) => Number.isFinite(v)))
+        throw new Error(`sphereTraceClipmap origin must be finite, got [${origin}]`);
+    if (!(len > 0) || !Number.isFinite(len))
+        throw new Error("sphereTraceClipmap direction must be a finite non-zero vector");
+    const dir = [
+        direction[0] / len,
+        direction[1] / len,
+        direction[2] / len,
+    ];
+    let t = 0;
+    let steps = 0;
+    for (; steps < maxSteps; steps++) {
+        const p = [
+            origin[0] + dir[0] * t,
+            origin[1] + dir[1] * t,
+            origin[2] + dir[2] * t,
+        ];
+        const d = sampleClipmap(map, p);
+        if (d < 1e-4)
+            return { distance: t, steps };
+        t += d;
+        if (t > maxDist)
+            return { distance: -1, steps };
+    }
+    return { distance: -1, steps };
+}
+/**
+ * Conservative sphere tracing: step by the sampled distance, never
+ * overshooting the surface. Returns -1 if the ray exits `maxDist`
+ * or exhausts `maxSteps` without reaching the surface.
+ */
+export function sphereTrace(field, origin, direction, maxDist, maxSteps = 64) {
+    const len = Math.hypot(direction[0], direction[1], direction[2]);
+    if (!Number.isInteger(maxSteps) || maxSteps < 1)
+        throw new Error(`sphereTrace maxSteps must be an integer >= 1, got ${maxSteps}`);
+    if (!Number.isFinite(maxDist) || !(maxDist > 0))
+        throw new Error(`sphereTrace maxDist must be finite and positive, got ${maxDist}`);
+    if (!origin.every((v) => Number.isFinite(v)))
+        throw new Error(`sphereTrace origin must be finite, got [${origin}]`);
+    if (!(len > 0) || !Number.isFinite(len)) {
+        throw new Error("sphereTrace direction must be a finite non-zero vector");
+    }
+    const dir = [
+        direction[0] / len,
+        direction[1] / len,
+        direction[2] / len,
+    ];
+    let t = 0;
+    let steps = 0;
+    for (; steps < maxSteps; steps++) {
+        const p = [
+            origin[0] + dir[0] * t,
+            origin[1] + dir[1] * t,
+            origin[2] + dir[2] * t,
+        ];
+        const d = sampleSDF(field, p);
+        if (d < 1e-4)
+            return { distance: t, steps };
+        t += d;
+        if (t > maxDist)
+            return { distance: -1, steps };
+    }
+    return { distance: -1, steps };
+}
+/** Soft-shadow march shared by the field and clipmap backends. */
+function softShadowCore(sample, label, from, to, k, maxSteps) {
+    if (!Number.isFinite(k) || !(k > 0))
+        throw new Error(`${label} k must be finite and positive, got ${k}`);
+    if (!Number.isInteger(maxSteps) || maxSteps < 1)
+        throw new Error(`${label} maxSteps must be an integer >= 1, got ${maxSteps}`);
+    if (!from.every((v) => Number.isFinite(v)))
+        throw new Error(`${label} from must be finite, got [${from}]`);
+    if (!to.every((v) => Number.isFinite(v)))
+        throw new Error(`${label} to must be finite, got [${to}]`);
+    const dx = to[0] - from[0];
+    const dy = to[1] - from[1];
+    const dz = to[2] - from[2];
+    const len = Math.hypot(dx, dy, dz);
+    if (!(len > 0))
+        return 1;
+    const dir = [dx / len, dy / len, dz / len];
+    let t = 1e-3 * len;
+    let res = 1;
+    for (let i = 0; i < maxSteps && t < len; i++) {
+        const p = [
+            from[0] + dir[0] * t,
+            from[1] + dir[1] * t,
+            from[2] + dir[2] * t,
+        ];
+        const d = sample(p);
+        if (d < 1e-4)
+            return 0;
+        res = Math.min(res, (k * d) / t);
+        t += Math.max(d, 1e-3 * len);
+    }
+    return Math.min(Math.max(res, 0), 1);
+}
+/**
+ * Soft shadow factor along the segment from `from` to `to`
+ * (iq / Shadertoy soft shadow): marches the segment, accumulating
+ * the penumbra width `k` (smaller = harder shadow). Returns 0..1,
+ * 1 = fully lit, 0 = fully shadowed. `to` should be a light position.
+ */
+export function softShadow(field, from, to, k = 0.08, maxSteps = 64) {
+    return softShadowCore((p) => sampleSDF(field, p), "softShadow", from, to, k, maxSteps);
+}
+/** Soft shadow against the clipmap (near/far selection per step). */
+export function softShadowClipmap(map, from, to, k = 0.08, maxSteps = 64) {
+    return softShadowCore((p) => sampleClipmap(map, p), "softShadowClipmap", from, to, k, maxSteps);
+}
+/** AO cone march shared by the field and clipmap backends. */
+function aoConeCore(trace, label, point, normal, radius, samples) {
+    if (!Number.isFinite(radius) || !(radius > 0))
+        throw new Error(`${label} radius must be finite and positive, got ${radius}`);
+    if (!Number.isInteger(samples) || samples < 2)
+        throw new Error(`${label} samples must be an integer >= 2, got ${samples}`);
+    if (!normal.every((v) => Number.isFinite(v)))
+        throw new Error(`${label} normal must be finite, got [${normal}]`);
+    const normalLen = Math.hypot(normal[0], normal[1], normal[2]);
+    if (Math.abs(normalLen - 1) > 1e-6)
+        throw new Error(`${label} normal must be a unit vector, got length ${normalLen}`);
+    let open = 0;
+    for (const dir of fibonacciDirections(samples)) {
+        // Bias the direction into the hemisphere around the normal:
+        // reflect directions pointing away from the surface.
+        const dot = dir[0] * normal[0] + dir[1] * normal[1] + dir[2] * normal[2];
+        const d = dot >= 0
+            ? dir
+            : [
+                dir[0] - 2 * dot * normal[0],
+                dir[1] - 2 * dot * normal[1],
+                dir[2] - 2 * dot * normal[2],
+            ];
+        const hit = trace(point, d, radius, 32);
+        if (hit.distance < 0)
+            open++;
+    }
+    return open / samples;
+}
+/** Measures thin-plate geometry leak per resolution: bakes the plate at each requested resolution and traces the ray against each bake. */
+export function measureThinGeometryLeak(plate, bounds, resolutions, ray) {
+    if (resolutions.length === 0)
+        throw new Error("measureThinGeometryLeak requires at least one resolution");
+    for (const resolution of resolutions) {
+        if (!Number.isInteger(resolution) || resolution < 2)
+            throw new Error(`measureThinGeometryLeak resolution must be an integer >= 2, got ${resolution}`);
+    }
+    const extent = Math.max(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2]);
+    const rows = [];
+    for (const resolution of resolutions) {
+        const field = bakeSDF([plate], bounds, resolution);
+        const centre = [
+            plate.box.center[0] + plate.offset[0],
+            plate.box.center[1] + plate.offset[1],
+            plate.box.center[2] + plate.offset[2],
+        ];
+        const centreSample = sampleSDF(field, centre);
+        const trace = sphereTrace(field, ray.origin, ray.direction, ray.maxDist);
+        rows.push({
+            resolution,
+            voxelSize: extent / resolution,
+            thickness: 2 * Math.min(...plate.box.halfExtents),
+            detected: centreSample < 0,
+            centreSample,
+            traceDistance: trace.distance,
+            traceSteps: trace.steps,
+        });
+    }
+    return { rows, plate, bounds };
+}
+/**
+ * AO cone factor at a surface point: fraction of Fibonacci
+ * directions (hemisphere biased toward `normal`) that travel
+ * `radius` without hitting geometry. 1 = open, 0 = fully enclosed.
+ * `normal` must be a unit vector.
+ */
+export function aoCone(field, point, normal, radius, samples = 16) {
+    return aoConeCore((origin, direction, maxDist, maxSteps) => sphereTrace(field, origin, direction, maxDist, maxSteps), "aoCone", point, normal, radius, samples);
+}
+/** AO cone against the clipmap (near/far selection per step). */
+export function aoConeClipmap(map, point, normal, radius, samples = 16) {
+    return aoConeCore((origin, direction, maxDist, maxSteps) => sphereTraceClipmap(map, origin, direction, maxDist, maxSteps), "aoConeClipmap", point, normal, radius, samples);
+}
+
+// ---- packages/engine/src/octa.ts ----
+/**
+ * Octahedral radiance cache (#318 slice 1, Tier 2 GPU probe update).
+ *
+ * DDGI/RTXGI shape: per probe, radiance and depth moments stored per
+ * octahedral direction bin instead of the reduced 6-axis-bin moments
+ * in gi.ts (#252 L1). Sampling is Chebyshev-weighted against the
+ * stored depth moments — same sampling contract as the CPU grid
+ * (position + normal -> irradiance + visibility), so tiers differ in
+ * update path, not shading forks.
+ *
+ * Slice 1 is the CPU-side cache + binning + sampling core only:
+ * no compute re-trace, no screen cache, no glossy/SSR. Those are
+ * follow-on slices; this one must prove the binning, the Chebyshev
+ * weighting, and the memory budget before any GPU work hangs off it.
+ * Slice 3 (below) adds the CPU re-trace aggregation over the baked
+ * SDF (`sphereTrace` + Fibonacci directions): still no GPU, no
+ * screen cache, no glossy/SSR.
+ *
+ * Binning: classic octahedral projection. A direction first maps
+ * to the L1-projected point p = (x, y) / (|x| + |y| + |z|), then
+ *   uv = p                                    (front, z >= 0)
+ *   uv = ((1 - |p.y|) * sign(p.x),
+ *         (1 - |p.x|) * sign(p.y))            (back, z < 0, folded)
+ * then quantizes to a RES x RES grid (RES = 4 -> 16 bins). The fold
+ * applies to p, not to the raw unit components: on the equator
+ * |p.x| + |p.y| = 1, so (1 - |p.y|) = |p.x| and the back formula
+ * reduces to p — continuous across the equator (the raw-component
+ * fold jumps by up to ~0.5 in uv there). Continuous except at the
+ * octahedron vertices, which is acceptable for a cache bin.
+ *
+ * Resolution rationale (ADR-009 §3.1/3.2 specifies an 8×8 half-float
+ * GPU cache): this CPU slice stores F32, so 8×8 would cost 1280
+ * B/probe = 10 MiB at the 8192-probe cap, over the 8 MiB budget.
+ * RES = 4 F32 costs 320 B/probe = 2.5 MiB at 8192 probes, inside the
+ * cap; the GPU follow-on slice takes the 8×8 half-float form.
+ *
+ * Per bin: RGB radiance + depth mean + depth variance (5 floats).
+ * Budget (ADR-009): <= 8192 probes, cache <= 8 MiB.
+ */
+/** Octahedral grid resolution: RES x RES direction bins per probe.
+ * 4 (not the ADR 8×8 half-float GPU form): 4×4 F32 = 320 B/probe,
+ * 2.5 MiB at 8192 probes, inside the 8 MiB cap; 8×8 F32 would be
+ * 1280 B/probe = 10 MiB, over budget. */
+export const OCTA_RES = 4;
+/** Number of octahedral direction bins per probe (RES x RES). */
+export const OCTA_BINS = OCTA_RES * OCTA_RES;
+/** Floats stored per bin: RGB radiance, depth mean, depth variance. */
+export const OCTA_FLOATS_PER_BIN = 5; // RGB radiance, mean, variance
+/** Maximum probe count allowed by the ADR-009 cache budget. */
+export const OCTA_MAX_PROBES = 8192;
+/** Maximum cache size in bytes allowed by the ADR-009 budget. */
+export const OCTA_MAX_BYTES = 8 * 1024 * 1024;
+/** Minimum probes re-traced per frame (#318 acceptance: 256-512/frame). */
+export const OCTA_UPDATE_MIN = 256;
+/** Maximum probes re-traced per frame (#318 acceptance: 256-512/frame). */
+export const OCTA_UPDATE_MAX = 512;
+/** Rays per probe in a re-trace pass (#318 acceptance: 128 rays). */
+export const OCTA_RAYS_PER_PROBE = 128;
+/**
+ * Round-robin probe-update planner (#318 slice 2, scheduling only).
+ * Each frame the caller re-traces the batch returned by `nextBatch`
+ * and stores into the cache; probes not in the batch keep their
+ * previous (stale-but-valid) moments, giving hysteresis — no
+ * flicker on a light teleport, lag stated not hidden. The cursor
+ * persists across calls so every probe is visited once per full
+ * sweep regardless of batch size. No GPU, no rays here: this only
+ * decides *which* probes a re-trace pass touches.
+ */
+export class OctahedralUpdatePlanner {
+    probeCount;
+    cursor = 0;
+    constructor(probeCount) {
+        if (!Number.isInteger(probeCount) || probeCount < 1)
+            throw new Error(`OctahedralUpdatePlanner: probeCount must be a positive integer, got ${probeCount}`);
+        this.probeCount = probeCount;
+    }
+    /** Probe index the next batch starts at. */
+    get nextCursor() {
+        return this.cursor;
+    }
+    /**
+     * Return up to `budget` probe indices starting at the cursor,
+     * wrapping at the end, and advance the cursor past the last
+     * returned index. Budget is clamped to [1, probeCount]; a
+     * non-integer or non-finite budget throws.
+     */
+    nextBatch(budget) {
+        if (!Number.isInteger(budget) || budget < 1)
+            throw new Error(`OctahedralUpdatePlanner: budget must be a positive integer, got ${budget}`);
+        const n = Math.min(budget, this.probeCount);
+        const batch = [];
+        for (let i = 0; i < n; i++)
+            batch.push((this.cursor + i) % this.probeCount);
+        this.cursor = (this.cursor + n) % this.probeCount;
+        return batch;
+    }
+}
+/** Bytes a cache of `probeCount` probes occupies. */
+export function octaCacheBytes(probeCount) {
+    if (!Number.isInteger(probeCount) || probeCount < 0)
+        throw new Error(`octaCacheBytes: probeCount must be a non-negative integer, got ${probeCount}`);
+    return (probeCount *
+        OCTA_BINS *
+        OCTA_FLOATS_PER_BIN *
+        Float32Array.BYTES_PER_ELEMENT);
+}
+/** True when `probeCount` fits the ADR-009 cache budget. */
+export function octaWithinBudget(probeCount) {
+    if (!Number.isInteger(probeCount) || probeCount < 0)
+        return false;
+    return (probeCount <= OCTA_MAX_PROBES &&
+        octaCacheBytes(probeCount) <= OCTA_MAX_BYTES);
+}
+/** Budget report: probe count, cache bytes, budget, and rays-per-frame envelope for a probe count. */
+export function octahedralBudgetReport(probeCount) {
+    const bytes = octaCacheBytes(probeCount);
+    return {
+        probeCount,
+        bytes,
+        bytesPerProbe: OCTA_BINS * OCTA_FLOATS_PER_BIN * Float32Array.BYTES_PER_ELEMENT,
+        withinBudget: octaWithinBudget(probeCount),
+        maxProbes: OCTA_MAX_PROBES,
+        maxBytes: OCTA_MAX_BYTES,
+        raysPerFrameMin: OCTA_UPDATE_MIN * OCTA_RAYS_PER_PROBE,
+        raysPerFrameMax: OCTA_UPDATE_MAX * OCTA_RAYS_PER_PROBE,
+    };
+}
+/**
+ * Octahedral bin index for a direction. Accepts any non-zero, finite
+ * vector (normalized internally). Throws on a zero or non-finite
+ * vector (NaN/Infinity components would otherwise normalize to NaN
+ * and silently quantize to a bogus bin).
+ */
+export function octahedralBin(dir) {
+    const [x, y, z] = dir;
+    const len = Math.hypot(x, y, z);
+    if (!Number.isFinite(len))
+        throw new Error(`octahedralBin: non-finite direction`);
+    if (!(len > 0))
+        throw new Error(`octahedralBin: zero direction`);
+    const nx = x / len;
+    const ny = y / len;
+    const nz = z / len;
+    let u;
+    let v;
+    if (nz >= 0) {
+        const d = Math.abs(nx) + Math.abs(ny) + Math.abs(nz);
+        u = nx / d;
+        v = ny / d;
+    }
+    else {
+        // Fold the back hemisphere onto the front: project to p first
+        // (L1 norm), then (1-|p.y|)*sign(p.x), (1-|p.x|)*sign(p.y).
+        // On the equator |p.x|+|p.y| = 1, so this reduces to p and is
+        // continuous with the front branch (the raw-component fold was
+        // not: it jumps bins for off-axis directions).
+        const d = Math.abs(nx) + Math.abs(ny) + Math.abs(nz);
+        const px = nx / d;
+        const py = ny / d;
+        u = (1 - Math.abs(py)) * (px < 0 ? -1 : 1);
+        v = (1 - Math.abs(px)) * (py < 0 ? -1 : 1);
+    }
+    const gx = Math.min(OCTA_RES - 1, Math.max(0, Math.floor(((u + 1) / 2) * OCTA_RES)));
+    const gy = Math.min(OCTA_RES - 1, Math.max(0, Math.floor(((v + 1) / 2) * OCTA_RES)));
+    return gy * OCTA_RES + gx;
+}
+/**
+ * Chebyshev visibility weight for a sample at distance `dist` from a
+ * probe whose bin stored depth `mean`/`variance`. Mirrors
+ * giVisibilityWeight (gi.ts): 1 inside the mean, else
+ * (var / (var + diff^2))^2. Negative mean is the absent sentinel.
+ * Guarded: non-finite mean/variance/dist returns 0 (no visibility)
+ * rather than propagating NaN, and negative variance is clamped to
+ * 0 so the weight never exceeds 1 (var/(var+diff^2) > 1 when var < 0).
+ */
+export function octaChebyshevWeight(mean, variance, dist) {
+    if (!Number.isFinite(mean) ||
+        !Number.isFinite(variance) ||
+        !Number.isFinite(dist))
+        return 0;
+    if (mean < 0 || dist <= mean)
+        return 1;
+    const diff = dist - mean;
+    const varClamped = Math.max(0, variance);
+    const cheb = varClamped / (varClamped + diff * diff);
+    return cheb * cheb;
+}
+/**
+ * Per-probe octahedral radiance cache. Flat Float32Array:
+ * probe * (OCTA_BINS * 5) + bin * 5 + {0,1,2: RGB, 3: mean, 4: variance}.
+ * Unwritten bins read as black radiance with absent visibility.
+ */
+export class OctahedralCache {
+    probeCount;
+    data;
+    constructor(probeCount) {
+        if (!Number.isInteger(probeCount) || probeCount < 1)
+            throw new Error(`OctahedralCache: probeCount must be a positive integer, got ${probeCount}`);
+        if (!octaWithinBudget(probeCount))
+            throw new Error(`OctahedralCache: ${probeCount} probes exceeds budget (<=${OCTA_MAX_PROBES} probes, <=${OCTA_MAX_BYTES} bytes)`);
+        this.probeCount = probeCount;
+        this.data = new Float32Array(probeCount * OCTA_BINS * OCTA_FLOATS_PER_BIN);
+        // Absent-visibility sentinel: mean = -1 everywhere by default.
+        for (let i = 3; i < this.data.length; i += OCTA_FLOATS_PER_BIN)
+            this.data[i] = -1;
+    }
+    offset(probe, bin) {
+        if (!Number.isInteger(probe) || probe < 0 || probe >= this.probeCount)
+            throw new Error(`OctahedralCache: probe ${probe} out of range [0, ${this.probeCount})`);
+        return (probe * OCTA_BINS + bin) * OCTA_FLOATS_PER_BIN;
+    }
+    /** Store RGB radiance + depth moments for `dir` at `probe`. Throws
+     * on non-finite radiance/mean/variance or negative variance
+     * (a NaN/negative moment would silently poison every later sample). */
+    store(probe, dir, radiance, mean, variance) {
+        if (!Number.isFinite(radiance[0]) ||
+            !Number.isFinite(radiance[1]) ||
+            !Number.isFinite(radiance[2]) ||
+            !Number.isFinite(mean) ||
+            !Number.isFinite(variance))
+            throw new Error(`OctahedralCache: store got a non-finite radiance/mean/variance`);
+        if (variance < 0)
+            throw new Error(`OctahedralCache: store variance must be >= 0, got ${variance}`);
+        const o = this.offset(probe, octahedralBin(dir));
+        this.data[o] = radiance[0];
+        this.data[o + 1] = radiance[1];
+        this.data[o + 2] = radiance[2];
+        this.data[o + 3] = mean;
+        this.data[o + 4] = variance;
+    }
+    /**
+     * Sample radiance for `dir` at `probe`, attenuated by the
+     * Chebyshev weight at distance `dist` (distance from probe to
+     * the shading point). Returns black for unwritten bins. Throws
+     * on non-finite or negative `dist`.
+     */
+    sample(probe, dir, dist) {
+        if (!Number.isFinite(dist) || dist < 0)
+            throw new Error(`OctahedralCache: sample dist must be a finite non-negative number, got ${dist}`);
+        const o = this.offset(probe, octahedralBin(dir));
+        const w = octaChebyshevWeight(this.data[o + 3] ?? -1, this.data[o + 4] ?? 0, dist);
+        return [
+            (this.data[o] ?? 0) * w,
+            (this.data[o + 1] ?? 0) * w,
+            (this.data[o + 2] ?? 0) * w,
+        ];
+    }
+}
+function applyOctaHitShading(incoming, hit) {
+    const emis = hit.emissive ?? [0, 0, 0];
+    if (![
+        hit.albedo[0],
+        hit.albedo[1],
+        hit.albedo[2],
+        emis[0],
+        emis[1],
+        emis[2],
+    ].every(Number.isFinite)) {
+        throw new Error("retraceOctahedralProbe: hitShading returned non-finite albedo/emissive");
+    }
+    return [
+        hit.albedo[0] * incoming[0] + emis[0],
+        hit.albedo[1] * incoming[1] + emis[1],
+        hit.albedo[2] * incoming[2] + emis[2],
+    ];
+}
+/**
+ * Re-trace one probe (#318 slice 3): cast `rays` deterministic
+ * Fibonacci directions from `origin` against the baked SDF
+ * (`sphereTrace`), aggregating per octahedral bin the mean
+ * radiance and depth mean/variance, then storing each touched bin
+ * once. A miss records `maxDist` (far moment, environment
+ * radiance) so sky/emissive changes re-light without a
+ * `refreshCapture`. Probes not re-traced keep their previous
+ * moments (hysteresis). Returns the ray count actually cast.
+ */
+export function retraceOctahedralProbe(cache, probe, origin, field, radiance, options = {
+    maxDist: 32,
+}) {
+    const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
+    if (!Number.isInteger(rays) || rays < 2)
+        throw new Error(`retraceOctahedralProbe: rays must be an integer >= 2, got ${rays}`);
+    if (!Number.isFinite(options.maxDist) || !(options.maxDist > 0))
+        throw new Error(`retraceOctahedralProbe: maxDist must be finite and positive, got ${options.maxDist}`);
+    if (!origin.every((v) => Number.isFinite(v)))
+        throw new Error(`retraceOctahedralProbe: origin must be finite, got [${origin}]`);
+    const bins = new Map();
+    for (const dir of fibonacciDirections(rays)) {
+        const hit = sphereTrace(field, origin, dir, options.maxDist);
+        const dist = hit.distance >= 0 ? hit.distance : options.maxDist;
+        let rad = radiance(dir);
+        if (hit.distance >= 0 && options.hitShading) {
+            const hp = [
+                origin[0] + dir[0] * hit.distance,
+                origin[1] + dir[1] * hit.distance,
+                origin[2] + dir[2] * hit.distance,
+            ];
+            rad = applyOctaHitShading(rad, options.hitShading(hp, dir, hit.distance));
+        }
+        const bin = octahedralBin(dir);
+        let acc = bins.get(bin);
+        if (!acc) {
+            acc = { dir, count: 0, sumDist: 0, sumDistSq: 0, sumRad: [0, 0, 0] };
+            bins.set(bin, acc);
+        }
+        acc.count += 1;
+        acc.sumDist += dist;
+        acc.sumDistSq += dist * dist;
+        acc.sumRad[0] += rad[0] ?? 0;
+        acc.sumRad[1] += rad[1] ?? 0;
+        acc.sumRad[2] += rad[2] ?? 0;
+    }
+    for (const acc of bins.values()) {
+        const mean = acc.sumDist / acc.count;
+        const variance = Math.max(0, acc.sumDistSq / acc.count - mean * mean);
+        cache.store(probe, acc.dir, [
+            acc.sumRad[0] / acc.count,
+            acc.sumRad[1] / acc.count,
+            acc.sumRad[2] / acc.count,
+        ], mean, variance);
+    }
+    return rays;
+}
+/**
+ * One budgeted frame of probe updates (#318 slice 3): take the
+ * planner's next batch (<= `budget`, <= `OCTA_UPDATE_MAX`) and
+ * re-trace each probe from `positions`. Returns the batch and the
+ * total rays cast; probes outside the batch are left untouched.
+ */
+export function updateOctahedralBatch(cache, planner, positions, field, radiance, options) {
+    if (!Number.isInteger(options.budget) || options.budget < 1)
+        throw new Error(`updateOctahedralBatch: budget must be a positive integer, got ${options.budget}`);
+    if (options.budget > OCTA_UPDATE_MAX)
+        throw new Error(`updateOctahedralBatch: budget ${options.budget} exceeds per-frame max ${OCTA_UPDATE_MAX}`);
+    if (positions.length !== cache.probeCount)
+        throw new Error(`updateOctahedralBatch: positions length ${positions.length} != probeCount ${cache.probeCount}`);
+    const batch = planner.nextBatch(options.budget);
+    let raysTraced = 0;
+    for (const probe of batch) {
+        const origin = positions[probe];
+        if (!origin)
+            throw new Error(`updateOctahedralBatch: missing position for probe ${probe}`);
+        raysTraced += retraceOctahedralProbe(cache, probe, origin, field, radiance, {
+            maxDist: options.maxDist,
+            ...(options.rays === undefined ? {} : { rays: options.rays }),
+            ...(options.hitShading === undefined
+                ? {}
+                : { hitShading: options.hitShading }),
+        });
+    }
+    return { probes: batch, raysTraced };
+}
+/** Probes per compute workgroup (#318 slice 5, GPU probe update).
+ * Mirrors the WebGPU compute workgroup size used by the cluster
+ * assignment pass (`@workgroup_size(64)` in clusters.ts). */
+export const OCTA_WORKGROUP_PROBES = 64;
+/** Plan a GPU compute dispatch for a probe batch: workgroups of 64 probes, 128 rays/probe. */
+export function octahedralComputeDispatch(batch, options = {}) {
+    const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
+    if (!Number.isInteger(rays) || rays < 2)
+        throw new Error(`octahedralComputeDispatch: rays must be an integer >= 2, got ${rays}`);
+    if (!Array.isArray(batch) || batch.length < 1)
+        throw new Error(`octahedralComputeDispatch: batch must be non-empty`);
+    if (batch.length > OCTA_UPDATE_MAX)
+        throw new Error(`octahedralComputeDispatch: batch ${batch.length} exceeds per-frame max ${OCTA_UPDATE_MAX}`);
+    const seen = new Set();
+    for (const probe of batch) {
+        if (!Number.isInteger(probe) || probe < 0)
+            throw new Error(`octahedralComputeDispatch: probe must be a non-negative integer, got ${probe}`);
+        if (seen.has(probe))
+            throw new Error(`octahedralComputeDispatch: duplicate probe ${probe}`);
+        seen.add(probe);
+    }
+    return {
+        batch: [...batch],
+        workgroupCount: Math.ceil(batch.length / OCTA_WORKGROUP_PROBES),
+        probesPerWorkgroup: OCTA_WORKGROUP_PROBES,
+        raysPerProbe: rays,
+        totalRays: batch.length * rays,
+    };
+}
+/**
+ * WebGPU compute aggregation module (#318 slice 5): one
+ * invocation per probe reduces its `raysPerProbe` ray results
+ * (direction, hit distance, radiance — cast against the baked
+ * SDF by the caller, miss recorded at `maxDist`) into the
+ * probe's RES x RES octahedral bins, writing RGB radiance +
+ * depth mean/variance per touched bin into the flat cache
+ * (`probe * (BINS * 5) + bin * 5 + {0,1,2: RGB, 3: mean,
+ * 4: variance}` — the same layout as `OctahedralCache`).
+ * Binning and moment math mirror `retraceOctahedralProbe` /
+ * `octahedralBin` on the CPU, which is the reference this
+ * pass is checked against; no GPU SDF texture exists yet, so
+ * ray casting stays on the caller side of this slice.
+ * Batch contract: the caller uploads the dispatch `batch`
+ * (probe ids, cursor-contiguous, possibly wrapped) as the
+ * `@binding(3)` array; `gid.x` indexes the batch, the probe
+ * id is `batch[gid.x]`, and the rays buffer is batch-position
+ * indexed (`gid.x * raysPerProbe + r`) — never probe-id
+ * indexed, so a batch starting at cursor≠0 or wrapping
+ * touches exactly the planned probes.
+ */
+export const OCTA_RAY_RESULT_FLOATS = 8;
+/**
+ * Build the packed `rays` buffer the slice-5 WGSL consumes (#318
+ * slice 6, GPU probe update). For each probe in `batch` (batch
+ * order — the `@binding(3)` order, so cursor≠0 / wrapping batches
+ * land on the planned probes), cast `rays` deterministic Fibonacci
+ * directions from `positions[probe]` against the baked SDF and
+ * pack one `RayResult` per ray: unit direction, hit distance
+ * (`-1` on miss — the WGSL `select(maxDist, res.dist,
+ * res.dist >= 0)` turns a miss into the far moment), radiance
+ * from the caller's sky/emissive callback, pad 0. This is the
+ * caller side slice 5 left open: ray casting stays here because
+ * no GPU SDF texture exists yet. `positions` is indexed by probe
+ * id, never by batch position.
+ */
+export function buildOctahedralRayResults(batch, positions, field, radiance, options = {
+    maxDist: 32,
+}) {
+    const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
+    if (!Number.isInteger(rays) || rays < 2)
+        throw new Error(`buildOctahedralRayResults: rays must be an integer >= 2, got ${rays}`);
+    if (!Number.isFinite(options.maxDist) || !(options.maxDist > 0))
+        throw new Error(`buildOctahedralRayResults: maxDist must be finite and positive, got ${options.maxDist}`);
+    if (!Array.isArray(batch) || batch.length < 1)
+        throw new Error(`buildOctahedralRayResults: batch must be non-empty`);
+    if (batch.length > OCTA_UPDATE_MAX)
+        throw new Error(`buildOctahedralRayResults: batch ${batch.length} exceeds per-frame max ${OCTA_UPDATE_MAX}`);
+    const seen = new Set();
+    for (const probe of batch) {
+        if (!Number.isInteger(probe) || probe < 0)
+            throw new Error(`buildOctahedralRayResults: probe must be a non-negative integer, got ${probe}`);
+        if (seen.has(probe))
+            throw new Error(`buildOctahedralRayResults: duplicate probe ${probe}`);
+        seen.add(probe);
+    }
+    const out = new Float32Array(batch.length * rays * OCTA_RAY_RESULT_FLOATS);
+    let cursor = 0;
+    for (const probe of batch) {
+        const origin = positions[probe];
+        if (!origin || !origin.every((v) => Number.isFinite(v)))
+            throw new Error(`buildOctahedralRayResults: missing finite position for probe ${probe}`);
+        for (const dir of fibonacciDirections(rays)) {
+            const hit = sphereTrace(field, origin, dir, options.maxDist);
+            let rad = radiance(dir);
+            if (hit.distance >= 0 && options.hitShading) {
+                const hp = [
+                    origin[0] + dir[0] * hit.distance,
+                    origin[1] + dir[1] * hit.distance,
+                    origin[2] + dir[2] * hit.distance,
+                ];
+                rad = applyOctaHitShading(rad, options.hitShading(hp, dir, hit.distance));
+            }
+            if (!Number.isFinite(rad[0]) ||
+                !Number.isFinite(rad[1]) ||
+                !Number.isFinite(rad[2]))
+                throw new Error(`buildOctahedralRayResults: non-finite radiance for probe ${probe}`);
+            out[cursor] = dir[0];
+            out[cursor + 1] = dir[1];
+            out[cursor + 2] = dir[2];
+            out[cursor + 3] = hit.distance;
+            out[cursor + 4] = rad[0];
+            out[cursor + 5] = rad[1];
+            out[cursor + 6] = rad[2];
+            out[cursor + 7] = 0;
+            cursor += OCTA_RAY_RESULT_FLOATS;
+        }
+    }
+    return out;
+}
+/**
+ * CPU mirror of the slice-5 WGSL reduction (#318 slice 6): consume
+ * a packed buffer from `buildOctahedralRayResults` and store each
+ * touched bin's RGB radiance + depth mean/variance into `cache`,
+ * exactly as `octahedralProbeUpdateMain` does — batch-position
+ * indexed rays, miss → `maxDist`, per-bin mean / max(0, E[d²] −
+ * mean²). Probes outside `batch` are untouched (hysteresis). The
+ * CPU `retraceOctahedralProbe` remains the reference; this proves
+ * the packed-buffer path (the GPU input) reduces identically.
+ * Returns the number of ray results reduced.
+ */
+export function reduceOctahedralRayResults(cache, batch, packed, options = { maxDist: 32 }) {
+    const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
+    if (!Number.isInteger(rays) || rays < 2)
+        throw new Error(`reduceOctahedralRayResults: rays must be an integer >= 2, got ${rays}`);
+    if (!Number.isFinite(options.maxDist) || !(options.maxDist > 0))
+        throw new Error(`reduceOctahedralRayResults: maxDist must be finite and positive, got ${options.maxDist}`);
+    if (!Array.isArray(batch) || batch.length < 1)
+        throw new Error(`reduceOctahedralRayResults: batch must be non-empty`);
+    const expected = batch.length * rays * OCTA_RAY_RESULT_FLOATS;
+    if (packed.length !== expected)
+        throw new Error(`reduceOctahedralRayResults: packed length ${packed.length} != batch*rays*${OCTA_RAY_RESULT_FLOATS} (${expected})`);
+    const seen = new Set();
+    for (const probe of batch) {
+        if (!Number.isInteger(probe) || probe < 0)
+            throw new Error(`reduceOctahedralRayResults: probe must be a non-negative integer, got ${probe}`);
+        if (seen.has(probe))
+            throw new Error(`reduceOctahedralRayResults: duplicate probe ${probe}`);
+        seen.add(probe);
+    }
+    let offset = 0;
+    for (const probe of batch) {
+        const bins = new Map();
+        for (let r = 0; r < rays; r++) {
+            const dir = [
+                packed[offset] ?? 0,
+                packed[offset + 1] ?? 0,
+                packed[offset + 2] ?? 0,
+            ];
+            const dist = (packed[offset + 3] ?? -1) >= 0
+                ? (packed[offset + 3] ?? 0)
+                : options.maxDist;
+            const bin = octahedralBin(dir);
+            let acc = bins.get(bin);
+            if (!acc) {
+                acc = { dir, count: 0, sumDist: 0, sumDistSq: 0, sumRad: [0, 0, 0] };
+                bins.set(bin, acc);
+            }
+            acc.count += 1;
+            acc.sumDist += dist;
+            acc.sumDistSq += dist * dist;
+            acc.sumRad[0] += packed[offset + 4] ?? 0;
+            acc.sumRad[1] += packed[offset + 5] ?? 0;
+            acc.sumRad[2] += packed[offset + 6] ?? 0;
+            offset += OCTA_RAY_RESULT_FLOATS;
+        }
+        for (const acc of bins.values()) {
+            const mean = acc.sumDist / acc.count;
+            const variance = Math.max(0, acc.sumDistSq / acc.count - mean * mean);
+            cache.store(probe, acc.dir, [
+                acc.sumRad[0] / acc.count,
+                acc.sumRad[1] / acc.count,
+                acc.sumRad[2] / acc.count,
+            ], mean, variance);
+        }
+    }
+    return batch.length * rays;
+}
+/**
+ * Return the slice-5 WGSL compute pass that reduces per-probe ray
+ * results (direction, hit distance, radiance) to per-bin RGB + depth
+ * mean/variance in the octahedral cache.
+ */
+export function octahedralProbeUpdateWgsl() {
+    return `// Octahedral probe update (#318 slice 5) — WebGPU compute pass.
+// One invocation per probe, workgroup 64 probes. Ray results
+// (direction, hit distance, radiance) are supplied per probe;
+// the pass reduces them to per-bin RGB + depth mean/variance.
+struct Params {
+  raysPerProbe: u32,
+  maxDist: f32,
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> rays: array<RayResult>;
+@group(0) @binding(2) var<storage, read_write> cache: array<f32>;
+@group(0) @binding(3) var<storage, read> batch: array<u32>;
+struct RayResult {
+  dir: vec3<f32>,
+  dist: f32,
+  radiance: vec3<f32>,
+  pad: f32,
+};
+const RES: u32 = ${OCTA_RES}u;
+const BINS: u32 = ${OCTA_BINS}u;
+// Same L1 projection + back-hemisphere fold as octahedralBin().
+fn octahedralBin(dir: vec3<f32>) -> u32 {
+  let len = length(dir);
+  if (len <= 0.0) { return 0u; }
+  let n = dir / len;
+  let d = abs(n.x) + abs(n.y) + abs(n.z);
+  var u: f32;
+  var v: f32;
+  if (n.z >= 0.0) {
+    u = n.x / d;
+    v = n.y / d;
+  } else {
+    let px = n.x / d;
+    let py = n.y / d;
+    // CPU parity: px < 0 ? -1 : 1 — sign() returns 0 at zero,
+    // which would zero the axis fold (octahedralBin, octa.ts:203).
+    u = (1.0 - abs(py)) * (px < 0.0 ? -1.0 : 1.0);
+    v = (1.0 - abs(px)) * (py < 0.0 ? -1.0 : 1.0);
+  }
+  let gx = clamp(u32(floor((u + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
+  let gy = clamp(u32(floor((v + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
+  return gy * RES + gx;
+}
+@compute @workgroup_size(${OCTA_WORKGROUP_PROBES})
+fn octahedralProbeUpdateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
+  // gid.x is the batch position; the probe id comes from the
+  // batch binding, so cursor≠0 / wrapping batches touch the
+  // planned probes only. Rays are batch-position indexed.
+  if (gid.x >= arrayLength(&batch)) { return; }
+  let probe = batch[gid.x];
+  var counts: array<u32, ${OCTA_BINS}>;
+  var sumDist: array<f32, ${OCTA_BINS}>;
+  var sumDistSq: array<f32, ${OCTA_BINS}>;
+  var sumRad: array<vec3<f32>, ${OCTA_BINS}>;
+  for (var b: u32 = 0u; b < ${OCTA_BINS}u; b++) {
+    counts[b] = 0u;
+    sumDist[b] = 0.0;
+    sumDistSq[b] = 0.0;
+    sumRad[b] = vec3<f32>(0.0);
+  }
+  for (var r: u32 = 0u; r < params.raysPerProbe; r++) {
+    let idx = gid.x * params.raysPerProbe + r;
+    if (idx >= arrayLength(&rays)) { return; }
+    let res = rays[idx];
+    let dist = select(params.maxDist, res.dist, res.dist >= 0.0);
+    let bin = octahedralBin(res.dir);
+    counts[bin] += 1u;
+    sumDist[bin] += dist;
+    sumDistSq[bin] += dist * dist;
+    sumRad[bin] += res.radiance;
+  }
+  let base = probe * (BINS * 5u);
+  for (var b: u32 = 0u; b < BINS; b++) {
+    if (counts[b] == 0u) { continue; }
+    let n = f32(counts[b]);
+    let mean = sumDist[b] / n;
+    let variance = max(0.0, sumDistSq[b] / n - mean * mean);
+    cache[base + b * 5u + 0u] = sumRad[b].x / n;
+    cache[base + b * 5u + 1u] = sumRad[b].y / n;
+    cache[base + b * 5u + 2u] = sumRad[b].z / n;
+    cache[base + b * 5u + 3u] = mean;
+    cache[base + b * 5u + 4u] = variance;
+  }
+}`;
+}
+
 // ---- packages/engine/src/ssao.ts ----
 /**
  * M2-4 SSAO (#145): Tier 1 screen-space ambient occlusion, WebGPU
