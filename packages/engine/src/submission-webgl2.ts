@@ -25,7 +25,7 @@ import {
   packPointShadowUniforms,
   shadowDrawCalls,
   shadowPlan,
-} from "./submission";
+} from "./submission-shadow";
 import {
   GLSL_FRAG,
   GLSL_VERT,
