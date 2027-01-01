@@ -10,6 +10,7 @@ import {
   buildDag,
   buildDagSimplified,
   buildPagedAsset,
+  buildPagedAssetFromGltf,
   cutLeaves,
   type DagNode,
   dagRoots,
@@ -1085,5 +1086,144 @@ describe("buildDagSimplified", () => {
     await expect(
       buildDagSimplified(positions, groups, meshlets),
     ).rejects.toThrow(/duplicate materialId/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// buildPagedAssetFromGltf: minimal two-primitive glTF, one named material
+// at the origin and one unnamed primitive on a translated node.
+// ---------------------------------------------------------------------------
+
+function quadPayload(): ArrayBuffer {
+  const pack = (fn: (buf: ArrayBuffer) => void) => {
+    const buf = new ArrayBuffer(1024);
+    fn(buf);
+    return buf;
+  };
+  const quadVerts: Float32Array[] = [
+    new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+    new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+  ];
+  const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
+  // Layout: [posA 48B][idxA 12B][posB 48B][idxB 12B]
+  return pack((b) => {
+    new Float32Array(b, 0, 12).set(quadVerts[0]!);
+    new Uint16Array(b, 48, 6).set(indices);
+    new Float32Array(b, 60, 12).set(quadVerts[1]!);
+    new Uint16Array(b, 108, 6).set(indices);
+  });
+}
+
+function quadGltfWithUri(uri: string): string {
+  const buf = quadPayload();
+  const doc = {
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [{ nodes: [0, 1] }],
+    nodes: [{ mesh: 0 }, { mesh: 1, translation: [10, 0, 0] }],
+    meshes: [
+      {
+        primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: 0 }],
+      },
+      {
+        primitives: [{ attributes: { POSITION: 2 }, indices: 3 }],
+      },
+    ],
+    materials: [{ name: "brick" }],
+    buffers: [{ byteLength: 120, uri }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 48 },
+      { buffer: 0, byteOffset: 48, byteLength: 12 },
+      { buffer: 0, byteOffset: 60, byteLength: 48 },
+      { buffer: 0, byteOffset: 108, byteLength: 12 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 4, type: "VEC3" },
+      { bufferView: 1, componentType: 5123, count: 6, type: "SCALAR" },
+      { bufferView: 2, componentType: 5126, count: 4, type: "VEC3" },
+      { bufferView: 3, componentType: 5123, count: 6, type: "SCALAR" },
+    ],
+  };
+  return JSON.stringify(doc);
+}
+
+function quadGltf(): string {
+  const b64 = Buffer.from(quadPayload()).toString("base64");
+  return quadGltfWithUri(`data:application/octet-stream;base64,${b64}`);
+}
+
+describe("buildPagedAssetFromGltf", () => {
+  it("builds a paged asset from a glTF scene, world-space + per-material", () => {
+    const { asset, report } = buildPagedAssetFromGltf(quadGltf());
+    expect(report.primitives).toBe(2);
+    expect(report.triangleTotal).toBe(4);
+    expect(report.materials).toEqual(["mat:brick", "mat:1:0"]);
+    expect(report.perMaterialTriangles).toEqual({
+      "mat:brick": 2,
+      "mat:1:0": 2,
+    });
+    expect(asset.header.meshletCount).toBe(2);
+    expect(asset.meshlets.map((m) => m.materialId)).toEqual([
+      "mat:brick",
+      "mat:1:0",
+    ]);
+    // World bake: the translated primitive's decoded meshlet bounds
+    // sit at x in [10, 11] (quantization error <= step/2).
+    const translated = asset.meshlets.find((m) => m.materialId === "mat:1:0")!;
+    const decoded = decodeQuantizedAabb(
+      translated.bounds,
+      asset.header.origin,
+      asset.header.step,
+    );
+    expect(decoded.min[0]).toBeGreaterThanOrEqual(10 - asset.header.step);
+    expect(decoded.max[0]).toBeLessThanOrEqual(11 + asset.header.step);
+    // Round-trips through the paged-asset validator.
+    expect(parsePagedAsset(JSON.stringify(asset))).toEqual(asset);
+    expect(report.bytesPerTriangle).toBeGreaterThan(0);
+    expect(report.distribution).toMatchObject({
+      minTriangles: 2,
+      maxTriangles: 2,
+      meanTriangles: 2,
+      atCap: 0,
+    });
+  });
+
+  it("is deterministic: same input -> byte-identical JSON", () => {
+    const a = buildPagedAssetFromGltf(quadGltf());
+    const b = buildPagedAssetFromGltf(quadGltf());
+    expect(JSON.stringify(b.asset)).toBe(JSON.stringify(a.asset));
+  });
+
+  it("builds from an external .bin buffer supplied as a sliced ArrayBuffer", () => {
+    // Mirrors scripts/cluster-builder.mjs: readFileSync gives a Buffer
+    // view onto a shared pool; the script passes
+    // raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength).
+    // Passing the Buffer itself used to throw `First argument to
+    // DataView constructor must be an ArrayBuffer` at gltf.ts:444.
+    const payload = quadPayload();
+    const pool = Buffer.alloc(8192);
+    const offset = 12;
+    pool.set(new Uint8Array(payload.slice(0, 120)), offset);
+    const raw = pool.subarray(offset, offset + 120);
+    const external: Record<number, ArrayBuffer> = {
+      0: raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength),
+    };
+    const { asset, report } = buildPagedAssetFromGltf(
+      quadGltfWithUri("scene.bin"),
+      external,
+    );
+    expect(report.primitives).toBe(2);
+    expect(report.triangleTotal).toBe(4);
+    expect(asset.header.meshletCount).toBe(2);
+    expect(parsePagedAsset(JSON.stringify(asset))).toEqual(asset);
+  });
+
+  it("rejects a scene with no primitives", () => {
+    const empty = JSON.stringify({
+      asset: { version: "2.0" },
+      scene: 0,
+      scenes: [{ nodes: [] }],
+    });
+    expect(() => buildPagedAssetFromGltf(empty)).toThrow(/no primitives/);
   });
 });
