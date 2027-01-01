@@ -34,6 +34,13 @@ const EXPECTED = {
   combined: { shadow: true },
 };
 const SHADOW_FACTOR_MAX = 0.7; // shadowed: at most 70% of unoccluded lum
+// Combined (#355) gained the modes 5/7 ACES + sRGB tail: filmic
+// compression lifts the shadowed floor and the unshadowed highlight
+// together, so the ratio rises from 0.4097 (pre-tonemap, measured on
+// e90af9d) to 0.7813 with the shadow still present (vs 1.0 unshadowed).
+// Per-mode max 0.85 keeps the 0.7 linear-space gate for the other
+// modes and still separates shadowed (0.78) from unshadowed (1.0).
+const SHADOW_FACTOR_MAX_BY_MODE = { combined: 0.85 };
 const NO_SHADOW_FACTOR_MIN = 0.9; // unshadowed: at least 90%
 
 const served = await serveRepo();
@@ -145,12 +152,13 @@ try {
     if (r.error) record.failures.push(`${mode}: renderer error ${r.error}`);
     if (!(r.lumWithout > 10))
       record.failures.push(`${mode}: unoccluded floor lum=${r.lumWithout} too dark to judge shadow`);
-    const shadowed = r.shadowFactor !== null && r.shadowFactor <= SHADOW_FACTOR_MAX;
+    const maxFor = SHADOW_FACTOR_MAX_BY_MODE[mode] ?? SHADOW_FACTOR_MAX;
+    const shadowed = r.shadowFactor !== null && r.shadowFactor <= maxFor;
     const unshadowed = r.shadowFactor !== null && r.shadowFactor >= NO_SHADOW_FACTOR_MIN;
     if (expected.shadow && !shadowed)
       record.failures.push(
         `${mode}: expected CSM shadow, shadowFactor=${r.shadowFactor} ` +
-        `(> ${SHADOW_FACTOR_MAX}) — mode/demo silently lost shadows`);
+        `(> ${maxFor}) — mode/demo silently lost shadows`);
     if (!expected.shadow && shadowed)
       record.failures.push(
         `${mode}: shadowFactor=${r.shadowFactor} — shadows arrived ` +
