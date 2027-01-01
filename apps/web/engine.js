@@ -9863,6 +9863,25 @@ export const GL_UNSIGNED_SHORT = 0x1401;
 /** WebGL2 32-bit unsigned index type. */
 export const GL_UNSIGNED_INT = 0x1403;
 /**
+ * Feature-detect `WEBGL_multi_draw` (#404 leg 2): open a throwaway
+ * WebGL2 context and report whether the extension is present, so the
+ * proof's `multiDraw` option can fall back to per-range draws when it
+ * is absent. Returns false outside a DOM environment (no `document`)
+ * or when context creation / extension lookup throws — callers treat
+ * false as "per-range fallback", never as an error.
+ */
+export function detectWebGL2MultiDraw() {
+    if (typeof document === "undefined")
+        return false;
+    try {
+        const gl = document.createElement("canvas").getContext("webgl2");
+        return !!gl && !!gl.getExtension("WEBGL_multi_draw");
+    }
+    catch {
+        return false;
+    }
+}
+/**
  * Dispatch WebGL2 submissions (#320 follow-on): one `drawElements` per
  * range, or a single `multiDrawElementsANGLE` per submission when the
  * submission asks for multi-draw and the surface offers it (falls back

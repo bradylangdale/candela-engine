@@ -47,7 +47,7 @@ label{display:flex;gap:.4rem;align-items:center}
 @media (max-width:700px){#controls{flex-direction:column;align-items:flex-start}}
 </style>
 <script type="module">
-import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_RADIUS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS, clusterToggleProof, frustumFromMatrix, transformPoint, transformDirection } from './engine.js';
+import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_RADIUS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS, clusterToggleProof, detectWebGL2MultiDraw, frustumFromMatrix, transformPoint, transformDirection } from './engine.js';
 import { PhysicsWorld } from './physics.js';
 
 const out = document.querySelector('#out');
@@ -187,13 +187,11 @@ async function main() {
   let clusterSceneInputs = null; // {positions, worldNormals, worldUvs, groups, materialPrim}
   let applyClusterCut = null;    // async (proof) => void, built inside the proof IIFE
   let currentClusterProof = null;
-  // WebGL2 multi-draw feature-detect: throwaway context, extension
-  // presence decides the proof's multiDraw option; absent falls back
-  // to per-range draws (executeWebGL2Submissions handles both).
-  const multiDrawAvailable = (() => {
-    try { const gl = document.createElement('canvas').getContext('webgl2'); return !!gl && !!gl.getExtension('WEBGL_multi_draw'); }
-    catch { return false; }
-  })();
+  // WebGL2 multi-draw feature-detect: engine export (throwaway
+  // context, extension presence decides the proof's multiDraw
+  // option); absent falls back to per-range draws
+  // (executeWebGL2Submissions handles both).
+  const multiDrawAvailable = detectWebGL2MultiDraw();
   const clusterEl = document.querySelector('#cluster');
   const renderClusterCounters = (proof, on) => {
     const lane = on ? proof.on : proof.off;

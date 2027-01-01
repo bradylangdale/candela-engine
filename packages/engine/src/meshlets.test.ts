@@ -17,6 +17,7 @@ import {
   type DagNode,
   dagRoots,
   decodeQuantizedAabb,
+  detectWebGL2MultiDraw,
   drawSubmissionReport,
   encodeIndirectArgs,
   executeWebGL2Submissions,
@@ -657,6 +658,10 @@ describe("planDrawSubmissions", () => {
 });
 
 describe("draw submission executors (#320 follow-on)", () => {
+  it("detectWebGL2MultiDraw returns false outside a DOM (no document)", () => {
+    expect(detectWebGL2MultiDraw()).toBe(false);
+  });
+
   const build = () => {
     const { positions, indices } = gridMesh(6, 6);
     return partitionMeshlets(positions, [{ materialId: "flat", indices }], {
