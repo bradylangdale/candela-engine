@@ -1638,19 +1638,33 @@ describe("clusterToggleProof page counters + multi-draw (#401 slice (b))", () =>
       maxTriangles: 4,
       simplify: { targetRatio: 0.5, targetError: 0.1 },
     });
-    const far = await clusterToggleProof(positions, groups, frustumFor(26), opts(26));
-    const near = await clusterToggleProof(positions, groups, frustumFor(8), opts(8));
+    const far = await clusterToggleProof(
+      positions,
+      groups,
+      frustumFor(26),
+      opts(26),
+    );
+    const near = await clusterToggleProof(
+      positions,
+      groups,
+      frustumFor(8),
+      opts(8),
+    );
     // Lanes agree on each cut (a moved camera must not split lanes).
     expect(far.on.webgpu.drawnTriangles).toBe(far.on.webgl2.drawnTriangles);
     expect(near.on.webgpu.drawnTriangles).toBe(near.on.webgl2.drawnTriangles);
     // Nearer camera: projected error grows, cut descends, more drawn.
-    expect(near.on.webgl2.drawnTriangles).toBeGreaterThan(far.on.webgl2.drawnTriangles);
+    expect(near.on.webgl2.drawnTriangles).toBeGreaterThan(
+      far.on.webgl2.drawnTriangles,
+    );
     expect(near.emittedNodeCount).toBeGreaterThanOrEqual(far.emittedNodeCount);
     expect(near.droppedFraction).toBeLessThan(far.droppedFraction);
-    expect(near.on.webgl2.drawnTriangles).toBeLessThanOrEqual(near.sourceTriangles);
+    expect(near.on.webgl2.drawnTriangles).toBeLessThanOrEqual(
+      near.sourceTriangles,
+    );
   });
-it("multiDraw collapses WebGL2 ranges without changing drawn", async () => {
-  const { positions, groups } = bumpyGrid();
+  it("multiDraw collapses WebGL2 ranges without changing drawn", async () => {
+    const { positions, groups } = bumpyGrid();
     const opts = {
       cameraPosition: [0, 0, 10] as Vec3,
       fovY,
