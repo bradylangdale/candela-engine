@@ -264,6 +264,37 @@ export interface SubmissionScene {
   pbr?: SubmissionPBR;
   /** Scene-capture GI probe grid for `gi` shading (#234). */
   gi?: SubmissionGI;
+  /**
+   * Octahedral radiance-cache compute update (#416): WebGPU only —
+   * `render()` dispatches `octahedralProbeUpdateWgsl()` once per
+   * frame into `cache` before the main pass. Caller packs `rays`
+   * with `buildOctahedralRayResults()` (hit-shaded) and sizes
+   * `cache` as `probeCount * OCTA_BINS * OCTA_FLOATS_PER_BIN`.
+   * WebGL2 ignores it and renders flat, by design.
+   */
+  octa?: SubmissionOcta;
+}
+
+/**
+ * Octahedral cache compute inputs (#416). `batch` is the probe ids
+ * to update this frame (planner batch, cursor-contiguous); `rays`
+ * is batch-position indexed (see `buildOctahedralRayResults`);
+ * `cache` is the flat probe-major radiance+depth-moments store
+ * the dispatch writes into, read back via `readOctaCache()`.
+ */
+export interface SubmissionOcta {
+  /** Probe ids to update this frame, in batch order. */
+  batch: readonly number[];
+  /** Packed ray results, `batch.length * raysPerProbe * OCTA_RAY_RESULT_FLOATS` floats. */
+  rays: Float32Array;
+  /** Flat cache store, `probeCount * OCTA_BINS * OCTA_FLOATS_PER_BIN` floats. */
+  cache: Float32Array;
+  /** Probe count the cache covers (for size validation). */
+  probeCount: number;
+  /** Rays packed per probe (default `OCTA_RAYS_PER_PROBE`). */
+  raysPerProbe?: number;
+  /** Far-moment distance for misses (default 32). */
+  maxDist?: number;
 }
 
 /**

@@ -5022,6 +5022,74 @@ void main() {
 
 
 
+
+/**
+ * Execute one octahedral radiance-cache compute update (#416) on a
+ * WebGPU device/encoder: create the compute pipeline from
+ * `octahedralProbeUpdateWgsl()`, upload params/rays/cache/batch,
+ * and dispatch `ceil(batch.length / OCTA_WORKGROUP_PROBES)`
+ * workgroups. The WGSL writes probe-major radiance + depth
+ * mean/variance into `cacheBuffer` (initialised from
+ * `octa.cache`); callers read results back with
+ * `WebGPURenderer.readOctaCache()`. Throws on any size/plan
+ * mismatch instead of silently dispatching a wrong-shaped batch.
+ */
+export function dispatchOctahedralCompute(device, encoder, octa) {
+    const raysPerProbe = octa.raysPerProbe ?? OCTA_RAYS_PER_PROBE;
+    const maxDist = octa.maxDist ?? 32;
+    if (!Number.isInteger(raysPerProbe) || raysPerProbe < 2)
+        throw new Error(`dispatchOctahedralCompute: raysPerProbe must be an integer >= 2, got ${raysPerProbe}`);
+    if (!Number.isFinite(maxDist) || !(maxDist > 0))
+        throw new Error(`dispatchOctahedralCompute: maxDist must be finite and positive, got ${maxDist}`);
+    if (octa.cache.length !== octa.probeCount * OCTA_BINS * OCTA_FLOATS_PER_BIN)
+        throw new Error(`dispatchOctahedralCompute: cache length ${octa.cache.length} != probeCount(${octa.probeCount}) * OCTA_BINS(${OCTA_BINS}) * OCTA_FLOATS_PER_BIN(${OCTA_FLOATS_PER_BIN})`);
+    if (octa.rays.length !== octa.batch.length * raysPerProbe * OCTA_RAY_RESULT_FLOATS)
+        throw new Error(`dispatchOctahedralCompute: rays length ${octa.rays.length} != batch(${octa.batch.length}) * raysPerProbe(${raysPerProbe}) * OCTA_RAY_RESULT_FLOATS(${OCTA_RAY_RESULT_FLOATS})`);
+    const plan = octahedralComputeDispatch(octa.batch, { rays: raysPerProbe });
+    const params = new ArrayBuffer(8);
+    const view = new DataView(params);
+    view.setUint32(0, raysPerProbe, true);
+    view.setFloat32(4, maxDist, true);
+    const mkBuf = (data, usage) => {
+        const buf = device.createBuffer({ size: data.byteLength, usage });
+        device.queue.writeBuffer(buf, 0, data);
+        return buf;
+    };
+    const paramsBuf = mkBuf(new Uint8Array(params), 0x40 | 0x08); // UNIFORM | COPY_DST
+    const raysBuf = mkBuf(octa.rays, 0x80 | 0x08); // STORAGE | COPY_DST
+    const cacheBuffer = mkBuf(octa.cache, 0x80 | 0x08 | 0x04 | 0x01); // STORAGE | COPY_DST | COPY_SRC | MAP_READ
+    const batchBuf = mkBuf(new Uint32Array(octa.batch), 0x80 | 0x08);
+    const layout = device.createBindGroupLayout({
+        entries: [
+            { binding: 0, visibility: 0x4, buffer: { type: "uniform" } }, // COMPUTE
+            { binding: 1, visibility: 0x4, buffer: { type: "storage" } },
+            { binding: 2, visibility: 0x4, buffer: { type: "storage" } },
+            { binding: 3, visibility: 0x4, buffer: { type: "storage" } },
+        ],
+    });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const pipeline = device.createComputePipeline({
+        layout: pipelineLayout,
+        compute: {
+            module: device.createShaderModule({ code: octahedralProbeUpdateWgsl() }),
+            entryPoint: "octahedralProbeUpdateMain",
+        },
+    });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, device.createBindGroup({
+        layout,
+        entries: [
+            { binding: 0, resource: { buffer: paramsBuf } },
+            { binding: 1, resource: { buffer: raysBuf } },
+            { binding: 2, resource: { buffer: cacheBuffer } },
+            { binding: 3, resource: { buffer: batchBuf } },
+        ],
+    }));
+    pass.dispatchWorkgroups(plan.workgroupCount, 1, 1);
+    pass.end();
+    return { workgroupCount: plan.workgroupCount, cacheBuffer };
+}
 /** WebGPU lane renderer: pipelines, bind groups, shadow/probe textures, and submission for the submission layer. */
 export class WebGPURenderer {
     backend = "webgpu";
@@ -5083,6 +5151,9 @@ export class WebGPURenderer {
     dummyGi;
     lastScene = null;
     lastError = null;
+    /** Octa compute dispatches executed (#416), and the last cache buffer. */
+    octaDispatches = 0;
+    lastOctaCacheBuffer = null;
     // Pauses render() while sample() copies/maps: Dawn on the
     // SwiftShader-Vulkan lane breaks every later mapAsync once
     // getCurrentTexture() is called, so a racing RAF render submit
@@ -5701,6 +5772,14 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         };
         const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
         const encoder = this.device.createCommandEncoder();
+        // #416: octahedral radiance-cache compute runs before the main
+        // pass, on the same encoder, so the frame's shader reads a
+        // cache this frame's dispatch just updated.
+        if (scene.octa) {
+            const { cacheBuffer } = dispatchOctahedralCompute(this.device, encoder, scene.octa);
+            this.lastOctaCacheBuffer = cacheBuffer;
+            this.octaDispatches++;
+        }
         let shadowTriangles = 0;
         const plan = shadowPlan(scene, true);
         if (plan) {
@@ -6152,6 +6231,19 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     }
     releasePresentGate() {
         this.hasSampled = true;
+    }
+    /**
+     * Map the last octa compute dispatch's cache buffer (#416) and
+     * return its probe-major Float32Array. Throws if no dispatch has
+     * run yet. Call after `render()` submitted the dispatch.
+     */
+    async readOctaCache() {
+        if (!this.lastOctaCacheBuffer)
+            throw new Error("readOctaCache before octa dispatch");
+        await this.lastOctaCacheBuffer.mapAsync(0x01, 0, this.lastOctaCacheBuffer.size); // MAP_READ
+        const out = new Float32Array(this.lastOctaCacheBuffer.getMappedRange().slice(0));
+        this.lastOctaCacheBuffer.unmap();
+        return out;
     }
     async sampleInner() {
         const scene = this.lastScene;
