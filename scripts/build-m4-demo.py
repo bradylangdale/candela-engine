@@ -6,6 +6,7 @@ packages/python-bridge/src/worker-source.ts (JSON-escaped), so the
 demo can never drift from the bridge prelude the tests prove.
 Regenerate with:  python3 scripts/build-m4-demo.py
 """
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -247,5 +248,12 @@ worker.terminate();
 </body></html>
 """
 out = ROOT / "apps/web/m4-demo.html"
-out.write_text(html)
-print(f"wrote {out} ({len(html)} bytes, prelude {len(prelude)} chars)")
+if "--check" in sys.argv:
+    current = out.read_text().replace("\r\n", "\n")
+    if current != html.replace("\r\n", "\n"):
+        print(f"build-m4-demo: {out.relative_to(ROOT)} is out of sync — run python3 scripts/build-m4-demo.py")
+        raise SystemExit(1)
+    print(f"build-m4-demo: {out.relative_to(ROOT)} in sync")
+else:
+    out.write_text(html)
+    print(f"wrote {out} ({len(html)} bytes, prelude {len(prelude)} chars)")

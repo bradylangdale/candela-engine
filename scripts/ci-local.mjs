@@ -86,6 +86,10 @@ const GROUPS = [
       ['node', ['scripts/build-engine-web.mjs', '--check']],
       ['node', ['scripts/build-physics-web.mjs', '--check']],
       ['node', ['scripts/gen-m2-bake.mjs', '--check']],
+      // #365 item 2: m4/m5 HTML + rapier vendor sync gates.
+      ['python3', ['scripts/build-m4-demo.py', '--check']],
+      ['python3', ['scripts/build-m5-demo.py', '--check']],
+      ['node', ['scripts/build-vendor.mjs', '--check']],
       ['node', ['scripts/demo-engine-gate.mjs']],
     ],
   },
