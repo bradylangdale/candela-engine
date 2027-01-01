@@ -39,6 +39,9 @@ try {
     fail(`meanR on=${report.onMeanR} off=${report.offMeanR} — no visible bleed`);
   if (report.borderConfidence !== 0) fail(`borderConfidence=${report.borderConfidence}`);
   if (report.centreConfidence !== 1) fail(`centreConfidence=${report.centreConfidence}`);
+  if (!report.probeBaseOk) fail(`probeBaseOk=false probeMaxDiff=${report.probeMaxDiff} — probe term not returned exactly`);
+  if (!Number.isFinite(report.computeMs) || report.computeMs < 0)
+    fail(`computeMs=${report.computeMs} — half-res compute not timed`);
 
   // Toggle leg: the page must actually flip between the two frames.
   const toggled = await page.evaluate(() => window.__ssgiToggle());

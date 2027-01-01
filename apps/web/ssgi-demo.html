@@ -3,7 +3,8 @@
      composited into a full-res image. The scene is a synthetic
      floor plane in buffer space (the same contract as
      packages/engine/src/ssgi.test.ts slice 1): constant depth,
-     up normals, a scale-1 projector, and a previous-frame
+     up normals, the real perspective projector
+     (ssgiPerspectiveProjector, 60° FOV), and a previous-frame
      feedback buffer holding a red emissive panel over the top
      half. SSGI ON marches hemisphere rays from each half-res
      pixel, bounce-samples the panel, and composites the
@@ -28,10 +29,19 @@ pre{background:#161b22;padding:1rem;border-radius:8px;white-space:pre-wrap;word-
 <h1>SSGI — half-res detail layer proof (#315)</h1>
 <p>A floor plane lit by a red emissive panel (previous-frame
 feedback, top half). With <strong>SSGI on</strong>, hemisphere
-rays march through the depth buffer and bounce-sample the panel,
-adding a red indirect term; with SSGI off,
+rays march through the depth buffer through the real perspective
+projector and bounce-sample the panel, adding a red indirect
+term; with SSGI off,
 the frame is the flat direct term alone. Toggle to see the bleed
 appear and disappear.</p>
+<p><strong>Tier gate (stated, not silent):</strong> this page runs
+the Tier 1 CPU reference math at half resolution; Tier 2 compute
+and Tier 0 fragment fallback are not run here. Probes remain the
+base term — SSGI is detail only, and SSGI off is exactly the
+probe/direct term (verified by the probe-base leg in the report
+below). Perf is the half-res compute time measured in-browser
+(<code>computeMs</code> in the report); headless/SwiftShader is
+correctness evidence only, not a named-GPU claim.</p>
 <canvas id="scene" width="192" height="108"></canvas>
 <div class="controls">
 <button id="toggle" type="button">SSGI: ON — click to turn off</button>
@@ -40,7 +50,7 @@ appear and disappear.</p>
 <pre id="out"></pre>
 </main>
 <script type="module">
-import { ssgiCompute, ssgiComposite, ssgiHalfResDimensions } from './engine.js';
+import { ssgiCompute, ssgiComposite, ssgiHalfResDimensions, ssgiPerspectiveProjector } from './engine.js';
 
 const FULL_W = 192, FULL_H = 108;
 const [HW, HH] = ssgiHalfResDimensions(FULL_W, FULL_H);
@@ -59,14 +69,34 @@ const prevFeedback = new Float32Array(pixels * 3);
 for (let y = 0; y < Math.floor(HH / 2); y++) {
   for (let x = 0; x < HW; x++) prevFeedback[(y * HW + x) * 3] = 3;
 }
-// No probeTerm: indirect is the bounce alone, so SSGI ON vs OFF
-// differs only in the red channel — the visible proof.
-const projector = { project: (p) => ({ x: p[0], y: p[1], depth: -p[2] }) };
+// Real perspective projector (ssgi.ts slice 2): camera at the view
+// origin looking down -z, 60° vertical FOV, aspect from the half-res
+// buffer. Origins stay at the view origin (zero origins); the march
+// samples the feedback buffer through projected pixel coords, so
+// hits land in the top-half panel only for rays that project there.
+const projector = ssgiPerspectiveProjector(HW, HH, Math.PI / 3);
 
+const t0 = performance.now();
 const result = ssgiCompute({
   width: HW, height: HH, depth, prevFeedback, origins, normals,
   projector, options: { rays: 16, steps: 12, maxDist: 6 },
 });
+const computeMs = performance.now() - t0;
+
+// Probe-base leg: probes remain the base term (ADR-009 §10). With a
+// flat half-res probe term and no feedback, ssgiCompute returns the
+// probe term exactly at every pixel — SSGI is detail only, never
+// foundation. SSGI off is this probe/direct term alone.
+const probeTerm = new Float32Array(pixels * 3).fill(0.35);
+const probeOnly = ssgiCompute({
+  width: HW, height: HH, depth, origins, normals, projector,
+  probeTerm, options: { rays: 16, steps: 12, maxDist: 6 },
+});
+let probeMaxDiff = 0;
+for (let i = 0; i < probeOnly.indirect.length; i++) {
+  const d = Math.abs(probeOnly.indirect[i] - 0.35);
+  if (d > probeMaxDiff) probeMaxDiff = d;
+}
 
 // Full-res direct term: flat grey — SSGI off is exactly this.
 const direct = new Float32Array(FULL_W * FULL_H * 3).fill(0.35);
@@ -81,13 +111,17 @@ const centre = Math.floor(HH / 2) * HW + Math.floor(HW / 2);
 const report = {
   ok: on.deltaMean > 0 && on.deltaMax > 0 && result.hits > 0 &&
       result.confidence[0] === 0 && result.confidence[centre] === 1 &&
-      off.deltaMean === 0 && meanR(on.composite) > meanR(off.composite) + 0.01,
-  lane: 'cpu', halfRes: [HW, HH], fullRes: [FULL_W, FULL_H],
+      off.deltaMean === 0 && meanR(on.composite) > meanR(off.composite) + 0.01 &&
+      probeMaxDiff < 1e-6,
+  lane: 'cpu', tier: 'Tier 1 CPU reference (Tier 2 compute / Tier 0 fragment fallback not run on this page — no silent degradation)',
+  halfRes: [HW, HH], fullRes: [FULL_W, FULL_H],
   deltaMean: on.deltaMean, deltaMax: on.deltaMax,
   offDeltaMean: off.deltaMean, hits: result.hits,
   onMeanR: meanR(on.composite), offMeanR: meanR(off.composite),
   borderConfidence: result.confidence[0],
   centreConfidence: result.confidence[centre],
+  probeBaseOk: probeMaxDiff < 1e-6, probeMaxDiff,
+  computeMs,
 };
 
 const canvas = document.getElementById('scene');
