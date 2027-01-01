@@ -563,7 +563,8 @@ export function ssaoCurve(occlusion) {
  *   - `gtaoDirections()`  — deterministic golden-angle azimuths
  *   - `gtaoHorizonAngle()` — max occluder ratio -> horizon angle
  *   - `gtaoOccluderRatio()` — height over occluder length
- *     (sin of elevation), with step-distance falloff
+ *     (sin of elevation), with step-distance falloff and a
+ *     world-space height bias gate (mirrors the shaders')
  *   - `gtaoStepDistance()` — jittered step distance per direction
  *   - `gtaoVisibility()`   — horizon angle -> per-direction visibility
  *   - `gtaoAmbient()`      — mean visibility over directions
@@ -648,16 +649,19 @@ export function gtaoHorizonAngle(ratios) {
  * falloff on the step distance (`stepDistance`, the jittered
  * step's distance along the slice; defaults to the tangent
  * distance when omitted). Zero when the occluder is behind
- * the surface point along the direction or at/below the
- * tangent plane. `normal` and `dir` are unit and orthogonal
- * (the slice basis).
+ * the surface point along the direction or rises no higher
+ * than `bias` above the tangent plane — the same world-space
+ * height gate the WGSL/GLSL passes apply (`height > ao.bias`
+ * / `height > uBias`), so the CPU reference predicts the
+ * shader's first accepted occluder, not just its ratio.
+ * `normal` and `dir` are unit and orthogonal (the slice basis).
  */
-export function gtaoOccluderRatio(occluder, normal, dir, radius = GTAO_RADIUS, stepDistance) {
+export function gtaoOccluderRatio(occluder, normal, dir, radius = GTAO_RADIUS, stepDistance, bias = GTAO_BIAS) {
     const tangentDist = occluder[0] * dir[0] + occluder[1] * dir[1] + occluder[2] * dir[2];
     if (tangentDist <= 1e-6)
         return 0;
     const height = occluder[0] * normal[0] + occluder[1] * normal[1] + occluder[2] * normal[2];
-    if (height <= 0)
+    if (height <= bias)
         return 0;
     const length = Math.hypot(occluder[0], occluder[1], occluder[2]);
     if (length <= 1e-6)
@@ -2070,7 +2074,10 @@ void main() {
   ambient = clamp(ambient, 0.0, 1.0);
   float factor = 1.0 - (1.0 - ambient * ambient) * uIntensity;
   if (uMode > 0.5) { fragColor = vec4(factor, 0.0, 0.0, 1.0); return; }
-  fragColor = vec4(color * factor, 1.0); }`;
+  // IGN dither, matching AO_WGSL (same constants / +/-0.5/255).
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  fragColor = vec4(color * factor + (ign - 0.5) / 255.0, 1.0); }`;
 /** WebGL2 half-res bilateral upsample (GLSL, #314): mirror of
  *  UPSAMPLE_WGSL.
  */
