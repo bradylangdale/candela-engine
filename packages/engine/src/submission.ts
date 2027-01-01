@@ -217,6 +217,14 @@ export interface SubmissionScene {
   clearColor?: readonly [number, number, number, number];
   /** Shading mode; `lit` when omitted. */
   shading?: SubmissionShading;
+  /**
+   * Scene-level tonemap flag (#356): bake the ACES + sRGB tail into
+   * the fragment output for modes that do not already carry one
+   * (`lit`, `unlit`, `sh2`, `ibl`, `combined`, `gi`). `pbr` (5) and
+   * `merged` (7) keep their built-in ACES regardless; the flag is
+   * ignored for them. False when omitted — linear output, as before.
+   */
+  tonemap?: boolean;
   /** Point light for `lit`/`gi` modes (shadow opt-in, #250). */
   light?: SubmissionLight;
   /** Ambient term for `lit` mode. */

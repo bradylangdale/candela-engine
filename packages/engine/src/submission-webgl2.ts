@@ -246,6 +246,7 @@ export class WebGL2Renderer implements EngineRenderer {
       "uAlphaCutoff",
       "uShadowParams",
       "uReceiveShadow",
+      "uTonemap",
     ])
       this.uniforms.set(name, gl.getUniformLocation(prog, name));
     for (let i = 0; i < 6; i++) {
@@ -783,6 +784,7 @@ void main() {
       gl.uniform1f(loc("uUseFace"), u[89]);
       gl.uniform4fv(loc("uShadowParams"), u.subarray(108, 112));
       gl.uniform1f(loc("uReceiveShadow"), u[106]);
+      gl.uniform1f(loc("uTonemap"), u[107]); // #356 scene-level tonemap flag
       if (scene.pbr && framePbr) {
         const pb = framePbr;
         for (let i = 0; i < 8; i++) {

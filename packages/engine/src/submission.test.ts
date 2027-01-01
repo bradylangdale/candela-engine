@@ -13,6 +13,7 @@ import {
   shadowCasters,
   shadowPlan,
 } from "./submission";
+import { GLSL_FRAG, WGSL } from "./submission-shaders";
 
 const scene = {
   meshes: [
@@ -32,6 +33,31 @@ describe("submission layer (#204)", () => {
     expect(u[52]).toBe(0); // sh[0].x
     expect(u[56]).toBe(3); // sh[1].x, vec4 stride
     expect(u[44]).toBe(1); // default colour
+  });
+
+  it("packs the scene-level tonemap flag (#356) at slot 107", () => {
+    const off = packSubmissionUniforms(scene, scene.meshes[0]!);
+    expect(off[107]).toBe(0); // omitted → linear output, as before
+    const on = packSubmissionUniforms(
+      { ...scene, tonemap: true },
+      scene.meshes[0]!,
+    );
+    expect(on[107]).toBe(1);
+    expect(on[35]).toBe(2); // flag never changes the shading mode
+    expect(on[106]).toBe(off[106]); // receiveShadow slot unmoved
+  });
+
+  it("both shader lanes gate a scene tonemap tail on the flag (#356)", () => {
+    expect(WGSL).toContain("tonemap: f32"); // WGSL struct field, slot 107
+    expect(WGSL).toContain("u.tonemap > 0.5");
+    expect(WGSL).toContain("let sceneTonemap");
+    expect(GLSL_FRAG).toContain("uniform float uTonemap;");
+    expect(GLSL_FRAG).toContain("uTonemap > 0.5");
+    expect(GLSL_FRAG).toContain("bool sceneTonemap");
+    // 5 `pbr` / 7 `merged` keep their baked ACES: flag ignored there.
+    expect(WGSL).toContain(
+      "!((u.mode > 4.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5))",
+    );
   });
 
   it("packs gi mode + probe-grid uniforms (#234)", () => {
