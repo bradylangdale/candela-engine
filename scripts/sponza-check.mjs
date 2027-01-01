@@ -52,7 +52,12 @@ try {
   // CI (Chrome 159 / SwiftShader Vulkan) cold-start exceeds 180s twice
   // on both heads of #400; locally the report lands in ~100ms. 300s
   // gives the runner headroom without changing any assertion.
-  await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 300000 });
+  // Interval polling, not the default rAF poller: on SwiftShader the
+  // proof legs starve rAF for minutes and the RAF poller dies with a
+  // generic "Waiting failed" ~184s in (f6f5442 webgpu-vulkan), well
+  // before the 300s timeout. Polling on a timer survives a busy main
+  // thread; timeout and assertions unchanged.
+  await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 300000, polling: 1000 });
   const report = await page.evaluate(() => window.__sponzaReport ?? null);
   record.report = report;
   record.errors.push(...errors);
