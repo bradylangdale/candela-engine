@@ -346,6 +346,7 @@ export interface OctaHitShading {
   albedo: readonly [number, number, number];
   emissive?: readonly [number, number, number];
 }
+/** Callback returning hit shading (albedo + optional emissive) for a traced hit. */
 export type OctaHitShadingFn = (
   hitPoint: Vec3,
   dir: Vec3,
