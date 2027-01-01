@@ -1094,9 +1094,7 @@ describe("buildDagSimplified", () => {
 // at the origin and one unnamed primitive on a translated node.
 // ---------------------------------------------------------------------------
 
-function quadGltf(): string {
-  // One buffer: quad A positions (4 verts, float32) + indices (uint16),
-  // then quad B positions + indices, all in one data-URI buffer.
+function quadPayload(): ArrayBuffer {
   const pack = (fn: (buf: ArrayBuffer) => void) => {
     const buf = new ArrayBuffer(1024);
     fn(buf);
@@ -1108,13 +1106,16 @@ function quadGltf(): string {
   ];
   const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
   // Layout: [posA 48B][idxA 12B][posB 48B][idxB 12B]
-  const buf = pack((b) => {
+  return pack((b) => {
     new Float32Array(b, 0, 12).set(quadVerts[0]!);
     new Uint16Array(b, 48, 6).set(indices);
     new Float32Array(b, 60, 12).set(quadVerts[1]!);
     new Uint16Array(b, 108, 6).set(indices);
   });
-  const b64 = Buffer.from(buf).toString("base64");
+}
+
+function quadGltfWithUri(uri: string): string {
+  const buf = quadPayload();
   const doc = {
     asset: { version: "2.0" },
     scene: 0,
@@ -1129,9 +1130,7 @@ function quadGltf(): string {
       },
     ],
     materials: [{ name: "brick" }],
-    buffers: [
-      { byteLength: 120, uri: `data:application/octet-stream;base64,${b64}` },
-    ],
+    buffers: [{ byteLength: 120, uri }],
     bufferViews: [
       { buffer: 0, byteOffset: 0, byteLength: 48 },
       { buffer: 0, byteOffset: 48, byteLength: 12 },
@@ -1146,6 +1145,11 @@ function quadGltf(): string {
     ],
   };
   return JSON.stringify(doc);
+}
+
+function quadGltf(): string {
+  const b64 = Buffer.from(quadPayload()).toString("base64");
+  return quadGltfWithUri(`data:application/octet-stream;base64,${b64}`);
 }
 
 describe("buildPagedAssetFromGltf", () => {
@@ -1188,6 +1192,30 @@ describe("buildPagedAssetFromGltf", () => {
     const a = buildPagedAssetFromGltf(quadGltf());
     const b = buildPagedAssetFromGltf(quadGltf());
     expect(JSON.stringify(b.asset)).toBe(JSON.stringify(a.asset));
+  });
+
+  it("builds from an external .bin buffer supplied as a sliced ArrayBuffer", () => {
+    // Mirrors scripts/cluster-builder.mjs: readFileSync gives a Buffer
+    // view onto a shared pool; the script passes
+    // raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength).
+    // Passing the Buffer itself used to throw `First argument to
+    // DataView constructor must be an ArrayBuffer` at gltf.ts:444.
+    const payload = quadPayload();
+    const pool = Buffer.alloc(8192);
+    const offset = 12;
+    pool.set(new Uint8Array(payload.slice(0, 120)), offset);
+    const raw = pool.subarray(offset, offset + 120);
+    const external: Record<number, ArrayBuffer> = {
+      0: raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength),
+    };
+    const { asset, report } = buildPagedAssetFromGltf(
+      quadGltfWithUri("scene.bin"),
+      external,
+    );
+    expect(report.primitives).toBe(2);
+    expect(report.triangleTotal).toBe(4);
+    expect(asset.header.meshletCount).toBe(2);
+    expect(parsePagedAsset(JSON.stringify(asset))).toEqual(asset);
   });
 
   it("rejects a scene with no primitives", () => {

@@ -140,7 +140,16 @@ for (let i = 0; i < (doc.buffers?.length ?? 0); i++) {
       console.error(`cluster-builder: buffer ${i} not found: ${p}`);
       process.exit(2);
     }
-    externalBuffers[i] = readFileSync(p);
+    // readFileSync returns a Buffer (a Uint8Array view onto a shared
+    // pool) — resolveBuffers expects an ArrayBuffer, so slice out
+    // exactly this file's bytes; passing the Buffer itself throws
+    // `First argument to DataView constructor must be an ArrayBuffer`
+    // at gltf.ts (new DataView(view)).
+    const raw = readFileSync(p);
+    externalBuffers[i] = raw.buffer.slice(
+      raw.byteOffset,
+      raw.byteOffset + raw.byteLength,
+    );
   }
 }
 
