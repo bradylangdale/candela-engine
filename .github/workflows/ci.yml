@@ -753,6 +753,10 @@ jobs:
       # depth/normals, emissive panel slides in geometry + feedback,
       # camera-turn fade); shots land in evidence/ (not committed).
       - run: node scripts/ssgi-cornell-check.mjs --out ssgi-cornell-check.json
+      # #414: SSGI fragment pass in submission — WebGL2 lane
+      # bleed gate (off baseline, on delta, intensity-0 negative
+      # control). Same puppeteer-core + Chrome driver as above.
+      - run: node scripts/ssgi-fragment-check.mjs --api webgl2 --out ssgi-fragment-check.json
 
   docs:
     runs-on: ubuntu-latest

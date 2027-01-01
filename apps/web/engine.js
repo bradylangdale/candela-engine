@@ -3525,8 +3525,10 @@ fn reconstruct(uv: vec2f) -> vec3f {
   let history = textureSampleLevel(historyTex, historySampler, uv, 0).rgb;
   gi = mix(gi, history, ssgi.temporal);
   return vec4f(gi, 1.0); }`;
-/** WebGPU SSGI composite (WGSL, #414): scene colour + GI buffer
- *  (bilinear upsample when the GI buffer is half-res). */
+/**
+ * WebGPU SSGI composite (WGSL, #414): scene colour + GI buffer
+ * (bilinear upsample when the GI buffer is half-res).
+ */
 export const SSGI_COMPOSITE_WGSL = /* wgsl */ `
 struct CompUniforms { resolution: vec2f, pad: vec2f }
 @group(0) @binding(0) var<uniform> comp: CompUniforms;
@@ -4147,8 +4149,10 @@ void main() {
   vec3 gi = gathered / 16.0 * uIntensity * albedo * edge;
   gi = mix(gi, texture(uHistoryTex, uv).rgb, uTemporal);
   fragColor = vec4(gi, 1.0); }`;
-/** WebGL2 SSGI composite (GLSL, #414): mirror of
- *  SSGI_COMPOSITE_WGSL. */
+/**
+ * WebGL2 SSGI composite (GLSL, #414): mirror of
+ * SSGI_COMPOSITE_WGSL.
+ */
 export const SSGI_COMPOSITE_FRAG = `#version 300 es
 precision highp float;
 uniform vec2 uResolution;
