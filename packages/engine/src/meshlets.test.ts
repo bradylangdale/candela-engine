@@ -1139,23 +1139,17 @@ describe("buildDagSimplified", () => {
     // geometry the plan must draw fewer triangles than the source.
     const view = mat4Translation([0, 0, -10]);
     const proj = mat4Perspective(Math.PI / 3, 1, 0.1, 100);
-    const cut = selectCut(
-      nodes,
-      frustumFromMatrix(mat4Multiply(proj, view)),
-      {
-        cameraPosition: [0, 0, 10],
-        fovY: Math.PI / 3,
-        viewportHeight: 480,
-        errorThresholdPx: 1e9,
-      },
-    );
+    const cut = selectCut(nodes, frustumFromMatrix(mat4Multiply(proj, view)), {
+      cameraPosition: [0, 0, 10],
+      fovY: Math.PI / 3,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+    });
     expect(cut).toHaveLength(1);
     const plan = planDrawBatches(nodes, cut, meshlets);
     expect(plan.sourceTriangles).toBe(TRI_COUNT(6, 6));
     expect(plan.drawnTriangles).toBeLessThan(plan.sourceTriangles);
-    expect(plan.drawnTriangles).toBe(
-      cut[0]!.simplifiedIndices!.length / 3,
-    );
+    expect(plan.drawnTriangles).toBe(cut[0]!.simplifiedIndices!.length / 3);
     // Covered leaves are still the whole partition.
     expect(plan.coveredLeafCount).toBe(plan.leafCount);
   });
