@@ -62,6 +62,7 @@ const params = new URLSearchParams(location.search);
 const api = params.get('api') ?? 'auto';
 const ASSET = params.get('asset') ?? 'sponza/sponza-derivative.gltf';
 if (params.get('ao') === 'off') document.querySelector('#aoToggle').checked = false;
+if (params.get('cluster') === 'on') document.querySelector('#clusterToggle').checked = true;
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const stage = (name, pct) => { statusEl.textContent = `Stage: ${name}`; bar.value = pct; };
 
@@ -194,6 +195,20 @@ async function main() {
     return meshes;
   };
   const meshes = await meshBuild();
+  // #428 evidence counters: what actually reached submission.
+  window.__sponzaMaterials = {
+    primitives: meshes.length,
+    blend: meshes.filter((m) => m.material.alphaMode === 'BLEND').length,
+    mask: meshes.filter((m) => m.material.alphaMode === 'MASK').length,
+    doubleSided: meshes.filter((m) => m.material.doubleSided).length,
+    baseColor: meshes.filter((m) => m.material.textures.baseColor).length,
+    normal: meshes.filter((m) => m.material.textures.normal).length,
+    metallicRoughness: meshes.filter((m) => m.material.textures.metallicRoughness).length,
+    tangents: meshes.filter((m) => m.geometry.tangents?.length).length,
+    anisotropy: meshes.find((m) => m.material.textures.baseColor)?.material.textures.baseColor.sampler.anisotropy ?? null,
+    textureFailures,
+  };
+  log('MATERIALS_JSON: ' + JSON.stringify(window.__sponzaMaterials));
   // #388 leg 2 — cluster toggle proof: publish plan numbers (not a
   // recompute) from clusterToggleProof on the default hall camera.
   // Off = whole-primitive draw, on = DAG cut; both lanes planned
@@ -230,6 +245,7 @@ async function main() {
     const positions = [];
     const worldNormals = [];
     const worldUvs = [];
+    const worldTangents = []; // #428: vec4 per vertex, w = handedness
     const groupByMaterial = new Map();
     const materialPrim = new Map();
     for (const prim of scene.meshes) {
@@ -248,6 +264,10 @@ async function main() {
         const len = Math.hypot(d[0], d[1], d[2]) || 1;
         worldNormals.push([d[0] / len, d[1] / len, d[2] / len]);
         worldUvs.push(uvs[vi * 2], uvs[vi * 2 + 1]);
+        const tg = prim.tangents;
+        const td = tg ? transformDirection(prim.worldMatrix, [tg[vi * 4], tg[vi * 4 + 1], tg[vi * 4 + 2]]) : [1, 0, 0];
+        const tl = Math.hypot(td[0], td[1], td[2]) || 1;
+        worldTangents.push(td[0] / tl, td[1] / tl, td[2] / tl, tg ? tg[vi * 4 + 3] : 1);
       }
       const remapped = indices.map((idx) => offset + idx);
       const existing = groupByMaterial.get(materialId);
@@ -265,7 +285,7 @@ async function main() {
       frustumFromMatrix(vp0),
       { cameraPosition: eye0, fovY: Math.PI / 3, viewportHeight: canvas.height, errorThresholdPx: 2, multiDraw: multiDrawAvailable });
     // Store scene inputs for camera-move re-cuts (#404 leg 2).
-    clusterSceneInputs = { positions, worldNormals, worldUvs, groups: [...groupByMaterial.values()], materialPrim };
+    clusterSceneInputs = { positions, worldNormals, worldUvs, worldTangents, groups: [...groupByMaterial.values()], materialPrim };
     renderClusterCounters(proof, document.querySelector('#clusterToggle').checked);
     document.querySelector('#clusterToggle').addEventListener('change', (e) => {
       if (currentClusterProof) renderClusterCounters(currentClusterProof, e.target.checked);
@@ -294,16 +314,15 @@ async function main() {
         data[o + 3] = worldNormals[v][0]; data[o + 4] = worldNormals[v][1]; data[o + 5] = worldNormals[v][2];
         data[o + 6] = 1; data[o + 7] = 1; data[o + 8] = 1;
       }
-      // #428: same material passthrough as the per-primitive path.
-      // Tangents are not carried through the cut yet (proof buffers
-      // are position/normal/uv only) — shader falls back to a
-      // perpendicular TBN; attribute-aware simplify leg owns that.
+      // #428: same material passthrough as the per-primitive path,
+      // tangents carried through the cut (world-space vec4 buffer
+      // shared by every material mesh, like uvs).
       const material = await buildMaterial(prim);
-      cutMeshes.push({ geometry: { data, indices: new Uint32Array(list.indices), uvs: new Float32Array(worldUvs) }, material });
+      cutMeshes.push({ geometry: { data, indices: new Uint32Array(list.indices), uvs: new Float32Array(worldUvs), tangents: new Float32Array(worldTangents) }, material });
       cutDrawn += list.indices.length / 3;
     }
     clusterCutMeshes = cutMeshes;
-    window.__sponzaClusterCut = { meshes: cutMeshes.length, drawnTriangles: cutDrawn, sourceTriangles: cutProof.sourceTriangles, onDrawn: cutProof.onDrawn };
+    window.__sponzaClusterCut = { meshes: cutMeshes.length, drawnTriangles: cutDrawn, sourceTriangles: cutProof.sourceTriangles, onDrawn: cutProof.onDrawn, tangentsPerVertex: worldTangents.length / Math.max(positions.length, 1), cutMeshesWithTangents: cutMeshes.filter((m) => m.geometry.tangents?.length === positions.length * 4).length };
     log(`CLUSTER_SUBMISSION: ${JSON.stringify(window.__sponzaClusterCut)}`);
     };
     await applyClusterCut(proof);
@@ -392,6 +411,10 @@ async function main() {
 
   // --- camera (orbit presets) ---
   let az = 0.6, polar = 1.1, dist = 26;
+  // ?cam=az,polar,dist — interior hallway evidence camera (#428:
+  // az 0, polar 1.35, dist 9); presets sit outside the hall walls.
+  const camParam = params.get('cam')?.split(',').map(Number);
+  if (camParam?.length === 3 && camParam.every(Number.isFinite)) [az, polar, dist] = camParam;
   const target = [0, 2.5, 0];
   const eyeFrom = () => {
     const t = polar, s = Math.sin(t), c = Math.cos(t);
