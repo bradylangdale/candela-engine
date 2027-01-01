@@ -1077,7 +1077,10 @@ void main() {
   ambient = clamp(ambient, 0.0, 1.0);
   float factor = 1.0 - (1.0 - ambient * ambient) * uIntensity;
   if (uMode > 0.5) { fragColor = vec4(factor, 0.0, 0.0, 1.0); return; }
-  fragColor = vec4(color * factor, 1.0); }`;
+  // IGN dither, matching AO_WGSL (same constants / +/-0.5/255).
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  fragColor = vec4(color * factor + (ign - 0.5) / 255.0, 1.0); }`;
 
 /** WebGL2 half-res bilateral upsample (GLSL, #314): mirror of
  *  UPSAMPLE_WGSL.
