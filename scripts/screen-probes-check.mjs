@@ -20,12 +20,13 @@ const base = served.base;
 async function loadEntry(browser, url, timeout = timeoutMs) {
   const page = await browser.newPage();
   const pageErrors = collectPageErrors(page);
-  const entry = { ok: false, failures: [], candela: null, screenProbes: null, meanRGB: null };
+  const entry = { ok: false, failures: [], candela: null, screenProbes: null, glossy: null, meanRGB: null };
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForFunction((n) => (window.__candelaFrame ?? 0) >= n || Boolean(window.__candela?.initError), { timeout }, minFrames);
     entry.candela = await page.evaluate(() => window.__candela);
     entry.screenProbes = await page.evaluate(() => window.__candelaScreenProbes ?? null);
+    entry.glossy = await page.evaluate(() => window.__candelaGlossy ?? null);
     const L = entry.candela || {};
     if (L.initError) entry.failures.push(`initError: ${L.glError ?? '?'}`);
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
@@ -61,13 +62,30 @@ async function loadEntry(browser, url, timeout = timeoutMs) {
 }
 
 const webgl2 = await puppeteer.launch(launchOptions('webgl2'));
-let on, off, flat;
+let on, off, flat, glossySharp, glossyRough, glossyOff;
 try {
   on = await loadEntry(webgl2, `${base}/apps/web/screen-probes-demo.html?sample=1`);
   off = await loadEntry(webgl2, `${base}/apps/web/screen-probes-demo.html?probes=off&sample=1`);
   flat = await loadEntry(webgl2, `${base}/apps/web/screen-probes-demo.html?sky=flat&sample=1`);
+  glossySharp = await loadEntry(webgl2, `${base}/apps/web/screen-probes-demo.html?glossy=on&rough=0.1&sample=1`);
+  glossyRough = await loadEntry(webgl2, `${base}/apps/web/screen-probes-demo.html?glossy=on&rough=0.9&sample=1`);
+  glossyOff = await loadEntry(webgl2, `${base}/apps/web/screen-probes-demo.html?glossy=on&rough=0.1&probes=off&sample=1`);
 } finally { await webgl2.close(); }
 const lumOf = (e) => e?.meanRGB ? (e.meanRGB[0] + e.meanRGB[1] + e.meanRGB[2]) / 3 : 0;
+// Glossy/SSR mip leg (#402): glossy rough 0.1 (sharp mip) vs rough
+// 0.9 (blurred mip) on the same camera, and glossy vs probes=off
+// (unlit — highlight only with probes on). WebGL2 lane only; the
+// ibl chain is lane-shared, WebGPU parity rides the probes legs.
+const glossyMipOk = (e) => e?.glossy?.mipLevels >= 2 && e?.glossy?.glossy === true && e?.candela?.mipLevels >= 2;
+for (const [name, e] of [['sharp', glossySharp], ['rough', glossyRough]]) {
+  if (e && !glossyMipOk(e)) { e.failures.push(`glossy mipLevels=${e.glossy?.mipLevels ?? '?'} (need >= 2, glossy=true)`); e.ok = false; }
+}
+const glossyLumDelta = Math.abs(lumOf(glossySharp) - lumOf(glossyRough));
+const glossyProbeDelta = Math.abs(lumOf(glossySharp) - lumOf(glossyOff));
+const glossyOk = glossyLumDelta >= 5 && glossyProbeDelta >= 5 && glossySharp?.ok && glossyRough?.ok && glossyOff?.ok;
+console.log(`glossy rough 0.1 vs 0.9 centre-lum delta: ${glossyLumDelta.toFixed(1)} (need >= 5) ${glossyLumDelta >= 5 ? 'PASS' : 'FAIL'}`);
+console.log(`glossy vs probes=off centre-lum delta: ${glossyProbeDelta.toFixed(1)} (need >= 5) ${glossyProbeDelta >= 5 ? 'PASS' : 'FAIL'}`);
+const glossyRec = { sharp: glossySharp, rough: glossyRough, probesOff: glossyOff, mipDelta: +glossyLumDelta.toFixed(1), probeDelta: +glossyProbeDelta.toFixed(1), ok: Boolean(glossyOk) };
 const delta = Math.abs(lumOf(on) - lumOf(off));
 const deltaOk = delta >= 5;
 console.log(`probes on/off centre-lum delta: ${delta.toFixed(1)} (need >= 5) ${deltaOk ? 'PASS' : 'FAIL'}`);
@@ -91,7 +109,7 @@ const webgpuDelta = Math.abs(lumOf(wgpOn) - lumOf(wgpOff));
 const webgpuDeltaOk = webgpuDelta >= 5;
 console.log(`WebGPU probes on/off centre-lum delta: ${webgpuDelta.toFixed(1)} (need >= 5) ${webgpuDeltaOk ? 'PASS' : 'FAIL'}`);
 const webgpuRec = { on: wgpOn, off: wgpOff, delta: +webgpuDelta.toFixed(1), deltaOk: webgpuDeltaOk, ok: wgpOn.ok && wgpOff.ok && webgpuDeltaOk };
-const record = { when: new Date().toISOString(), url: `${base}/apps/web/screen-probes-demo.html`, webgl2: wg, webgpu: webgpuRec, flatSky: flat, ok: wg.ok && webgpuRec.ok && flat.ok };
+const record = { when: new Date().toISOString(), url: `${base}/apps/web/screen-probes-demo.html`, webgl2: wg, webgpu: webgpuRec, flatSky: flat, glossy: glossyRec, ok: wg.ok && webgpuRec.ok && flat.ok && glossyRec.ok };
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record, null, 2));
 process.exit(record.ok ? 0 : 1);
