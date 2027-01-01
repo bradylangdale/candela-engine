@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildOctahedralRayResults,
   OCTA_BINS,
   OCTA_MAX_PROBES,
+  OCTA_RAY_RESULT_FLOATS,
   OCTA_RAYS_PER_PROBE,
   OCTA_UPDATE_MAX,
   OCTA_UPDATE_MIN,
@@ -14,6 +16,7 @@ import {
   octahedralComputeDispatch,
   octahedralProbeUpdateWgsl,
   octaWithinBudget,
+  reduceOctahedralRayResults,
   retraceOctahedralProbe,
   updateOctahedralBatch,
 } from "./octa";
@@ -418,5 +421,107 @@ describe("#318 GPU compute probe update (slice 5)", () => {
     expect(src).toContain("v = (1.0 - abs(px)) * (py < 0.0 ? -1.0 : 1.0);");
     expect(src).not.toContain("sign(px)");
     expect(src).not.toContain("sign(py)");
+  });
+});
+
+describe("#318 GPU probe update (slice 6): packed ray results + reduction", () => {
+  const unitBox: SDFInstance = {
+    name: "unit",
+    box: { center: [0, 0, 0], halfExtents: [1, 1, 1] },
+    offset: [0, 0, 0],
+  };
+  const field = bakeSDF([unitBox], { min: [-4, -4, -4], max: [4, 4, 4] }, 16);
+  const sky = (dir: readonly [number, number, number]) =>
+    dir[2] > 0 ? ([0, 0.2, 1] as const) : ([0.3, 0.3, 0.3] as const);
+  const positions: Array<readonly [number, number, number]> = [
+    [3, 0, 0],
+    [3, 0, 0],
+    [3, 0, 0],
+  ];
+
+  it("packs batch-ordered RayResults matching the WGSL struct (cursor≠0)", () => {
+    const packed = buildOctahedralRayResults([1, 2], positions, field, sky, {
+      maxDist: 4,
+      rays: 128,
+    });
+    expect(packed.length).toBe(2 * 128 * OCTA_RAY_RESULT_FLOATS);
+    expect(packed.length / OCTA_RAY_RESULT_FLOATS).toBe(
+      octahedralComputeDispatch([1, 2]).totalRays,
+    );
+    let misses = 0;
+    for (let i = 0; i < packed.length; i += OCTA_RAY_RESULT_FLOATS) {
+      expect(packed[i + 7]).toBe(0); // pad
+      const len = Math.hypot(
+        packed[i] ?? 0,
+        packed[i + 1] ?? 0,
+        packed[i + 2] ?? 0,
+      );
+      expect(Math.abs(len - 1)).toBeLessThan(1e-6);
+      if ((packed[i + 3] ?? 0) < 0) misses++;
+    }
+    // Origin 3 units out, maxDist 4: some directions miss the box.
+    expect(misses).toBeGreaterThan(0);
+  });
+
+  it("reduction matches retraceOctahedralProbe exactly and leaves non-batch probes stale", () => {
+    const cache = new OctahedralCache(3);
+    const packed = buildOctahedralRayResults([1, 2], positions, field, sky, {
+      maxDist: 4,
+      rays: 128,
+    });
+    const reduced = reduceOctahedralRayResults(cache, [1, 2], packed, {
+      maxDist: 4,
+      rays: 128,
+    });
+    expect(reduced).toBe(2 * 128);
+    const reference = new OctahedralCache(3);
+    retraceOctahedralProbe(reference, 1, [3, 0, 0], field, sky, {
+      maxDist: 4,
+      rays: 128,
+    });
+    expect(cache.sample(1, [0, 0, 1], 0.5)).toEqual(
+      reference.sample(1, [0, 0, 1], 0.5),
+    );
+    expect(cache.sample(1, [0, 0, -1], 0.5)).toEqual(
+      reference.sample(1, [0, 0, -1], 0.5),
+    );
+    // Hysteresis: probe 0 was not in the batch — still black/unwritten.
+    expect(cache.sample(0, [0, 0, 1], 0.5)).toEqual([0, 0, 0]);
+    expect(cache.sample(1, [0, 0, 1], 0.5)[2]).toBeGreaterThan(0);
+  });
+
+  it("validates batch, rays, buffer length and positions", () => {
+    expect(() =>
+      buildOctahedralRayResults([], positions, field, sky, { maxDist: 4 }),
+    ).toThrow(/non-empty/);
+    expect(() =>
+      buildOctahedralRayResults([1, 1], positions, field, sky, {
+        maxDist: 4,
+      }),
+    ).toThrow(/duplicate/);
+    expect(() =>
+      buildOctahedralRayResults([0], positions, field, sky, {
+        maxDist: 4,
+        rays: 1,
+      }),
+    ).toThrow(/integer >= 2/);
+    expect(() =>
+      buildOctahedralRayResults([0], [[Number.NaN, 0, 0]], field, sky, {
+        maxDist: 4,
+      }),
+    ).toThrow(/position/);
+    const cache = new OctahedralCache(3);
+    expect(() =>
+      reduceOctahedralRayResults(cache, [1], new Float32Array(8), {
+        maxDist: 4,
+        rays: 128,
+      }),
+    ).toThrow(/packed length/);
+    expect(() =>
+      reduceOctahedralRayResults(cache, [1, 1], new Float32Array(32), {
+        maxDist: 4,
+        rays: 2,
+      }),
+    ).toThrow(/duplicate/);
   });
 });
