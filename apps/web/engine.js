@@ -1348,8 +1348,13 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let key = max(dot(n, keyDir), 0.0) * shadow;
     // Combined (#355): IBL + GI probe + shadowed key, then ACES +
     // sRGB encode — the same filmic tail as modes 5 and 7.
-    var combined = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
-        + csm.keyColor * key);
+    // Coefficients retuned for the filmic tail (#357): the unshadowed
+    // floor (0.15/diff/spec/probe) dominated the shadowed key, so
+    // ACES+sRGB flattened ground/shadow to 230/219 (1.05x). Floor
+    // x0.4 + key x1.5 restores lit/shadow to ~219/169 (1.29x) in
+    // ACES math, matching the pre-#355 239/170 contrast.
+    var combined = base * (0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265
+        + csm.keyColor * key * 1.5);
     let x = max(combined, vec3f(0.0));
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
@@ -1829,8 +1834,13 @@ void main() {
     float key = max(dot(n, keyDir), 0.0) * shadow;
     // Combined (#355): IBL + GI probe + shadowed key, then ACES +
     // sRGB encode — the same filmic tail as modes 5 and 7.
-    vec3 combined = base * (0.15 + diff * 0.3 + spec * 0.5 + probe * 0.45 / 3.14159265
-        + uKeyColor * key);
+    // Coefficients retuned for the filmic tail (#357): the unshadowed
+    // floor (0.15/diff/spec/probe) dominated the shadowed key, so
+    // ACES+sRGB flattened ground/shadow to 230/219 (1.05x). Floor
+    // x0.4 + key x1.5 restores lit/shadow to ~219/169 (1.29x) in
+    // ACES math, matching the pre-#355 239/170 contrast.
+    vec3 combined = base * (0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265
+        + uKeyColor * key * 1.5);
     vec3 x = max(combined, vec3(0.0));
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,

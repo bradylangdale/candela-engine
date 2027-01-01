@@ -609,9 +609,14 @@ describe("unified shading composition (#355)", () => {
     const wgsl = modeBlock(WGSL, "u.mode > 3.5 && u.mode < 4.5");
     expect(wgsl).toContain("2.51 * x + 0.03");
     expect(wgsl).toContain("pow(aces, vec3f(1.0 / 2.4))");
+    // #357 filmic retune: unshadowed floor x0.4, key x1.5.
+    expect(wgsl).toContain("0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265");
+    expect(wgsl).toContain("csm.keyColor * key * 1.5");
     const glsl = modeBlock(GLSL_FRAG, "uMode > 3.5 && uMode < 4.5");
     expect(glsl).toContain("2.51 * x + 0.03");
     expect(glsl).toContain("step(0.0031308, aces)");
+    expect(glsl).toContain("0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265");
+    expect(glsl).toContain("uKeyColor * key * 1.5");
   });
 
   it("no mode still claims the deferred env term", () => {
