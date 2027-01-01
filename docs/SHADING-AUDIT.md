@@ -26,9 +26,9 @@ per feature — direct + shadow + GI + IBL + tonemap must compose.
 |---|---|---|---|---|---|---|
 | `lit` | point light, Blinn spec | cube point shadow (#250) | — | — | — | shared tail |
 | `unlit` | — | — | — | — | — | shared tail (fallthrough: base only) |
-| `sh2` | ambient floor only | — | SH2 probe grid, Chebyshev-weighted | — | — | shared tail |
+| `sh2` | ambient floor only | — | SH2 coefficients via `shIrradiance` (`u.sh` basis dot, `submission-shaders.ts:438-439` WGSL / `:989` GLSL) — no visibility weighting | — | — | shared tail |
 | `ibl` | ambient floor only | — | — | env diffuse + specular prefiltered | — | shared tail |
-| `combined` | CSM key light | CSM cascade shadow | SH2 probe term | env diffuse + specular | — | shared tail |
+| `combined` | CSM key light | CSM cascade shadow | SH2 coefficients via `shIrradiance` (plain basis dot, `:328` WGSL) | env diffuse + specular (`envTex` sample, `:325-328`) | — | shared tail |
 | `pbr` | point light (metal/rough aware) | CSM cascade shadow | — | — | ACES + sRGB OETF | textured emissive map |
 | `gi` | point light | cube point shadow on direct term only | probe-grid irradiance (unshadowed) | — | — | shared tail |
 | `merged` | CSM key + point light | CSM cascade on direct term only | probe-grid GI (unshadowed) | — (env/fill deferred, stated in #262) | ACES + sRGB OETF | textured emissive map |
@@ -57,12 +57,32 @@ Shared tail (all modes): IGN dither ±0.5/255 and emissive add
    mode switch for every mode except `pbr` (5) / `merged` (7), which
    keep their baked ACES. Emissive stays additive after the tail.
    `lit`, `gi`, `combined`, `ibl`, `sh2`, `unlit` now gain ACES
-   on demand without changing the shading mode.
-4. **Sky-on-miss / directional in GI** (#319 acceptance) is present in
-   the probe re-trace path (#350 dispatch/WGSL, #348/#344 planner),
-   not in any shading mode yet — the GI shader samples baked probe
-   radiance only. Sky/directional relight must land as a probe-update
-   change, not a new shading mode.
+   on demand without changing the shading mode. Demo status
+   (verified against `apps/web/*.html`, 2026-12-31): ACES is
+   exercised today only through the baked tails — `pbr` demos
+   (`demo.html`, `alpha-demo.html`, `texture-demo.html`) and
+   `merged` demos (`merged-demo.html`, `sponza-demo.html`).
+   No demo sets the scene-level `tonemap` flag (`grep -E
+   'tonemap\s*:' apps/web/*.html` = no hits; the two `tonemap`
+   mentions in demo/sponza HTML are prose comments), so no
+   `lit`/`gi`/`combined`/`ibl`/`sh2`/`unlit` demo exercises
+   ACES today.
+4. **Sky-on-miss / directional in GI** (#319 acceptance): on
+   `m7-dev` the sky/env term lives in `pbr` only — the env/fill
+   term (`pbr.envRadiance` + `pbr.fillColor`, `submission-shaders.ts:308-315`
+   WGSL / `:895` GLSL). `merged` has no env/fill term yet
+   (`:361-365`, "no env/fill term — deferred"); PR #357
+   (head `414a1f4`, unmerged) adds it to `merged` via the same
+   `pbr.envRadiance` pack and adds the ACES tail to `combined`
+   (whose env diffuse/spec already sample `envTex` at `:325-328`).
+   Sky/directional in GI proper is present in the probe
+   re-trace path (#350 dispatch/WGSL, #348/#344 planner), not
+   in any shading mode yet — `giIrradiance` (`:117-195` WGSL /
+   `:648` GLSL) samples baked probe radiance, and its
+   Chebyshev visibility weighting (`:162-168`) is probe-grid
+   interpolation, not the `sh2`/`combined` `shIrradiance`
+   basis dot. Sky/directional relight must land as a
+   probe-update change, not a new shading mode.
 
 ## What this audit does not claim
 
