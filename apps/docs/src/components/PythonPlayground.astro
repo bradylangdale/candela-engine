@@ -232,8 +232,16 @@ const highlighted = highlightCode(code, 'python');
     async function boot() {
       statusEl.textContent = 'loading Python (Pyodide)…';
       const engine = await loadEngine();
+      // Landing embeds default to WebGL2 (widest browser support on
+      // the production landing page); landing-check exercises the
+      // WebGPU lane by loading with ?api=webgpu, and ?api=auto lets
+      // the engine pick. See scripts/landing-check.mjs (#395).
+      const landingApi = () => {
+        const api = new URLSearchParams(location.search).get('api');
+        return api === 'auto' ? undefined : (api || 'webgl2');
+      };
       const renderer = await engine.createEngineRenderer(
-        canvas, { api: 'webgl2' });
+        canvas, { api: landingApi() });
       const boxGeometry = albedoCube(engine);
       const ground = engine.groundGeometry();
       const sceneGI = makeSceneGI(engine,
