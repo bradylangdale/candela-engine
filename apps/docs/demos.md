@@ -12,6 +12,8 @@ they prove the platform underneath the engine and stay raw by design.
 | Demo | What it proves | Issue |
 |---|---|---|
 | [Sponza: dynamic GI + physics](../demos/sponza/index.html) | Intel Sponza CC-BY derivative on the engine submission layer: dynamic GI from the shared proxy set, physics crates + joint contraption, GI/shadow/light controls; asset staged from the pinned `sponza-derivative-v1` release at build time | #265, #302 |
+| [Merged shading proof](../demos/merged/index.html) | 8-cell toggle matrix (GI x shadow/key x albedo) on both lanes, asserted by `scripts/merged-check.mjs` | #262 |
+| [Texture submission proof](../demos/texture/index.html) | Checker baseColor reads differently on opposite squares plus a spread of presented colours on both lanes, asserted by `scripts/texture-check.mjs` | #260 |
 | [Cornell Box GI](../demos/cornell-box/index.html) | Real-time GI: red/green colour bleeding relit every frame under an auto-orbiting dynamic light (cached-hit SH2 probes); light position/colour/intensity controls, GI + shadows on/off toggles, frame/GI ms readout | #234, #241, #250 |
 | [Tumbling Box Playground](../demos/tumbling-box/index.html) | Tilted box tumbles and settles on the real engine + Rapier; drop/spin/gravity sliders, revolute/spring/rope joints; point-light cube shadows track the box + orbiting light | #229, #250 |
 | [M5 dynamic lighting + Python](../demos/m5/index.html) | Editable Python script with Run/Re-run: drop physics boxes, orbit the light from Python; boxes cast point-light cube shadows | #202, #250 |
