@@ -2959,11 +2959,16 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   // alpha texel k = visibility moment k (0..5 axis-bin mean
   // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
   // alpha < 0 = no visibility data, weight 1.
-  let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
+  // #425 anti-tiling (mirrors sampleGIProbeGrid): normal-biased
+  // sample point (0.25 x min spacing) + smoothstep fractions.
+  let n = normalize(nIn);
+  let samplePos = worldPos + n * 0.25
+    * min(u.giSpacing.x, min(u.giSpacing.y, u.giSpacing.z));
+  let g = clamp((samplePos - u.giOrigin) / u.giSpacing,
     vec3f(0.0), u.giDims - vec3f(1.0));
   let base = min(floor(g), u.giDims - vec3f(2.0));
-  let frac = g - base;
-  let n = normalize(nIn);
+  let f0 = g - base;
+  let frac = f0 * f0 * (vec3f(3.0) - 2.0 * f0);
   let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
     0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
     2.31765*n.z*n.x, 2.31765*n.y*n.z, 0.15769568*(3.0*n.z*n.z - 1.0));
@@ -2982,7 +2987,7 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
             + i32(u.giDims.y) * (i32(base.z) + cz));
         let probePos = u.giOrigin
           + (base + vec3f(f32(cx), f32(cy), f32(cz))) * u.giSpacing;
-        let toPoint = worldPos - probePos;
+        let toPoint = samplePos - probePos;
         let dist = length(toPoint);
         let dir = toPoint / max(dist, 0.0001);
         let ad = abs(dir);
@@ -3514,11 +3519,16 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   // Alpha texel k = visibility moment k (0..5 axis-bin mean
   // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
   // alpha < 0 = no visibility data, weight 1.
-  vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
+  // #425 anti-tiling (mirrors sampleGIProbeGrid): normal-biased
+  // sample point (0.25 x min spacing) + smoothstep fractions.
+  vec3 n = normalize(nIn);
+  vec3 samplePos = worldPos + n * 0.25
+    * min(uGiSpacing.x, min(uGiSpacing.y, uGiSpacing.z));
+  vec3 g = clamp((samplePos - uGiOrigin) / uGiSpacing,
     vec3(0.0), uGiDims - vec3(1.0));
   vec3 base = min(floor(g), uGiDims - vec3(2.0));
-  vec3 frac = g - base;
-  vec3 n = normalize(nIn);
+  vec3 f0 = g - base;
+  vec3 frac = f0 * f0 * (vec3(3.0) - 2.0 * f0);
   float basis[9];
   basis[0] = 0.28209479; basis[1] = 0.48860252*n.y; basis[2] = 0.48860252*n.z;
   basis[3] = 0.48860252*n.x; basis[4] = 1.158825*(n.x*n.x - n.y*n.y);
@@ -3539,7 +3549,7 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
             + int(uGiDims.y) * (int(base.z) + cz));
         vec3 probePos = uGiOrigin
           + (base + vec3(float(cx), float(cy), float(cz))) * uGiSpacing;
-        vec3 toPoint = worldPos - probePos;
+        vec3 toPoint = samplePos - probePos;
         float dist = length(toPoint);
         vec3 dir = toPoint / max(dist, 0.0001);
         vec3 ad = abs(dir);
@@ -7766,15 +7776,37 @@ export function bakeGIProbeGrid(input) {
  * interpolation, same visibility), so CPU checks predict GPU
  * pixels.
  */
-export function sampleGIProbeGrid(grid, position, normal) {
+export function sampleGIProbeGrid(grid, positionIn, normal) {
     const [dx, dy] = grid.dims;
+    // #425 anti-tiling, measured on the Cornell grid (floor+ceiling
+    // scanlines): plain trilinear is only C0, so derivative breaks
+    // at every cell boundary printed square tiles on flat surfaces,
+    // and receivers sitting 0.25 below the bottom probe row made
+    // the Chebyshev renormalization jump discontinuously (max
+    // adjacent-sample luminance step 1.30). Two changes, mirrored
+    // in both giIrradiance shaders: sample from a normal-biased
+    // point (0.25 x min spacing, DDGI practice; kills the jump,
+    // max step 0.04) and smoothstep the trilinear fractions (C1;
+    // boundary second-difference 0.00117 -> 0.00014). Colour bleed
+    // moves ~1%; cheb^2 kept for doorway-leak strength.
+    const nLen = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+    const bias = 0.25 *
+        Math.min(grid.spacing[0] ?? 1, grid.spacing[1] ?? 1, grid.spacing[2] ?? 1);
+    const position = [
+        (positionIn[0] ?? 0) + (normal[0] / nLen) * bias,
+        (positionIn[1] ?? 0) + (normal[1] / nLen) * bias,
+        (positionIn[2] ?? 0) + (normal[2] / nLen) * bias,
+    ];
     const g = [0, 1, 2].map((i) => {
         const dim = grid.dims[i] ?? 2;
         const raw = ((position[i] ?? 0) - (grid.origin[i] ?? 0)) / (grid.spacing[i] ?? 1);
         return Math.min(Math.max(raw, 0), dim - 1);
     });
     const base = g.map((v, i) => Math.min(Math.floor(v), (grid.dims[i] ?? 2) - 2));
-    const frac = g.map((v, i) => v - (base[i] ?? 0));
+    const frac = g.map((v, i) => {
+        const f = v - (base[i] ?? 0);
+        return f * f * (3 - 2 * f);
+    });
     const visibility = grid.visibility;
     const rawWeights = new Float64Array(8);
     const cornerWeights = new Float64Array(8);
