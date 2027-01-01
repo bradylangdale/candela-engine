@@ -248,6 +248,7 @@ export class WebGL2Renderer implements EngineRenderer {
       "uOcclusionStrength",
       "uAlphaMode",
       "uAlphaCutoff",
+      "uBaseColorAlpha",
       "uShadowParams",
       "uReceiveShadow",
       "uTonemap",
@@ -849,6 +850,7 @@ void main() {
       gl.uniform1f(loc("uTexFlags"), u[90]);
       gl.uniform1f(loc("uNormalScale"), u[91]);
       gl.uniform1f(loc("uOcclusionStrength"), u[103]);
+      gl.uniform1f(loc("uBaseColorAlpha"), u[99] ?? 1);
       const slots: [number, string, SubmissionTexture | undefined][] = [
         [16, "baseColor", mesh.material?.textures?.baseColor],
         [17, "metallicRoughness", mesh.material?.textures?.metallicRoughness],

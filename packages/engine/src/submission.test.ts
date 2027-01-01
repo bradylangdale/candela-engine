@@ -529,6 +529,18 @@ describe("submission packing: all shading modes (#244 S4)", () => {
     const plain = packSubmissionUniforms(scene, scene.meshes[0]!);
     expect(plain[104]).toBe(0);
     expect(plain[105]).toBeCloseTo(0.5);
+    // #428 baseColorFactor alpha in slot 99 (was giPad), default 1.
+    const factored = packSubmissionUniforms(scene, {
+      ...scene.meshes[0]!,
+      material: {
+        metalness: 0,
+        roughness: 0.9,
+        alphaMode: "BLEND",
+        baseColorFactor: [1, 1, 1, 0.35],
+      },
+    } as never);
+    expect(factored[99]).toBeCloseTo(0.35);
+    expect(plain[99]).toBe(1);
   });
 });
 
