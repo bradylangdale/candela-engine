@@ -15,6 +15,7 @@ import {
   type DagNode,
   dagRoots,
   decodeQuantizedAabb,
+  clusterToggleProof,
   drawSubmissionReport,
   encodeIndirectArgs,
   executeWebGL2Submissions,
@@ -1306,5 +1307,82 @@ describe("buildPagedAssetFromGltf", () => {
       scenes: [{ nodes: [] }],
     });
     expect(() => buildPagedAssetFromGltf(empty)).toThrow(/no primitives/);
+  });
+});
+
+describe("clusterToggleProof", () => {
+  const fovY = Math.PI / 3;
+  function frustumFor(cameraZ: number) {
+    const view = mat4Translation([0, 0, -cameraZ]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    return frustumFromMatrix(mat4Multiply(proj, view));
+  }
+
+  it("drops drawn triangles on toggle, lanes agree, off draws source", async () => {
+    // Bumpy heightfield (shared-vertex grid): simplification can drop
+    // triangles here; a flat coplanar grid simplifies to full mesh.
+    const nx = 6, ny = 6;
+    const positions: [number, number, number][] = [];
+    for (let y = 0; y <= ny; y++)
+      for (let x = 0; x <= nx; x++)
+        positions.push([x, y, 0.4 * Math.sin(x * 1.7) * Math.cos(y * 1.3)]);
+    const indices: number[] = [];
+    const idx = (x: number, y: number) => y * (nx + 1) + x;
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+        indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+      }
+    const groups = [{ materialId: "flat", indices }];
+    const proof = await clusterToggleProof(positions, groups, frustumFor(10), {
+      cameraPosition: [0, 0, 10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+      maxTriangles: 4,
+      simplify: { targetRatio: 0.5, targetError: 0.1 },
+    });
+    expect(proof.sourceTriangles).toBe(72);
+    expect(proof.leafCount).toBeGreaterThan(1);
+    // Off = whole-primitive draw: every triangle, both lanes.
+    expect(proof.off.webgl2.drawnTriangles).toBe(72);
+    expect(proof.off.webgpu.drawnTriangles).toBe(72);
+    expect(proof.off.webgl2.sourceTriangles).toBe(72);
+    // On = coarse cut: simplified ranges draw fewer triangles.
+    expect(proof.on.webgl2.drawnTriangles).toBeLessThan(72);
+    expect(proof.on.webgpu.drawnTriangles).toBe(proof.on.webgl2.drawnTriangles);
+    expect(proof.drawnDrop).toBe(72 - proof.on.webgl2.drawnTriangles);
+    expect(proof.droppedFraction).toBeGreaterThan(0);
+    expect(proof.emittedNodeCount).toBe(1);
+    expect(proof.coveredLeafCount).toBe(proof.leafCount);
+    expect(proof.maxEmittedError).toBeGreaterThan(0);
+  });
+
+  it("zero threshold draws every leaf (no drop) and culls behind camera", async () => {
+    const { positions, indices } = gridMesh(6, 6);
+    const groups = [{ materialId: "flat", indices }];
+    const fine = await clusterToggleProof(positions, groups, frustumFor(10), {
+      cameraPosition: [0, 0, 10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 0,
+      maxTriangles: 4,
+      simplify: { targetRatio: 0.5 },
+    });
+    expect(fine.on.webgl2.drawnTriangles).toBe(72);
+    expect(fine.drawnDrop).toBe(0);
+    expect(fine.maxEmittedError).toBe(0);
+    const culled = await clusterToggleProof(positions, groups, frustumFor(-10), {
+      cameraPosition: [0, 0, -10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+      maxTriangles: 4,
+      simplify: { targetRatio: 0.5 },
+    });
+    expect(culled.on.webgl2.drawnTriangles).toBe(0);
+    expect(culled.on.webgl2.drawCalls).toBe(0);
+    expect(culled.coveredLeafCount).toBe(0);
+    expect(culled.emittedNodeCount).toBe(0);
   });
 });

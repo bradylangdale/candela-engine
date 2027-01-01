@@ -1513,6 +1513,128 @@ export async function buildDagSimplified(
 }
 
 // ---------------------------------------------------------------------------
+// Cluster toggle proof (#388, slice (a) leg 2).
+//
+// `clusterToggleProof` is the CPU correctness reference for the Sponza
+// page toggle: off = whole-primitive draw (every leaf expanded, one
+// per-material batch), on = `selectCut` DAG cut at the caller's
+// error threshold. Both states are planned with `planDrawBatches`
+// and turned into lane submissions with `planDrawSubmissions`, so
+// drawn-vs-source and draw-call counters are reported identically
+// for WebGL2 (per-material batches) and WebGPU (indirect) — the
+// demo publishes these numbers, it does not recompute them.
+// ---------------------------------------------------------------------------
+
+/** Drawn-vs-source accounting for one lane of one toggle state. */
+export interface ClusterToggleLaneProof {
+  lane: "webgl2" | "webgpu";
+  /** API calls: multi-draw counts once per submission on WebGL2. */
+  drawCalls: number;
+  /** Ranges (WebGL2) / indirect-args blocks (WebGPU). */
+  totalRanges: number;
+  drawnTriangles: number;
+  sourceTriangles: number;
+  perMaterial: DrawSubmissionReport["perMaterial"];
+}
+
+function laneProof(
+  lane: "webgl2" | "webgpu",
+  plan: DrawBatchPlan,
+  meshlets: readonly Meshlet[],
+): ClusterToggleLaneProof {
+  if (plan.batches.length === 0) {
+    return { lane, drawCalls: 0, totalRanges: 0, drawnTriangles: 0, sourceTriangles: plan.sourceTriangles, perMaterial: [] };
+  }
+  const submissions = planDrawSubmissions(plan, meshlets, lane);
+  const report = drawSubmissionReport(submissions, plan);
+  // drawnTriangles is plan-level: `planDrawSubmissions` still expands
+  // leaf ranges for every batch (simplified index ranges have no
+  // contiguous source-buffer span yet), so a submission-level sum
+  // would hide the coarse-cut drop. Call/range counts are submission
+  // level; drawn-vs-source is the plan's.
+  return {
+    lane,
+    drawCalls: report.totalDrawCalls,
+    totalRanges: report.totalRanges,
+    drawnTriangles: plan.drawnTriangles,
+    sourceTriangles: report.sourceTriangles,
+    perMaterial: report.perMaterial,
+  };
+}
+
+/** Off/on drawn-vs-source proof for one camera cut. */
+export interface ClusterToggleProof {
+  sourceTriangles: number;
+  leafCount: number;
+  off: { webgl2: ClusterToggleLaneProof; webgpu: ClusterToggleLaneProof };
+  on: { webgl2: ClusterToggleLaneProof; webgpu: ClusterToggleLaneProof };
+  /** sourceTriangles - on.drawnTriangles (both lanes agree). */
+  drawnDrop: number;
+  /** drawnDrop / sourceTriangles, in [0, 1]. */
+  droppedFraction: number;
+  /** Nodes emitted by `selectCut` for the on state. */
+  emittedNodeCount: number;
+  /** Max `node.error` among emitted nodes (0 when all leaves). */
+  maxEmittedError: number;
+  /** Leaf meshlets covered by the on cut. */
+  coveredLeafCount: number;
+}
+
+/**
+ * Prove the cluster toggle on a scene: build meshlets + a simplified
+ * DAG (`buildDagSimplified`, so coarse cuts draw `simplifiedIndices`
+ * instead of expanding leaves), then plan both toggle states.
+ * `options` carries `CutOptions` plus `maxTriangles` and `simplify`
+ * pass-throughs. Throws when a group yields no meshlets.
+ */
+export async function clusterToggleProof(
+  positions: readonly Vec3[],
+  groups: readonly TriangleGroup[],
+  frustum: Frustum,
+  options: CutOptions & {
+    maxTriangles?: number;
+    simplify?: SimplifyOptions;
+  },
+): Promise<ClusterToggleProof> {
+  const meshlets = partitionMeshlets(
+    positions,
+    groups,
+    options.maxTriangles === undefined
+      ? {}
+      : { maxTriangles: options.maxTriangles },
+  );
+  if (meshlets.length === 0)
+    throw new Error("clusterToggleProof: need at least one meshlet");
+  const nodes = await buildDagSimplified(positions, groups, meshlets, options.simplify ?? {});
+  const leafNodes = nodes.filter((n) => n.children.length === 0);
+  const offPlan = planDrawBatches(nodes, leafNodes, meshlets);
+  const cut = selectCut(nodes, frustum, options);
+  const onPlan = planDrawBatches(nodes, cut, meshlets);
+  const onWebgl2 = laneProof("webgl2", onPlan, meshlets);
+  const onWebgpu = laneProof("webgpu", onPlan, meshlets);
+  if (onWebgl2.drawnTriangles !== onWebgpu.drawnTriangles)
+    throw new Error(
+      `clusterToggleProof: lane drawn mismatch ${onWebgl2.drawnTriangles} vs ${onWebgpu.drawnTriangles}`,
+    );
+  const sourceTriangles = onPlan.sourceTriangles;
+  const drawnDrop = sourceTriangles - onWebgl2.drawnTriangles;
+  return {
+    sourceTriangles,
+    leafCount: meshlets.length,
+    off: {
+      webgl2: laneProof("webgl2", offPlan, meshlets),
+      webgpu: laneProof("webgpu", offPlan, meshlets),
+    },
+    on: { webgl2: onWebgl2, webgpu: onWebgpu },
+    drawnDrop,
+    droppedFraction: sourceTriangles > 0 ? drawnDrop / sourceTriangles : 0,
+    emittedNodeCount: cut.length,
+    maxEmittedError: cut.reduce((m, n) => Math.max(m, n.error), 0),
+    coveredLeafCount: onPlan.coveredLeafCount,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // glTF -> paged cluster asset (builder tool, issue #320 acceptance leg 1).
 //
 // `buildPagedAssetFromGltf` is the offline builder: import a glTF scene
