@@ -42,9 +42,13 @@ try {
   await page.goto(`${server.base}/apps/web/sponza-demo.html?api=webgl2`, {
     waitUntil: 'domcontentloaded', timeout: 30000,
   });
+  // CI (Chrome 159 / SwiftShader) cold-start exceeds 180s on this head
+  // (f6f5442: report not published within 180000ms, same cold-start as
+  // the sponza-check 180s→300s bump in b56d77f). 300s gives the runner
+  // headroom without changing any assertion.
   await page.waitForFunction(
     () => window.__sponzaReport != null && window.__sponzaClusterCut != null,
-    { timeout: 180000 },
+    { timeout: 300000 },
   );
   record.cut = await page.evaluate(() => window.__sponzaClusterCut ?? null);
   record.report = await page.evaluate(() => window.__sponzaReport ?? null);

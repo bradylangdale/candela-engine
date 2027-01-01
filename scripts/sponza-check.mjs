@@ -58,12 +58,17 @@ try {
   // (WebGPU 142926f: "Waiting failed", pageerror empty) — reload
   // once and wait again, same assertions, before giving up. The
   // second timeout surfaces console errors so a hang is diagnosed
-  // instead of blind.
+  // instead of blind. Interval polling, not the default rAF poller:
+  // on SwiftShader the proof legs starve rAF for minutes and the
+  // RAF poller dies with a generic "Waiting failed" ~184s in
+  // (f6f5442 webgpu-vulkan), well before the 300s timeout.
+  // Polling on a timer survives a busy main thread; timeout and
+  // assertions unchanged.
   let report = null;
   for (let attempt = 1; attempt <= 2 && report == null; attempt++) {
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
     try {
-      await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 300000 });
+      await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 300000, polling: 1000 });
       report = await page.evaluate(() => window.__sponzaReport ?? null);
     } catch (e) {
       record.errors.push(`attempt ${attempt}: ${String(e?.message ?? e)}`);
