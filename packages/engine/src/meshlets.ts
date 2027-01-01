@@ -547,6 +547,105 @@ export function planDrawBatches(
   };
 }
 
+/** Per-material index list for a DAG cut, indices into the caller's `positions`. */
+export interface CutIndexList {
+  /** Material id every index in this list draws for. */
+  materialId: string;
+  /** Triangle indices (multiples of 3) into the caller's `positions` array. */
+  indices: number[];
+}
+
+/**
+ * Expand a `selectCut` result into drawable per-material index lists.
+ * A cut node with `simplifiedIndices` contributes that simplified
+ * subset; any other node expands to the leaf meshlets it covers,
+ * each contributing its `group.indices` slice. One list per material
+ * in first-seen cut order — the submission counterpart of
+ * `planDrawBatches`: the sum of list lengths / 3 equals the plan's
+ * `drawnTriangles`, and each list is ready to hand to a renderer
+ * that shares the caller's position buffer. Throws on a cut node
+ * not in `nodes`, a child id not in `nodes`, a leaf with no
+ * meshlet, a leaf covered by two cut nodes, or a meshlet whose
+ * material group is missing.
+ */
+export function cutIndexLists(
+  nodes: readonly DagNode[],
+  cut: readonly DagNode[],
+  meshlets: readonly Meshlet[],
+  groups: readonly TriangleGroup[],
+): CutIndexList[] {
+  const byId = new Map<string, DagNode>();
+  for (const n of nodes) {
+    if (byId.has(n.id))
+      throw new Error(`cutIndexLists: duplicate node id ${n.id}`);
+    byId.set(n.id, n);
+  }
+  const meshletById = new Map(meshlets.map((m) => [m.id, m]));
+  const groupByMaterial = new Map<string, TriangleGroup>();
+  for (const g of groups) {
+    if (groupByMaterial.has(g.materialId))
+      throw new Error(`cutIndexLists: duplicate materialId ${g.materialId}`);
+    groupByMaterial.set(g.materialId, g);
+  }
+  const outByMaterial = new Map<string, number[]>();
+  const seenLeaves = new Set<string>();
+  const onStack = new Set<string>();
+  const collect = (node: DagNode): string[] => {
+    if (onStack.has(node.id))
+      throw new Error(`cutIndexLists: cycle at node ${node.id}`);
+    if (node.children.length === 0) {
+      if (!node.meshletId)
+        throw new Error(`cutIndexLists: leaf node ${node.id} has no meshletId`);
+      return [node.meshletId];
+    }
+    onStack.add(node.id);
+    try {
+      const leafIds: string[] = [];
+      for (const childId of node.children) {
+        const child = byId.get(childId);
+        if (!child)
+          throw new Error(`cutIndexLists: child ${childId} of node ${node.id} not in nodes`);
+        leafIds.push(...collect(child));
+      }
+      return leafIds;
+    } finally {
+      onStack.delete(node.id);
+    }
+  };
+  const append = (materialId: string, indices: readonly number[]) => {
+    const list = outByMaterial.get(materialId);
+    if (list) list.push(...indices);
+    else outByMaterial.set(materialId, [...indices]);
+  };
+  for (const node of cut) {
+    const resolved = byId.get(node.id);
+    if (!resolved)
+      throw new Error(`cutIndexLists: cut node ${node.id} not in nodes`);
+    if (resolved.simplifiedIndices) {
+      if (resolved.simplifiedIndices.length % 3 !== 0)
+        throw new Error(
+          `cutIndexLists: simplifiedIndices for node ${node.id} is not a multiple of 3`,
+        );
+      append(resolved.materialId, resolved.simplifiedIndices);
+      continue;
+    }
+    for (const leafId of collect(resolved)) {
+      if (seenLeaves.has(leafId))
+        throw new Error(`cutIndexLists: leaf ${leafId} covered twice`);
+      seenLeaves.add(leafId);
+      const meshlet = meshletById.get(leafId);
+      if (!meshlet)
+        throw new Error(`cutIndexLists: leaf meshlet ${leafId} not in meshlets`);
+      const group = groupByMaterial.get(meshlet.materialId);
+      if (!group)
+        throw new Error(`cutIndexLists: group ${meshlet.materialId} not in groups`);
+      const first = meshlet.triStart * 3;
+      append(meshlet.materialId, group.indices.slice(first, first + meshlet.triCount * 3));
+    }
+  }
+  return [...outByMaterial.entries()].map(([materialId, indices]) => ({ materialId, indices }));
+}
+
 /** One drawable index range: `count` indices starting at index offset `first`. */
 export interface DrawRange {
   materialId: string;
@@ -1585,6 +1684,8 @@ export interface ClusterToggleProof {
   maxEmittedError: number;
   /** Leaf meshlets covered by the on cut. */
   coveredLeafCount: number;
+  /** Per-material drawable index lists for the on cut, indices into the caller's `positions`. */
+  onIndexLists: CutIndexList[];
 }
 
 /**
@@ -1649,6 +1750,7 @@ export async function clusterToggleProof(
     emittedNodeCount: cut.length,
     maxEmittedError: cut.reduce((m, n) => Math.max(m, n.error), 0),
     coveredLeafCount: onPlan.coveredLeafCount,
+    onIndexLists: cutIndexLists(nodes, cut, meshlets, groups),
   };
 }
 

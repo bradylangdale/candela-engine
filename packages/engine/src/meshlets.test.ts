@@ -12,6 +12,7 @@ import {
   buildPagedAsset,
   buildPagedAssetFromGltf,
   clusterToggleProof,
+  cutIndexLists,
   cutLeaves,
   type DagNode,
   dagRoots,
@@ -1421,5 +1422,67 @@ describe("clusterToggleProof", () => {
     expect(culled.on.webgl2.drawCalls).toBe(0);
     expect(culled.coveredLeafCount).toBe(0);
     expect(culled.emittedNodeCount).toBe(0);
+  });
+});
+
+describe("cutIndexLists", () => {
+  const fovY = Math.PI / 3;
+  function frustumFor(cameraZ: number) {
+    const view = mat4Translation([0, 0, -cameraZ]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    return frustumFromMatrix(mat4Multiply(proj, view));
+  }
+
+  it("expands a leaf cut to the full group index buffer, one list per material", async () => {
+    const { positions, indices } = gridMesh(6, 6);
+    const groups = [{ materialId: "flat", indices }];
+    const meshlets = partitionMeshlets(positions, groups, { maxTriangles: 4 });
+    const nodes = buildDag(meshlets);
+    const cut = selectCut(nodes, frustumFor(10), {
+      cameraPosition: [0, 0, 10], fovY, viewportHeight: 480, errorThresholdPx: 0,
+    });
+    const lists = cutIndexLists(nodes, cut, meshlets, groups);
+    expect(lists).toHaveLength(1);
+    expect(lists[0]!.materialId).toBe("flat");
+    expect(lists[0]!.indices.length).toBe(indices.length);
+    expect([...lists[0]!.indices].sort((a, b) => a - b)).toEqual([...indices].sort((a, b) => a - b));
+  });
+
+  it("uses simplifiedIndices for internal cut nodes; proof onIndexLists match plan drawn", async () => {
+    const nx = 6, ny = 6;
+    const positions: [number, number, number][] = [];
+    for (let y = 0; y <= ny; y++)
+      for (let x = 0; x <= nx; x++)
+        positions.push([x, y, 0.4 * Math.sin(x * 1.7) * Math.cos(y * 1.3)]);
+    const indices: number[] = [];
+    const idx = (x: number, y: number) => y * (nx + 1) + x;
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+        indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+      }
+    const groups = [{ materialId: "flat", indices }];
+    const proof = await clusterToggleProof(positions, groups, frustumFor(10), {
+      cameraPosition: [0, 0, 10], fovY, viewportHeight: 480,
+      errorThresholdPx: 1e9, maxTriangles: 4,
+      simplify: { targetRatio: 0.5, targetError: 0.1 },
+    });
+    expect(proof.onIndexLists).toHaveLength(1);
+    expect(proof.onIndexLists[0]!.indices.length / 3).toBe(proof.on.webgl2.drawnTriangles);
+    expect(proof.onIndexLists[0]!.indices.length).toBeLessThan(indices.length);
+    // Every index is a valid position index and every triple is a real
+    // simplified subset (no index invented outside the source buffer).
+    for (const i of proof.onIndexLists[0]!.indices)
+      expect(Number.isInteger(i) && i >= 0 && i < positions.length).toBe(true);
+  });
+
+  it("throws on a cut node not in nodes and on duplicate material groups", () => {
+    const { positions, indices } = gridMesh(2, 2);
+    const groups = [{ materialId: "flat", indices }];
+    const meshlets = partitionMeshlets(positions, groups, { maxTriangles: 4 });
+    const nodes = buildDag(meshlets);
+    const bogus: DagNode = { id: "nope", materialId: "flat", children: [], meshletId: null, bounds: { min: [0, 0, 0], max: [0, 0, 0] }, sphere: { center: [0, 0, 0], radius: 0 }, error: 0 };
+    expect(() => cutIndexLists(nodes, [bogus], meshlets, groups)).toThrow(/cut node/);
+    expect(() => cutIndexLists(nodes, [], meshlets, [groups[0]!, groups[0]!])).toThrow(/duplicate materialId/);
   });
 });
