@@ -187,7 +187,9 @@ export class WebGPURenderer implements EngineRenderer {
           adapter = null;
         }
         if (!adapter) throw new Error("no adapter");
-        await new Promise((res) => setTimeout(res, Math.min(500 * attempt, 2000)));
+        await new Promise((res) =>
+          setTimeout(res, Math.min(500 * attempt, 2000)),
+        );
       }
     }
     if (lastDeviceError) throw lastDeviceError;
