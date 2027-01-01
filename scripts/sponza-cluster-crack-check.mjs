@@ -1,14 +1,19 @@
 #!/usr/bin/env node
 // #388 acceptance item 3: no cracks/holes at LOD transitions.
 // Captures the presented canvas toggle OFF then ON at the default hall
-// camera, then again at the doorway camera (camera move, fixed cut —
-// orbiting does not re-cut yet), and pixel-diffs ON vs OFF per view.
-// A hole in the cut shows as a clear-colour pixel inside the scene
-// silhouette; an OFF↔OFF round-trip control bounds animation noise
-// (crates/GI settle) so the ON-vs-OFF diff is attributable to the cut.
-//   node scripts/sponza-cluster-crack-check.mjs [--out crack.json]
-//       [--evidence evidence/sponza-cluster-crack]
-//   Exit 0 iff both views diff below the gate and the control holds.
+// camera, then again at the doorway camera (camera move, #404 leg 2:
+// the demo re-cuts from the current eye via scheduleClusterRecut), and
+// pixel-diffs ON vs OFF per view. The doorway leg first waits for
+// __sponzaClusterCut.drawnTriangles to change from the hall cut and
+// asserts the change, so the door captures exercise the re-cut, not
+// the fixed hall cut. A hole in the cut shows as a clear-colour pixel
+// inside the scene silhouette; an OFF↔OFF round-trip control bounds
+// animation noise (crates/GI settle) so the ON-vs-OFF diff is
+// attributable to the cut.
+//   node scripts/sponza-cluster-crack-check.mjs [--profile webgl2|webgpu-vulkan]
+//       [--out crack.json] [--evidence evidence/sponza-cluster-crack]
+//   Exit 0 iff both views diff below the gate, the control holds, and
+//   the camera-move re-cut changed the drawn count.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,10 +23,11 @@ import {
 } from './harness.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const profile = opt('profile', 'webgl2');
 const outPath = opt('out', 'sponza-cluster-crack.json');
 const evidenceDir = resolve(opt('evidence', 'evidence/sponza-cluster-crack'));
 const exe = opt('executable', process.env.CHROME_PATH);
-const record = { profile: 'webgl2', ok: false, errors: [], views: {} };
+const record = { profile, ok: false, errors: [], views: {} };
 
 function diffRatio(a, b, threshold = 16) {
   if (a.w !== b.w || a.h !== b.h) throw new Error(`PNG size mismatch ${a.w}x${a.h} vs ${b.w}x${b.h}`);
@@ -35,21 +41,31 @@ function diffRatio(a, b, threshold = 16) {
 }
 
 const server = await serveRepo();
-const browser = await puppeteer.launch(launchOptions('webgl2', exe));
+const browser = await puppeteer.launch(launchOptions(profile, exe));
 try {
   const page = await browser.newPage();
   const errors = collectPageErrors(page);
-  await page.goto(`${server.base}/apps/web/sponza-demo.html?api=webgl2`, {
+  const api = profile.startsWith('webgpu') ? 'webgpu' : 'webgl2';
+  await page.goto(`${server.base}/apps/web/sponza-demo.html?api=${api}`, {
     waitUntil: 'domcontentloaded', timeout: 30000,
   });
   // CI (Chrome 159 / SwiftShader) cold-start exceeds 180s on this head
   // (f6f5442: report not published within 180000ms, same cold-start as
-  // the sponza-check 180s→300s bump in b56d77f). 300s gives the runner
-  // headroom without changing any assertion.
+  // the sponza-check 180s→300s bump in b56d77f). The two globals are
+  // published independently: __sponzaClusterCut from the async proof
+  // IIFE (before renderer init), __sponzaReport only after ~12 fresh
+  // renderer proof legs. Wait for them separately so a stall names
+  // itself instead of one bare "Waiting failed": the cut gets 300s,
+  // the report 600s (255f880: WebGPU-vulkan report not published
+  // within 300s on CI; local both lanes pass). No assertion changed.
   await page.waitForFunction(
-    () => window.__sponzaReport != null && window.__sponzaClusterCut != null,
+    () => window.__sponzaClusterCut != null,
     { timeout: 300000 },
-  );
+  ).catch((e) => { throw new Error(`wait __sponzaClusterCut: ${e?.message ?? e}`); });
+  await page.waitForFunction(
+    () => window.__sponzaReport != null,
+    { timeout: 600000 },
+  ).catch((e) => { throw new Error(`wait __sponzaReport: ${e?.message ?? e}`); });
   record.cut = await page.evaluate(() => window.__sponzaClusterCut ?? null);
   record.report = await page.evaluate(() => window.__sponzaReport ?? null);
 
@@ -85,9 +101,26 @@ try {
   await setToggle(false);
   const defOff2 = await capture('default-off-2');
 
-  // Doorway view (camera move): OFF then ON with the fixed hall cut.
+  // Doorway view (camera move, #404 leg 2): #viewDoor sets dist 14 /
+  // az -1.2 and scheduleClusterRecut re-cuts from the new eye after a
+  // 250ms debounce. Wait for __sponzaClusterCut.drawnTriangles to move
+  // off the hall cut (a 400ms settle was never enough for the async
+  // proof), then assert the change before capturing — the door
+  // captures must exercise the re-cut, not the fixed hall cut.
+  const hallDrawn = record.cut?.drawnTriangles;
   await page.click('#viewDoor');
-  await page.evaluate(() => new Promise((r) => setTimeout(r, 400)));
+  await page.waitForFunction(
+    (before) => window.__sponzaClusterCut != null &&
+      window.__sponzaClusterCut.drawnTriangles !== before,
+    { timeout: 120000 },
+    hallDrawn,
+  );
+  const doorCut = await page.evaluate(() => window.__sponzaClusterCut ?? null);
+  record.recut = {
+    before: hallDrawn,
+    afterDoor: doorCut?.drawnTriangles ?? null,
+    changed: doorCut?.drawnTriangles != null && doorCut.drawnTriangles !== hallDrawn,
+  };
   await setToggle(false);
   const doorOff = await capture('door-off');
   await setToggle(true);
@@ -108,8 +141,9 @@ try {
   record.errors.push(...errors);
   // Gate: ON-vs-OFF below 2% of pixels (simplified geometry moves
   // triangles within the 2px error bound — shading diffs, not holes);
-  // OFF control below 0.5% proves the diff is the cut, not animation.
-  record.ok = errors.length === 0 && record.cut?.meshes > 0 &&
+  // OFF control below 0.5% proves the diff is the cut, not animation;
+  // the doorway re-cut must have changed the drawn count (#404).
+  record.ok = errors.length === 0 && record.cut?.meshes > 0 && record.recut?.changed === true &&
     views.default.onVsOff < 0.02 && views.door.onVsOff < 0.02 &&
     views.default.offControl < 0.005;
 } catch (e) {
@@ -121,5 +155,5 @@ try {
 mkdirSync(dirname(resolve(outPath)), { recursive: true });
 writeFileSync(outPath, JSON.stringify(record, null, 2));
 console.log(`sponza-cluster-crack-check: ${record.ok ? 'PASS' : 'FAIL'} — ` +
-  JSON.stringify({ views: record.views, cut: record.cut, errors: record.errors }));
+  JSON.stringify({ views: record.views, cut: record.cut, recut: record.recut, errors: record.errors }));
 process.exit(record.ok ? 0 : 1);

@@ -440,7 +440,7 @@ jobs:
   # on the staged asset (no browser; needs only the Sponza cache).
   self-serve-cluster:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -463,11 +463,14 @@ jobs:
             sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
             which google-chrome-stable && google-chrome-stable --version
           fi
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
       - run: |
           node scripts/sponza-cluster-check.mjs --report sponza-cluster-check.json
           cat sponza-cluster-check.json
           node scripts/sponza-cluster-crack-check.mjs --out sponza-cluster-crack-check.json --evidence sponza-cluster-crack-artifacts
           cat sponza-cluster-crack-check.json
+          node scripts/sponza-cluster-crack-check.mjs --profile webgpu-vulkan --out sponza-cluster-crack-check-webgpu.json --evidence sponza-cluster-crack-artifacts-webgpu
+          cat sponza-cluster-crack-check-webgpu.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -475,7 +478,9 @@ jobs:
           path: |
             sponza-cluster-check.json
             sponza-cluster-crack-check.json
+            sponza-cluster-crack-check-webgpu.json
             sponza-cluster-crack-artifacts/
+            sponza-cluster-crack-artifacts-webgpu/
           if-no-files-found: warn
           retention-days: 14
 

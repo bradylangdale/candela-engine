@@ -17,6 +17,7 @@ import {
   type DagNode,
   dagRoots,
   decodeQuantizedAabb,
+  detectWebGL2MultiDraw,
   drawSubmissionReport,
   encodeIndirectArgs,
   executeWebGL2Submissions,
@@ -657,6 +658,10 @@ describe("planDrawSubmissions", () => {
 });
 
 describe("draw submission executors (#320 follow-on)", () => {
+  it("detectWebGL2MultiDraw returns false outside a DOM (no document)", () => {
+    expect(detectWebGL2MultiDraw()).toBe(false);
+  });
+
   const build = () => {
     const { positions, indices } = gridMesh(6, 6);
     return partitionMeshlets(positions, [{ materialId: "flat", indices }], {
@@ -1628,6 +1633,41 @@ describe("clusterToggleProof page counters + multi-draw (#401 slice (b))", () =>
     );
   });
 
+  it("camera-move LOD transition: nearer camera draws more, lanes agree on both cuts (#404)", async () => {
+    const { positions, groups } = bumpyGrid();
+    const opts = (cameraZ: number) => ({
+      cameraPosition: [0, 0, cameraZ] as Vec3,
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 2, // same 2px gate as the demo
+      maxTriangles: 4,
+      simplify: { targetRatio: 0.5, targetError: 0.1 },
+    });
+    const far = await clusterToggleProof(
+      positions,
+      groups,
+      frustumFor(26),
+      opts(26),
+    );
+    const near = await clusterToggleProof(
+      positions,
+      groups,
+      frustumFor(8),
+      opts(8),
+    );
+    // Lanes agree on each cut (a moved camera must not split lanes).
+    expect(far.on.webgpu.drawnTriangles).toBe(far.on.webgl2.drawnTriangles);
+    expect(near.on.webgpu.drawnTriangles).toBe(near.on.webgl2.drawnTriangles);
+    // Nearer camera: projected error grows, cut descends, more drawn.
+    expect(near.on.webgl2.drawnTriangles).toBeGreaterThan(
+      far.on.webgl2.drawnTriangles,
+    );
+    expect(near.emittedNodeCount).toBeGreaterThanOrEqual(far.emittedNodeCount);
+    expect(near.droppedFraction).toBeLessThan(far.droppedFraction);
+    expect(near.on.webgl2.drawnTriangles).toBeLessThanOrEqual(
+      near.sourceTriangles,
+    );
+  });
   it("multiDraw collapses WebGL2 ranges without changing drawn", async () => {
     const { positions, groups } = bumpyGrid();
     const opts = {

@@ -47,7 +47,7 @@ label{display:flex;gap:.4rem;align-items:center}
 @media (max-width:700px){#controls{flex-direction:column;align-items:flex-start}}
 </style>
 <script type="module">
-import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_RADIUS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS, clusterToggleProof, frustumFromMatrix, transformPoint, transformDirection } from './engine.js';
+import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_RADIUS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS, clusterToggleProof, detectWebGL2MultiDraw, frustumFromMatrix, transformPoint, transformDirection } from './engine.js';
 import { PhysicsWorld } from './physics.js';
 
 const out = document.querySelector('#out');
@@ -177,16 +177,28 @@ async function main() {
   // index lists (proof.onIndexLists) over a world-space
   // position/normal/uv buffer; buildScene submits those cut meshes
   // in place of the per-primitive meshes while the cluster toggle
-  // is on. The cut is fixed to the default hall camera (frustum +
-  // screen-space error at capture); orbiting does not re-cut yet.
-  // The Tier1 drawn target (<=400k) is met by the proof's bounded
-  // simplify default (225,165 drawn at 2px, both lanes agree).
+  // #404 leg 2: the initial cut uses the default hall camera;
+  // camera moves (orbit drag end, view presets) re-cut from the
+  // current eye via scheduleClusterRecut below, so LOD transitions
+  // are visible as drawn counts move. The Tier1 drawn target
+  // (<=400k) is met by the proof's bounded simplify default
+  // (225,165 drawn at 2px, both lanes agree).
   let clusterCutMeshes = null;
+  let clusterSceneInputs = null; // {positions, worldNormals, worldUvs, groups, materialPrim}
+  let applyClusterCut = null;    // async (proof) => void, built inside the proof IIFE
+  let currentClusterProof = null;
+  // WebGL2 multi-draw feature-detect: engine export (throwaway
+  // context, extension presence decides the proof's multiDraw
+  // option); absent falls back to per-range draws
+  // (executeWebGL2Submissions handles both).
+  const multiDrawAvailable = detectWebGL2MultiDraw();
   const clusterEl = document.querySelector('#cluster');
   const renderClusterCounters = (proof, on) => {
     const lane = on ? proof.on : proof.off;
+    const pages = on ? proof.onPageCounters : proof.offPageCounters;
     clusterEl.textContent =
-      `cluster: ${on ? 'on (DAG cut)' : 'off (whole-primitive)'} — source ${proof.sourceTriangles} tris, drawn ${lane.webgl2.drawnTriangles} (webgl2) / ${lane.webgpu.drawnTriangles} (webgpu), drop ${proof.drawnDrop} (${(proof.droppedFraction * 100).toFixed(2)}%), draw calls ${lane.webgl2.drawCalls} (webgl2) / ${lane.webgpu.drawCalls} (webgpu), leaves ${proof.leafCount}, emitted ${proof.emittedNodeCount}, covered ${proof.coveredLeafCount}`;
+      `cluster: ${on ? 'on (DAG cut)' : 'off (whole-primitive)'} — source ${proof.sourceTriangles} tris, drawn ${lane.webgl2.drawnTriangles} (webgl2) / ${lane.webgpu.drawnTriangles} (webgpu), drop ${proof.drawnDrop} (${(proof.droppedFraction * 100).toFixed(2)}%), draw calls ${lane.webgl2.drawCalls} (webgl2) / ${lane.webgpu.drawCalls} (webgpu), leaves ${proof.leafCount}, emitted ${proof.emittedNodeCount}, covered ${proof.coveredLeafCount}, pages ${pages.touchedPages}/${pages.pageCount} touched, multiDraw: ${multiDrawAvailable ? 'WEBGL_multi_draw present' : 'absent — per-range fallback'}`;
+    currentClusterProof = proof;
     window.__sponzaClusterProof = proof;
     window.__sponzaClusterMode = on ? 'on' : 'off';
   };
@@ -227,10 +239,12 @@ async function main() {
                          lookAt(eye0, target0, [0, 1, 0]));
     const proof = await clusterToggleProof(positions, [...groupByMaterial.values()],
       frustumFromMatrix(vp0),
-      { cameraPosition: eye0, fovY: Math.PI / 3, viewportHeight: canvas.height, errorThresholdPx: 2 });
+      { cameraPosition: eye0, fovY: Math.PI / 3, viewportHeight: canvas.height, errorThresholdPx: 2, multiDraw: multiDrawAvailable });
+    // Store scene inputs for camera-move re-cuts (#404 leg 2).
+    clusterSceneInputs = { positions, worldNormals, worldUvs, groups: [...groupByMaterial.values()], materialPrim };
     renderClusterCounters(proof, document.querySelector('#clusterToggle').checked);
     document.querySelector('#clusterToggle').addEventListener('change', (e) => {
-      renderClusterCounters(proof, e.target.checked);
+      if (currentClusterProof) renderClusterCounters(currentClusterProof, e.target.checked);
     });
     log('CLUSTER_JSON: ' + JSON.stringify({ sourceTriangles: proof.sourceTriangles, leafCount: proof.leafCount,
       drawnDrop: proof.drawnDrop, droppedFraction: proof.droppedFraction, emittedNodeCount: proof.emittedNodeCount,
@@ -240,10 +254,13 @@ async function main() {
     // Submission wiring: one mesh per material over the world-space
     // buffers built above, indices = the proof's on cut. Drawn
     // triangles equal the simplified cut, not the source; draw
-    // calls equal the number of material lists, not 405.
+    // calls equal the number of material lists, not 405. Exposed
+    // as applyClusterCut so camera-move re-cuts rebuild the same
+    // meshes from a new proof without re-scanning the scene.
+    applyClusterCut = async (cutProof) => {
     const cutMeshes = [];
     let cutDrawn = 0;
-    for (const list of proof.onIndexLists) {
+    for (const list of cutProof.onIndexLists) {
       const prim = materialPrim.get(list.materialId);
       if (!prim) continue;
       const data = new Float32Array(positions.length * 9);
@@ -266,8 +283,10 @@ async function main() {
       cutDrawn += list.indices.length / 3;
     }
     clusterCutMeshes = cutMeshes;
-    window.__sponzaClusterCut = { meshes: cutMeshes.length, drawnTriangles: cutDrawn, sourceTriangles: proof.sourceTriangles, onDrawn: proof.onDrawn };
+    window.__sponzaClusterCut = { meshes: cutMeshes.length, drawnTriangles: cutDrawn, sourceTriangles: cutProof.sourceTriangles, onDrawn: cutProof.onDrawn };
     log(`CLUSTER_SUBMISSION: ${JSON.stringify(window.__sponzaClusterCut)}`);
+    };
+    await applyClusterCut(proof);
   })().catch((e) => { clusterEl.textContent = `cluster: proof failed — ${String(e?.message ?? e)}`; });
   if (textureFailures) document.querySelector('#degraded').textContent = `Warning: ${textureFailures} texture(s) failed to decode — untextured fallback (not silent).`;
   stage('GI capture', 70);
@@ -361,9 +380,29 @@ async function main() {
   canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY }; });
   let drag = null;
   canvas.addEventListener('pointermove', (e) => { if (drag) { az -= (e.clientX - drag.x) * 0.005; polar = Math.min(1.45, Math.max(0.15, polar - (e.clientY - drag.y) * 0.005)); drag = { x: e.clientX, y: e.clientY }; } });
-  document.querySelector('#viewDefault').onclick = () => { az = 0.6; polar = 1.1; dist = 26; };
-  document.querySelector('#viewDoor').onclick = () => { az = -1.2; polar = 1.15; dist = 14; };
-  document.querySelector('#viewTop').onclick = () => { az = 0.6; polar = 0.2; dist = 30; };
+  // #404 leg 2: camera-move LOD transitions. Debounced re-cut from
+  // the current eye on drag end / view preset; on failure the
+  // previous cut stays submitted (never a hole).
+  let clusterRecutTimer = null;
+  const scheduleClusterRecut = () => {
+    clearTimeout(clusterRecutTimer);
+    clusterRecutTimer = setTimeout(async () => {
+      if (!clusterSceneInputs || !applyClusterCut) return;
+      try {
+        const eye = eyeFrom();
+        const vp = multiply(perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 200), lookAt(eye, target, [0, 1, 0]));
+        const proof = await clusterToggleProof(clusterSceneInputs.positions, clusterSceneInputs.groups,
+          frustumFromMatrix(vp),
+          { cameraPosition: eye, fovY: Math.PI / 3, viewportHeight: canvas.height, errorThresholdPx: 2, multiDraw: multiDrawAvailable });
+        await applyClusterCut(proof);
+        renderClusterCounters(proof, document.querySelector('#clusterToggle').checked);
+      } catch (e) { log('cluster re-cut failed (keeping previous cut):', String(e?.message ?? e)); }
+    }, 250);
+  };
+  canvas.addEventListener('pointerup', () => { drag = null; scheduleClusterRecut(); });
+  document.querySelector('#viewDefault').onclick = () => { az = 0.6; polar = 1.1; dist = 26; scheduleClusterRecut(); };
+  document.querySelector('#viewDoor').onclick = () => { az = -1.2; polar = 1.15; dist = 14; scheduleClusterRecut(); };
+  document.querySelector('#viewTop').onclick = () => { az = 0.6; polar = 0.2; dist = 30; scheduleClusterRecut(); };
   document.querySelector('#spawn').onclick = () => spawnCrate();
   document.querySelector('#reset').onclick = resetCrates;
   document.querySelector('#joint').onclick = toggleJoint;
