@@ -166,8 +166,8 @@ try {
   record.legs.pointShadow = { first: shadow1, second: shadow2 };
   if (!(shadow1.shadowPx > 2000 && shadow2.shadowPx > 2000))
     fail(`shadow footprint too small: ${shadow1.shadowPx}/${shadow2.shadowPx}px`);
-  if (shadow1.drawCallsOn !== shadow1.drawCallsOff + 6)
-    fail(`shadow draw calls on=${shadow1.drawCallsOn} off=${shadow1.drawCallsOff} (want +6)`);
+  if (shadow1.drawCallsOn !== shadow1.drawCallsOff + 2 * 6)
+    fail(`shadow draw calls on=${shadow1.drawCallsOn} off=${shadow1.drawCallsOff} (want +12: 2 casters × 6 cube faces)`);
   const centroidMove = shadow1.centroid && shadow2.centroid
     ? Math.hypot(shadow2.centroid[0] - shadow1.centroid[0],
         shadow2.centroid[1] - shadow1.centroid[1])

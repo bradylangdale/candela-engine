@@ -336,6 +336,50 @@ export class OctahedralCache {
 }
 
 /**
+ * Hit shading for octahedral re-trace (#362 first vertical slice,
+ * #318 hit-shading acceptance): on a hit, stored radiance is
+ * `albedo * incoming + emissive` at the hit point; on a miss the
+ * caller radiance (sky/emissive) is stored unchanged. Without
+ * `hitShading` the trace is byte-identical to the pre-#362 path.
+ */
+export interface OctaHitShading {
+  albedo: readonly [number, number, number];
+  emissive?: readonly [number, number, number];
+}
+/** Callback returning hit shading (albedo + optional emissive) for a traced hit. */
+export type OctaHitShadingFn = (
+  hitPoint: Vec3,
+  dir: Vec3,
+  distance: number,
+) => OctaHitShading;
+
+function applyOctaHitShading(
+  incoming: readonly [number, number, number],
+  hit: OctaHitShading,
+): [number, number, number] {
+  const emis: readonly [number, number, number] = hit.emissive ?? [0, 0, 0];
+  if (
+    ![
+      hit.albedo[0],
+      hit.albedo[1],
+      hit.albedo[2],
+      emis[0],
+      emis[1],
+      emis[2],
+    ].every(Number.isFinite)
+  ) {
+    throw new Error(
+      "retraceOctahedralProbe: hitShading returned non-finite albedo/emissive",
+    );
+  }
+  return [
+    hit.albedo[0] * incoming[0] + emis[0],
+    hit.albedo[1] * incoming[1] + emis[1],
+    hit.albedo[2] * incoming[2] + emis[2],
+  ];
+}
+
+/**
  * Re-trace one probe (#318 slice 3): cast `rays` deterministic
  * Fibonacci directions from `origin` against the baked SDF
  * (`sphereTrace`), aggregating per octahedral bin the mean
@@ -351,7 +395,9 @@ export function retraceOctahedralProbe(
   origin: Vec3,
   field: SDFField,
   radiance: (dir: Vec3) => readonly [number, number, number],
-  options: { maxDist: number; rays?: number } = { maxDist: 32 },
+  options: { maxDist: number; rays?: number; hitShading?: OctaHitShadingFn } = {
+    maxDist: 32,
+  },
 ): number {
   const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
   if (!Number.isInteger(rays) || rays < 2)
@@ -378,7 +424,18 @@ export function retraceOctahedralProbe(
   for (const dir of fibonacciDirections(rays)) {
     const hit = sphereTrace(field, origin, dir, options.maxDist);
     const dist = hit.distance >= 0 ? hit.distance : options.maxDist;
-    const rad = radiance(dir);
+    let rad = radiance(dir);
+    if (hit.distance >= 0 && options.hitShading) {
+      const hp: Vec3 = [
+        origin[0] + dir[0] * hit.distance,
+        origin[1] + dir[1] * hit.distance,
+        origin[2] + dir[2] * hit.distance,
+      ];
+      rad = applyOctaHitShading(
+        rad as readonly [number, number, number],
+        options.hitShading(hp, dir, hit.distance),
+      );
+    }
     const bin = octahedralBin(dir);
     let acc = bins.get(bin);
     if (!acc) {
@@ -422,7 +479,12 @@ export function updateOctahedralBatch(
   positions: readonly Vec3[],
   field: SDFField,
   radiance: (dir: Vec3) => readonly [number, number, number],
-  options: { budget: number; maxDist: number; rays?: number },
+  options: {
+    budget: number;
+    maxDist: number;
+    rays?: number;
+    hitShading?: OctaHitShadingFn;
+  },
 ): { probes: number[]; raysTraced: number } {
   if (!Number.isInteger(options.budget) || options.budget < 1)
     throw new Error(
@@ -453,6 +515,9 @@ export function updateOctahedralBatch(
       {
         maxDist: options.maxDist,
         ...(options.rays === undefined ? {} : { rays: options.rays }),
+        ...(options.hitShading === undefined
+          ? {}
+          : { hitShading: options.hitShading }),
       },
     );
   }
@@ -564,7 +629,9 @@ export function buildOctahedralRayResults(
   positions: readonly Vec3[],
   field: SDFField,
   radiance: (dir: Vec3) => readonly [number, number, number],
-  options: { maxDist: number; rays?: number } = { maxDist: 32 },
+  options: { maxDist: number; rays?: number; hitShading?: OctaHitShadingFn } = {
+    maxDist: 32,
+  },
 ): Float32Array {
   const rays = options.rays ?? OCTA_RAYS_PER_PROBE;
   if (!Number.isInteger(rays) || rays < 2)
@@ -601,7 +668,18 @@ export function buildOctahedralRayResults(
       );
     for (const dir of fibonacciDirections(rays)) {
       const hit = sphereTrace(field, origin, dir, options.maxDist);
-      const rad = radiance(dir);
+      let rad = radiance(dir);
+      if (hit.distance >= 0 && options.hitShading) {
+        const hp: Vec3 = [
+          origin[0] + dir[0] * hit.distance,
+          origin[1] + dir[1] * hit.distance,
+          origin[2] + dir[2] * hit.distance,
+        ];
+        rad = applyOctaHitShading(
+          rad as readonly [number, number, number],
+          options.hitShading(hp, dir, hit.distance),
+        );
+      }
       if (
         !Number.isFinite(rad[0]) ||
         !Number.isFinite(rad[1]) ||

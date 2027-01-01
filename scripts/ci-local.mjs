@@ -79,6 +79,7 @@ const GROUPS = [
           'scripts/harness.test.mjs',
           'scripts/demo-engine-gate.test.mjs',
           'scripts/static-demo-check.test.mjs',
+          'scripts/build-engine-web.test.mjs',
         ],
       ],
       // coverage is report-only in CI and slow; full mode only.
@@ -86,6 +87,10 @@ const GROUPS = [
       ['node', ['scripts/build-engine-web.mjs', '--check']],
       ['node', ['scripts/build-physics-web.mjs', '--check']],
       ['node', ['scripts/gen-m2-bake.mjs', '--check']],
+      // #365 item 2: m4/m5 HTML + rapier vendor sync gates.
+      ['python3', ['scripts/build-m4-demo.py', '--check']],
+      ['python3', ['scripts/build-m5-demo.py', '--check']],
+      ['node', ['scripts/build-vendor.mjs', '--check']],
       ['node', ['scripts/demo-engine-gate.mjs']],
     ],
   },
@@ -194,6 +199,42 @@ const GROUPS = [
       ['node', ['scripts/python-bridge-check.mjs', '--out', 'ci-local-out/python-bridge-check.json']],
       ['node', ['scripts/shadow-coverage-check.mjs', '--out', 'ci-local-out/shadow-coverage-check.json']],
       ['node', ['scripts/shadow-contact-check.mjs', '--out', 'ci-local-out/shadow-contact-check.json']],
+    ],
+  },
+  {
+    name: 'self-serve-merged',
+    workflow: 'ci.yml',
+    browser: true,
+    steps: [
+      ['node', ['scripts/merged-check.mjs', '--out', 'ci-local-out/merged-check.json']],
+      [
+        'node',
+        [
+          'scripts/merged-check.mjs',
+          '--profile',
+          'webgpu-vulkan',
+          '--out',
+          'ci-local-out/merged-check-webgpu.json',
+        ],
+      ],
+    ],
+  },
+  {
+    name: 'self-serve-texture',
+    workflow: 'ci.yml',
+    browser: true,
+    steps: [
+      ['node', ['scripts/texture-check.mjs', '--out', 'ci-local-out/texture-check.json']],
+      [
+        'node',
+        [
+          'scripts/texture-check.mjs',
+          '--profile',
+          'webgpu-vulkan',
+          '--out',
+          'ci-local-out/texture-check-webgpu.json',
+        ],
+      ],
     ],
   },
   {

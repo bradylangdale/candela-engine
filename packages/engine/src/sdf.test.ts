@@ -8,6 +8,7 @@ import {
   buildSDFClipmap,
   clipmapBudgetReport,
   clipmapDistance,
+  measureThinGeometryLeak,
   SDF_BUDGET_BYTES,
   type SDFInstance,
   sampleClipmap,
@@ -226,6 +227,102 @@ describe("softShadow", () => {
         softShadow(field, [0, -2.5, 0], [0, 5, 0], 0.08, maxSteps),
       ).toThrow(/maxSteps must be an integer >= 1/);
     }
+  });
+});
+
+describe("thin-geometry leak", () => {
+  const bounds2 = { min: [-2, -2, -2] as const, max: [2, 2, 2] as const };
+  const ray = {
+    origin: [0, 1.5, 0] as const,
+    direction: [0, -1, 0] as const,
+    maxDist: 4,
+  };
+
+  it("reports detection and trace leak per resolution for a 0.08-thick plate", () => {
+    const plate: SDFInstance = {
+      name: "plate",
+      box: { center: [0, 0, 0], halfExtents: [1, 0.04, 1] },
+      offset: [0, 0, 0],
+    };
+    const report = measureThinGeometryLeak(
+      plate,
+      bounds2,
+      [16, 32, 64, 128],
+      ray,
+    );
+    expect(report.rows.map((r) => r.resolution)).toEqual([16, 32, 64, 128]);
+    // Voxel centres at ±voxelSize/2: inside the plate only when voxelSize/2 < 0.04.
+    expect(report.rows.map((r) => r.detected)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+    expect(report.rows.map((r) => r.traceDistance)).toEqual([
+      -1,
+      -1,
+      expect.any(Number),
+      expect.any(Number),
+    ]);
+    const hit64 = report.rows[2]!.traceDistance;
+    expect(hit64).toBeGreaterThan(1.3);
+    expect(hit64).toBeLessThan(1.6); // true surface at y=0.04 -> distance 1.46
+    for (const row of report.rows) {
+      expect(row.thickness).toBeCloseTo(0.08, 10);
+      expect(row.voxelSize).toBeCloseTo(4 / row.resolution, 10);
+      expect(row.traceSteps).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it("pushes the detection threshold to 128 for a 0.04-thick plate", () => {
+    const plate: SDFInstance = {
+      name: "thin-plate",
+      box: { center: [0, 0, 0], halfExtents: [1, 0.02, 1] },
+      offset: [0, 0, 0],
+    };
+    const report = measureThinGeometryLeak(plate, bounds2, [32, 64, 128], ray);
+    expect(report.rows.map((r) => r.detected)).toEqual([false, false, true]);
+    expect(report.rows[0]!.traceDistance).toBe(-1);
+    expect(report.rows[2]!.traceDistance).toBeGreaterThan(1.3);
+    expect(report.rows[2]!.traceDistance).toBeLessThan(1.6);
+  });
+
+  it("reports the smallest half-extent as thickness for an x-thin plate", () => {
+    const plate: SDFInstance = {
+      name: "x-thin-plate",
+      box: { center: [0, 0, 0], halfExtents: [0.04, 1, 1] },
+      offset: [0, 0, 0],
+    };
+    const xRay = {
+      origin: [1.5, 0, 0] as const,
+      direction: [-1, 0, 0] as const,
+      maxDist: 4,
+    };
+    const report = measureThinGeometryLeak(plate, bounds2, [32, 64], xRay);
+    for (const row of report.rows) {
+      expect(row.thickness).toBeCloseTo(0.08, 10);
+    }
+    expect(report.rows.map((r) => r.detected)).toEqual([false, true]);
+    expect(report.rows[0]!.traceDistance).toBe(-1);
+    expect(report.rows[1]!.traceDistance).toBeGreaterThan(1.3);
+    expect(report.rows[1]!.traceDistance).toBeLessThan(1.6); // true surface at x=0.04 -> distance 1.46
+  });
+
+  it("rejects empty and degenerate resolution lists", () => {
+    const plate: SDFInstance = {
+      name: "plate",
+      box: { center: [0, 0, 0], halfExtents: [1, 0.04, 1] },
+      offset: [0, 0, 0],
+    };
+    expect(() => measureThinGeometryLeak(plate, bounds2, [], ray)).toThrow(
+      /at least one resolution/,
+    );
+    expect(() => measureThinGeometryLeak(plate, bounds2, [1], ray)).toThrow(
+      /resolution/,
+    );
+    expect(() => measureThinGeometryLeak(plate, bounds2, [32.5], ray)).toThrow(
+      /resolution/,
+    );
   });
 });
 

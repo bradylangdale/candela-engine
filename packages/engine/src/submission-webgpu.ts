@@ -5,7 +5,7 @@
  * class moved verbatim — pipelines, bind groups, shadow/probe textures,
  * and submission — no behaviour, uniform layout, or draw order changed.
  * Depends only on `submission.ts` types (type-only) and its shared
- * `shadowPlan` / `packPointShadowUniforms` / `FALLBACK_TEX_KEY`, the
+ * `shadowPlan` / `packPointShadowUniforms` in `submission-shadow.ts` and `FALLBACK_TEX_KEY`, the
  * uniform packers in `submission-uniforms.ts`, the WGSL shader strings
  * in `submission-shaders.ts`, and `textures.ts` / `uniform-pool.ts`.
  * `submission.ts` imports it so `index.ts` / `apps/web/engine.js`
@@ -23,12 +23,13 @@ import type {
   SubmissionSample,
   SubmissionScene,
 } from "./submission";
-import {
-  FALLBACK_TEX_KEY,
-  packPointShadowUniforms,
-  shadowPlan,
-} from "./submission";
+import { FALLBACK_TEX_KEY } from "./submission";
 import { AO_WGSL, UPSAMPLE_WGSL, WGSL } from "./submission-shaders";
+import {
+  packPointShadowUniforms,
+  shadowDrawCalls,
+  shadowPlan,
+} from "./submission-shadow";
 import {
   IDENTITY,
   modelDeterminantSign,
@@ -1214,7 +1215,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
           : 1
         : 0;
     return {
-      drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
+      drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws,
       triangles,
       mainDrawCalls: scene.meshes.length,
       mainTriangles:

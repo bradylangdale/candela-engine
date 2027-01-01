@@ -105,6 +105,14 @@ DEMOS = [
      "Sponza: dynamic GI + physics",
      "Intel Sponza CC-BY derivative rendered by the engine submission layer: dynamic GI from the shared proxy set, physics crates + joint contraption, staged loading (#265). Asset staged from the pinned sponza-derivative-v1 release at build time (#302).",
      "#265"),
+    ("apps/web/merged-demo.html", "demos/merged/index.html",
+     "Merged shading proof",
+     "8-cell toggle matrix (GI x shadow/key x albedo) on both lanes, asserted by scripts/merged-check.mjs (#262).",
+     "#262"),
+    ("apps/web/texture-demo.html", "demos/texture/index.html",
+     "Texture submission proof",
+     "Checker baseColor reads differently on opposite squares plus a spread of presented colours on both lanes, asserted by scripts/texture-check.mjs (#260).",
+     "#260"),
 ]
 
 EXPORT_RE = re.compile(
@@ -413,12 +421,12 @@ def theme_demos(out):
                 src_fixture = ROOT / "packages/engine/fixtures" / fixture_name
                 if src_fixture.exists():
                     shutil.copyfile(src_fixture, dpath.parent / fixture_name)
-        # Generic sibling rule (#190): any demo importing './shared.js'
-        # gets apps/web/shared.js copied next to the themed copy —
+        # Generic sibling rule (#190): any demo importing './engine.js' or
+        # './physics.js' gets that file copied next to the themed copy —
         # plain static hosting resolves nothing, so per-demo special
         # cases silently 404'd the smoke demo (#46) the same way
         # #187 did for physics. Import presence drives the copy.
-        for sibling in ("shared.js", "engine.js", "physics.js"):
+        for sibling in ("engine.js", "physics.js"):
             if re.search(rf"""['"]\./{re.escape(sibling)}['"]""", text):
                 asset = ROOT / "apps/web" / sibling
                 if asset.exists():

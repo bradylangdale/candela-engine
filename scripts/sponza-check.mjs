@@ -55,7 +55,12 @@ try {
   record.errors.push(...errors);
   record.ok = report?.ok === true && report.lane !== "none" && errors.length === 0
     && report.primitives === 405 && (report.giDelta ?? 0) > 0.5
-    && (report.shadowDelta ?? 0) > 0.25 && report.frameMs != null
+    // #373 leg 3: two-sided GI-strength bound. Calibrated 2026-12-31
+    // from measured giDelta=26.29 on webgl2 (upper = 2x headroom;
+    // 3x exaggeration ~79 fails). Negative control: upper 26 fails
+    // on measured 26.29.
+    && (report.giDelta ?? 0) <= 52
+    && (report.shadowDelta ?? 0) > 0.25 && (report.skyTintDelta ?? 0) > 2 && report.frameMs != null
     && (report.settle?.finalSpeed ?? 999) < 0.5
     && (report.jointRange ?? 0) > 0
     && (report.drawCalls ?? 0) >= 405

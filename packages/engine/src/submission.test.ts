@@ -11,6 +11,7 @@ import {
   resolvePointShadow,
   SUBMISSION_UNIFORM_FLOATS,
   shadowCasters,
+  shadowDrawCalls,
   shadowPlan,
 } from "./submission";
 import { GLSL_FRAG, WGSL } from "./submission-shaders";
@@ -233,6 +234,14 @@ describe("submission layer (#204)", () => {
     expect(plan?.vps).toHaveLength(6);
     expect(plan?.resolution).toBe(512);
     expect(plan?.casters).toHaveLength(1);
+    expect(shadowDrawCalls(plan)).toBe(6);
+    expect(shadowDrawCalls(null)).toBe(0);
+    const three = Array.from({ length: 3 }, () => ({
+      geometry: geo,
+    }));
+    const plan3 = shadowPlan({ ...litScene, meshes: three }, false);
+    expect(plan3?.casters).toHaveLength(3);
+    expect(shadowDrawCalls(plan3)).toBe(18);
     expect(
       shadowPlan(
         {
