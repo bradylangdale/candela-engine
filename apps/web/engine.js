@@ -794,8 +794,9 @@ function modeOf(scene) {
  * tangent attribute present), 91 `normalScale`, 103
  * `occlusionStrength`, 104 `alphaMode` (#261: 0 OPAQUE, 1 MASK,
  * 2 BLEND), 105 `alphaCutoff`, 106 `receiveShadow` (#250; was
- * pad), 107 pad, 108-111 `shadowParams` (enabled, bias,
- * normalBias, texel), 112-115 `shadowParams2` (near, far, -, -).
+ * pad), 107 `tonemap` (#356 scene-level flag; was pad), 108-111
+ * `shadowParams` (enabled, bias, normalBias, texel), 112-115
+ * `shadowParams2` (near, far, -, -).
  * Shadow rows append after the #260/#261 tail so texture/alpha
  * offsets never move. */
 export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8;
@@ -945,6 +946,7 @@ export function packSubmissionUniforms(scene, mesh) {
     // params in the appended rows; all zero when not opted in, so
     // the shader's enabled check keeps unshadowed scenes exact.
     u[106] = mesh.receiveShadow === false ? 0 : 1;
+    u[107] = scene.tonemap ? 1 : 0; // #356 scene-level tonemap flag
     const shadow = resolvePointShadow(scene);
     if (shadow) {
         u[108] = 1; // enabled
@@ -1019,7 +1021,7 @@ struct Uniforms {
   giOrigin: vec3f, giIntensity: f32,
   giSpacing: vec3f, giPad: f32,
   giDims: vec3f, occlusionStrength: f32,
-  alphaMode: f32, alphaCutoff: f32, receiveShadow: f32, pad2: f32,
+  alphaMode: f32, alphaCutoff: f32, receiveShadow: f32, tonemap: f32,
   shadowParams: vec4f, shadowParams2: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -1436,6 +1438,19 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   } else if (u.mode > 1.5 && u.mode < 2.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
+  // Scene-level tonemap (#356): ACES + sRGB tail for modes without
+  // their own baked tonemap (5 pbr / 7 merged already apply it
+  // inline, so the flag is ignored there). Emissive stays additive
+  // after the tail, matching the 5/7 path.
+  let sceneTonemap = u.tonemap > 0.5
+    && !((u.mode > 4.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5));
+  if (sceneTonemap) {
+    let x = max(rgb, vec3f(0.0));
+    let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
+      vec3f(0.0), vec3f(1.0));
+    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
+      step(vec3f(0.0031308), aces));
+  }
   // Interleaved-gradient-noise dither (+/-0.5/255): smooth gradients
   // (point-light falloff) otherwise quantize to visible 8-bit contour
   // bands on the rgba8 canvas (Brady, 2026-12-28).
@@ -1604,6 +1619,7 @@ uniform vec3 uKeyPos; uniform vec3 uKeyColor; uniform float uTexel;
 uniform float uMetalness; uniform float uUseFace;
 uniform float uTexFlags; uniform float uNormalScale; uniform float uOcclusionStrength;
 uniform float uAlphaMode; uniform float uAlphaCutoff;
+uniform float uTonemap; // #356 scene-level tonemap flag (packed slot 107)
 uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
 uniform float uLightRadius; uniform vec3 uEnvRadiance;
 uniform vec3 uFillPos; uniform vec3 uFillColor;
@@ -1966,6 +1982,18 @@ void main() {
         + uLightColor * spec * atten * shadow;
   } else if (uMode > 1.5 && uMode < 2.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
+  }
+  // Scene-level tonemap (#356): ACES + sRGB tail for modes without
+  // their own baked tonemap (5 pbr / 7 merged already apply it
+  // inline, so the flag is ignored there). Emissive stays additive
+  // after the tail, matching the 5/7 path.
+  bool sceneTonemap = uTonemap > 0.5
+    && !((uMode > 4.5 && uMode < 5.5) || (uMode > 6.5 && uMode < 7.5));
+  if (sceneTonemap) {
+    vec3 x = max(rgb, vec3(0.0));
+    vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
+      step(vec3(0.0031308), aces));
   }
   // IGN dither, matching the WebGPU lane (see WGSL fs).
   float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
@@ -2450,6 +2478,7 @@ export class WebGL2Renderer {
             "uAlphaCutoff",
             "uShadowParams",
             "uReceiveShadow",
+            "uTonemap",
         ])
             this.uniforms.set(name, gl.getUniformLocation(prog, name));
         for (let i = 0; i < 6; i++) {
@@ -2831,6 +2860,7 @@ void main() {
             gl.uniform1f(loc("uUseFace"), u[89]);
             gl.uniform4fv(loc("uShadowParams"), u.subarray(108, 112));
             gl.uniform1f(loc("uReceiveShadow"), u[106]);
+            gl.uniform1f(loc("uTonemap"), u[107]); // #356 scene-level tonemap flag
             if (scene.pbr && framePbr) {
                 const pb = framePbr;
                 for (let i = 0; i < 8; i++) {
