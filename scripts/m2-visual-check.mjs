@@ -118,7 +118,7 @@ async function capture(browser, api, lane) {
     entry.bake = await page.evaluate(() => window.__candelaBake ?? null);
     const L = entry.lumen || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
-    const expectDraws = api === 'webgpu' ? 9 : 8; // +1 AO pass on WebGPU (engine counts 2 scene + 6 cascade + 1 AO)
+    const expectDraws = api === 'webgpu' ? 15 : 14; // +1 AO pass on WebGPU (engine counts 2 scene + 2 casters × 6 cascades + 1 AO)
     if (L.drawCalls !== expectDraws) entry.failures.push(`drawCalls=${L.drawCalls} != ${expectDraws}`);
     const tris = api === 'webgpu' ? 99 : 98;
     if (L.triangles !== tris) entry.failures.push(`triangles=${L.triangles} != ${tris}`);

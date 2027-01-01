@@ -29,7 +29,7 @@ async function runLane(browser, api, timeout) {
     entry.bake = await page.evaluate(() => window.__candelaBake ?? null);
     const L = entry.candela || {};
     if (!(L.frame >= minFrames)) entry.failures.push(`frame=${L.frame} < ${minFrames}`);
-    const expectDraws = api === 'webgpu' ? 9 : 8;
+    const expectDraws = api === 'webgpu' ? 15 : 14; // 2 scene + 2 casters × 6 cascades + 1 AO on WebGPU
     if (L.drawCalls !== expectDraws) entry.failures.push(`drawCalls=${L.drawCalls} != ${expectDraws}`);
     const tris = api === 'webgpu' ? 99 : 98;
     if (L.triangles !== tris) entry.failures.push(`triangles=${L.triangles} != ${tris}`);

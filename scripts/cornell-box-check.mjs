@@ -264,8 +264,8 @@ if (!hasFlag('webgpu-presented-only')) {
     if (!(Math.abs(total(shadowOnPx.floorCentre) - total(shadowOffPx.floorCentre))
         <= total(shadowOffPx.floorCentre) * 0.1))
       fail(`open floor centre changed with shadows: on=${shadowOnPx.floorCentre} off=${shadowOffPx.floorCentre}`);
-    if (shadowOnState.drawCalls !== shadowOffState.drawCalls + 6)
-      fail(`shadow draw calls on=${shadowOnState.drawCalls} off=${shadowOffState.drawCalls} (want +6 cube faces)`);
+    if (shadowOnState.drawCalls !== shadowOffState.drawCalls + 8 * 6)
+      fail(`shadow draw calls on=${shadowOnState.drawCalls} off=${shadowOffState.drawCalls} (want +48: 8 casters × 6 cube faces)`);
     await page.click('#shadow-toggle');
     await waitFrames(2);
 
