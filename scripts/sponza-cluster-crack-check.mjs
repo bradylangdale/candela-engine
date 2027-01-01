@@ -51,12 +51,21 @@ try {
   });
   // CI (Chrome 159 / SwiftShader) cold-start exceeds 180s on this head
   // (f6f5442: report not published within 180000ms, same cold-start as
-  // the sponza-check 180s→300s bump in b56d77f). 300s gives the runner
-  // headroom without changing any assertion.
+  // the sponza-check 180s→300s bump in b56d77f). The two globals are
+  // published independently: __sponzaClusterCut from the async proof
+  // IIFE (before renderer init), __sponzaReport only after ~12 fresh
+  // renderer proof legs. Wait for them separately so a stall names
+  // itself instead of one bare "Waiting failed": the cut gets 300s,
+  // the report 600s (255f880: WebGPU-vulkan report not published
+  // within 300s on CI; local both lanes pass). No assertion changed.
   await page.waitForFunction(
-    () => window.__sponzaReport != null && window.__sponzaClusterCut != null,
+    () => window.__sponzaClusterCut != null,
     { timeout: 300000 },
-  );
+  ).catch((e) => { throw new Error(`wait __sponzaClusterCut: ${e?.message ?? e}`); });
+  await page.waitForFunction(
+    () => window.__sponzaReport != null,
+    { timeout: 600000 },
+  ).catch((e) => { throw new Error(`wait __sponzaReport: ${e?.message ?? e}`); });
   record.cut = await page.evaluate(() => window.__sponzaClusterCut ?? null);
   record.report = await page.evaluate(() => window.__sponzaReport ?? null);
 

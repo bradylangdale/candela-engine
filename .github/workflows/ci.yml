@@ -440,7 +440,7 @@ jobs:
   # on the staged asset (no browser; needs only the Sponza cache).
   self-serve-cluster:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
