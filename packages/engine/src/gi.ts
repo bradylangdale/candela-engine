@@ -39,8 +39,8 @@
  * blur; probe visibility is a reduced DDGI form (#252 L1): 6
  * soft axis-bin depth moments per probe (mean distance per bin,
  * variance per axis pair, distances clamped to a 2-spacing
- * visibility horizon, env miss = horizon) with a squared
- * Chebyshev weight per trilinear corner, renormalized, in
+ * visibility horizon, env miss = horizon) with an unsquared
+ * Chebyshev weight per trilinear corner (softened #425), renormalized, in
  * `sampleGIProbeGrid`, both shader mirrors, and folded into the
  * capture hit-corner weights so relight pays nothing per frame;
  * CPU relight on both lanes (no
@@ -312,10 +312,12 @@ function giInsideBox(px: number, py: number, pz: number, box: GIBox): boolean {
 /**
  * Chebyshev visibility weight (#252 L1, DDGI reduced form):
  * 1 when the shading point is no farther than the probe's mean
- * capture distance toward it, else var / (var + diff^2), squared
- * to sharpen the coarse 6-bin moment (DDGI's octahedral depth
- * texture needs no sharpening; 6 bins do). Negative mean is the
- * absent-visibility sentinel packed in the texture alpha.
+ * capture distance toward it, else var / (var + diff^2), unsquared
+ * (#425: the squared form over-sharpens the coarse 6-bin moment
+ * and, with the bottom probe row 0.25 above the floor, suppresses
+ * corners unevenly per cell — the square-tiling amplifier).
+ * Negative mean is the absent-visibility sentinel packed in the
+ * texture alpha.
  */
 function giVisibilityWeight(
   mean: number,
@@ -324,8 +326,18 @@ function giVisibilityWeight(
 ): number {
   if (mean < 0 || dist <= mean) return 1;
   const diff = dist - mean;
-  const cheb = variance / (variance + diff * diff);
-  return cheb * cheb;
+  return variance / (variance + diff * diff);
+}
+
+/** C1 smoothstep shaping of a trilinear fraction (#425): linear
+ * interpolation is only C0 — the derivative breaks at every cell
+ * boundary and shows as grid lines on large flat surfaces.
+ * f*f*(3-2f) has zero derivative at both ends of the cell, so the
+ * blend is C1 across boundaries; endpoints and monotonicity are
+ * preserved. Applied identically in `sampleGIProbeGrid`, the
+ * capture hit-corner weights, and both `giIrradiance` shaders. */
+function giSmoothFrac(f: number): number {
+  return f * f * (3 - 2 * f);
 }
 
 /** Visibility weight of `probe` for a point at probe + (tx,ty,tz):
@@ -654,9 +666,10 @@ export function createGIProbeGrid(input: GIProbeGridInput): DynamicGIProbeGrid {
             const bx = Math.min(Math.floor(gx), dx - 2);
             const by = Math.min(Math.floor(gy), dy - 2);
             const bz = Math.min(Math.floor(gz), dz - 2);
-            const fx = gx - bx;
-            const fy = gy - by;
-            const fz = gz - bz;
+            // C1 smoothstep shaping (#425), same as sampleGIProbeGrid.
+            const fx = giSmoothFrac(gx - bx);
+            const fy = giSmoothFrac(gy - by);
+            const fz = giSmoothFrac(gz - bz);
             let corner = 0;
             for (let cz = 0; cz < 2; cz++)
               for (let cy = 0; cy < 2; cy++)
@@ -1317,7 +1330,10 @@ export function sampleGIProbeGrid(
   const base = g.map((v, i) =>
     Math.min(Math.floor(v), (grid.dims[i] ?? 2) - 2),
   );
-  const frac = g.map((v, i) => v - (base[i] ?? 0));
+  // C1 smoothstep shaping (#425): shape the raw fractions before
+  // any weight is formed, so the blend is C1 across cell
+  // boundaries. Base stays on the unshaped grid coordinate.
+  const frac = g.map((v, i) => giSmoothFrac(v - (base[i] ?? 0)));
   const visibility = grid.visibility;
   const rawWeights = new Float64Array(8);
   const cornerWeights = new Float64Array(8);

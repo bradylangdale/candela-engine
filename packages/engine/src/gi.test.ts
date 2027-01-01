@@ -204,10 +204,14 @@ describe("scene-capture GI probe grid (#234)", () => {
       ratio,
       `doorway leak ratio after=${ratio} before=${ratioBefore}`,
     ).toBeLessThanOrEqual(0.2);
+    // #425 softens the Chebyshev weight (unsquared) and shapes the
+    // trilinear fractions C1, so the cut is ~1.96x rather than the
+    // squared form's >2x — still a material doorway cut, and the
+    // <=0.2 absolute bound below is unchanged.
     expect(
       ratioBefore,
       `doorway leak ratio after=${ratio} before=${ratioBefore}`,
-    ).toBeGreaterThan(ratio * 2);
+    ).toBeGreaterThan(ratio * 1.8);
     // No black crush on the bright side: renormalization keeps
     // bright-room irradiance at least the plain-trilinear level
     // (occluded dark corners are downweighted, not subtracted).
@@ -233,6 +237,52 @@ describe("scene-capture GI probe grid (#234)", () => {
         dims: [2, 2, 2],
       }),
     ).toThrow(/no capture boxes/);
+  });
+});
+
+describe("C1 trilinear shaping (#425)", () => {
+  // Hand-built grid: SH0-only coefficients ramp 0, 1, 2 along +x
+  // (spacing 1, origin 0), constant in y/z. With a normal of
+  // [0,1,0] the sample is coeff * 0.28209479 (basis[0]).
+  function rampGrid() {
+    const dims: [number, number, number] = [3, 2, 2];
+    const coeffs = new Float32Array(3 * 2 * 2 * 27);
+    for (let iz = 0; iz < 2; iz++)
+      for (let iy = 0; iy < 2; iy++)
+        for (let ix = 0; ix < 3; ix++) {
+          const p = ix + 3 * (iy + 2 * iz);
+          coeffs[p * 27] = ix; // k=0 only; all channels equal
+          coeffs[p * 27 + 1] = ix;
+          coeffs[p * 27 + 2] = ix;
+        }
+    return {
+      origin: [0, 0, 0] as [number, number, number],
+      spacing: [1, 1, 1] as [number, number, number],
+      dims,
+      coefficients: coeffs,
+      bounces: 1,
+    };
+  }
+
+  it("sample either side of a cell boundary barely differs (C1, not C0)", () => {
+    const grid = rampGrid();
+    const before = sampleGIProbeGrid(grid, [0.99, 0.5, 0.5], [0, 1, 0]);
+    const after = sampleGIProbeGrid(grid, [1.01, 0.5, 0.5], [0, 1, 0]);
+    // Linear trilinear: |1.01 - 0.99| * 0.28209 = 0.00564.
+    // Smoothstep: both fractions sit at the flat ends of their
+    // cells, so the values both hug probe 1 (coeff 1).
+    expect(Math.abs(after[0] - before[0])).toBeLessThan(0.001);
+    // Exactly on the boundary the sample is the boundary probe.
+    const on = sampleGIProbeGrid(grid, [1, 0.5, 0.5], [0, 1, 0]);
+    expect(on[0]).toBeCloseTo(0.28209479, 5);
+    expect(on[1]).toBeCloseTo(on[0], 8);
+  });
+
+  it("cell midpoint still averages the two probes (endpoints preserved)", () => {
+    const grid = rampGrid();
+    const mid = sampleGIProbeGrid(grid, [0.5, 0.5, 0.5], [0, 1, 0]);
+    // s(0.5) = 0.5, so the blend is exactly (0 + 1) / 2.
+    expect(mid[0]).toBeCloseTo(0.5 * 0.28209479, 5);
   });
 });
 

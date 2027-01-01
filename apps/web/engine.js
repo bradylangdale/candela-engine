@@ -2962,7 +2962,9 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
     vec3f(0.0), u.giDims - vec3f(1.0));
   let base = min(floor(g), u.giDims - vec3f(2.0));
-  let frac = g - base;
+  // C1 smoothstep shaping of the fractions (#425): linear
+  // trilinear is only C0, derivative breaks at cell boundaries.
+  let sfrac = (g - base) * (g - base) * (vec3f(3.0) - vec3f(2.0) * (g - base));
   let n = normalize(nIn);
   let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
     0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
@@ -2974,9 +2976,9 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   for (var cz = 0; cz < 2; cz = cz + 1) {
     for (var cy = 0; cy < 2; cy = cy + 1) {
       for (var cx = 0; cx < 2; cx = cx + 1) {
-        let tri = select(1.0 - frac.x, frac.x, cx == 1)
-          * select(1.0 - frac.y, frac.y, cy == 1)
-          * select(1.0 - frac.z, frac.z, cz == 1);
+        let tri = select(1.0 - sfrac.x, sfrac.x, cx == 1)
+          * select(1.0 - sfrac.y, sfrac.y, cy == 1)
+          * select(1.0 - sfrac.z, sfrac.z, cz == 1);
         let probe = i32(base.x) + cx
           + i32(u.giDims.x) * (i32(base.y) + cy
             + i32(u.giDims.y) * (i32(base.z) + cz));
@@ -2998,8 +3000,8 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
         var vis = 1.0;
         if (mean >= 0.0 && dist > mean) {
           let diff = dist - mean;
-          let cheb = variance / (variance + diff * diff);
-          vis = cheb * cheb;
+          // Unsquared (#425): squared over-sharpens the 6-bin moment.
+          vis = variance / (variance + diff * diff);
         }
         rawWeights[corner] = tri;
         weights[corner] = tri * vis;
@@ -3517,7 +3519,9 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
     vec3(0.0), uGiDims - vec3(1.0));
   vec3 base = min(floor(g), uGiDims - vec3(2.0));
-  vec3 frac = g - base;
+  // C1 smoothstep shaping of the fractions (#425): linear
+  // trilinear is only C0, derivative breaks at cell boundaries.
+  vec3 sfrac = (g - base) * (g - base) * (vec3(3.0) - vec3(2.0) * (g - base));
   vec3 n = normalize(nIn);
   float basis[9];
   basis[0] = 0.28209479; basis[1] = 0.48860252*n.y; basis[2] = 0.48860252*n.z;
@@ -3531,9 +3535,9 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   for (int cz = 0; cz < 2; cz++)
     for (int cy = 0; cy < 2; cy++)
       for (int cx = 0; cx < 2; cx++) {
-        float tri = (cx == 1 ? frac.x : 1.0 - frac.x)
-          * (cy == 1 ? frac.y : 1.0 - frac.y)
-          * (cz == 1 ? frac.z : 1.0 - frac.z);
+        float tri = (cx == 1 ? sfrac.x : 1.0 - sfrac.x)
+          * (cy == 1 ? sfrac.y : 1.0 - sfrac.y)
+          * (cz == 1 ? sfrac.z : 1.0 - sfrac.z);
         int probe = int(base.x) + cx
           + int(uGiDims.x) * (int(base.y) + cy
             + int(uGiDims.y) * (int(base.z) + cz));
@@ -3555,8 +3559,8 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
         float vis = 1.0;
         if (mean >= 0.0 && dist > mean) {
           float diff = dist - mean;
-          float cheb = variance / (variance + diff * diff);
-          vis = cheb * cheb;
+          // Unsquared (#425): squared over-sharpens the 6-bin moment.
+          vis = variance / (variance + diff * diff);
         }
         rawWeights[corner] = tri;
         weights[corner] = tri * vis;
@@ -6815,8 +6819,8 @@ export async function webgpuShadowProof() {
  * blur; probe visibility is a reduced DDGI form (#252 L1): 6
  * soft axis-bin depth moments per probe (mean distance per bin,
  * variance per axis pair, distances clamped to a 2-spacing
- * visibility horizon, env miss = horizon) with a squared
- * Chebyshev weight per trilinear corner, renormalized, in
+ * visibility horizon, env miss = horizon) with an unsquared
+ * Chebyshev weight per trilinear corner (softened #425), renormalized, in
  * `sampleGIProbeGrid`, both shader mirrors, and folded into the
  * capture hit-corner weights so relight pays nothing per frame;
  * CPU relight on both lanes (no
@@ -6870,17 +6874,28 @@ function giInsideBox(px, py, pz, box) {
 /**
  * Chebyshev visibility weight (#252 L1, DDGI reduced form):
  * 1 when the shading point is no farther than the probe's mean
- * capture distance toward it, else var / (var + diff^2), squared
- * to sharpen the coarse 6-bin moment (DDGI's octahedral depth
- * texture needs no sharpening; 6 bins do). Negative mean is the
- * absent-visibility sentinel packed in the texture alpha.
+ * capture distance toward it, else var / (var + diff^2), unsquared
+ * (#425: the squared form over-sharpens the coarse 6-bin moment
+ * and, with the bottom probe row 0.25 above the floor, suppresses
+ * corners unevenly per cell — the square-tiling amplifier).
+ * Negative mean is the absent-visibility sentinel packed in the
+ * texture alpha.
  */
 function giVisibilityWeight(mean, variance, dist) {
     if (mean < 0 || dist <= mean)
         return 1;
     const diff = dist - mean;
-    const cheb = variance / (variance + diff * diff);
-    return cheb * cheb;
+    return variance / (variance + diff * diff);
+}
+/** C1 smoothstep shaping of a trilinear fraction (#425): linear
+ * interpolation is only C0 — the derivative breaks at every cell
+ * boundary and shows as grid lines on large flat surfaces.
+ * f*f*(3-2f) has zero derivative at both ends of the cell, so the
+ * blend is C1 across boundaries; endpoints and monotonicity are
+ * preserved. Applied identically in `sampleGIProbeGrid`, the
+ * capture hit-corner weights, and both `giIrradiance` shaders. */
+function giSmoothFrac(f) {
+    return f * f * (3 - 2 * f);
 }
 /** Visibility weight of `probe` for a point at probe + (tx,ty,tz):
  *  dominant-axis bin mean + that axis pair's variance. Mirrored
@@ -7196,9 +7211,10 @@ export function createGIProbeGrid(input) {
                         const bx = Math.min(Math.floor(gx), dx - 2);
                         const by = Math.min(Math.floor(gy), dy - 2);
                         const bz = Math.min(Math.floor(gz), dz - 2);
-                        const fx = gx - bx;
-                        const fy = gy - by;
-                        const fz = gz - bz;
+                        // C1 smoothstep shaping (#425), same as sampleGIProbeGrid.
+                        const fx = giSmoothFrac(gx - bx);
+                        const fy = giSmoothFrac(gy - by);
+                        const fz = giSmoothFrac(gz - bz);
                         let corner = 0;
                         for (let cz = 0; cz < 2; cz++)
                             for (let cy = 0; cy < 2; cy++)
@@ -7774,7 +7790,10 @@ export function sampleGIProbeGrid(grid, position, normal) {
         return Math.min(Math.max(raw, 0), dim - 1);
     });
     const base = g.map((v, i) => Math.min(Math.floor(v), (grid.dims[i] ?? 2) - 2));
-    const frac = g.map((v, i) => v - (base[i] ?? 0));
+    // C1 smoothstep shaping (#425): shape the raw fractions before
+    // any weight is formed, so the blend is C1 across cell
+    // boundaries. Base stays on the unshaped grid coordinate.
+    const frac = g.map((v, i) => giSmoothFrac(v - (base[i] ?? 0)));
     const visibility = grid.visibility;
     const rawWeights = new Float64Array(8);
     const cornerWeights = new Float64Array(8);

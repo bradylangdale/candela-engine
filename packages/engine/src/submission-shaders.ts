@@ -125,7 +125,9 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
     vec3f(0.0), u.giDims - vec3f(1.0));
   let base = min(floor(g), u.giDims - vec3f(2.0));
-  let frac = g - base;
+  // C1 smoothstep shaping of the fractions (#425): linear
+  // trilinear is only C0, derivative breaks at cell boundaries.
+  let sfrac = (g - base) * (g - base) * (vec3f(3.0) - vec3f(2.0) * (g - base));
   let n = normalize(nIn);
   let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
     0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
@@ -137,9 +139,9 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   for (var cz = 0; cz < 2; cz = cz + 1) {
     for (var cy = 0; cy < 2; cy = cy + 1) {
       for (var cx = 0; cx < 2; cx = cx + 1) {
-        let tri = select(1.0 - frac.x, frac.x, cx == 1)
-          * select(1.0 - frac.y, frac.y, cy == 1)
-          * select(1.0 - frac.z, frac.z, cz == 1);
+        let tri = select(1.0 - sfrac.x, sfrac.x, cx == 1)
+          * select(1.0 - sfrac.y, sfrac.y, cy == 1)
+          * select(1.0 - sfrac.z, sfrac.z, cz == 1);
         let probe = i32(base.x) + cx
           + i32(u.giDims.x) * (i32(base.y) + cy
             + i32(u.giDims.y) * (i32(base.z) + cz));
@@ -161,8 +163,8 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
         var vis = 1.0;
         if (mean >= 0.0 && dist > mean) {
           let diff = dist - mean;
-          let cheb = variance / (variance + diff * diff);
-          vis = cheb * cheb;
+          // Unsquared (#425): squared over-sharpens the 6-bin moment.
+          vis = variance / (variance + diff * diff);
         }
         rawWeights[corner] = tri;
         weights[corner] = tri * vis;
@@ -685,7 +687,9 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
     vec3(0.0), uGiDims - vec3(1.0));
   vec3 base = min(floor(g), uGiDims - vec3(2.0));
-  vec3 frac = g - base;
+  // C1 smoothstep shaping of the fractions (#425): linear
+  // trilinear is only C0, derivative breaks at cell boundaries.
+  vec3 sfrac = (g - base) * (g - base) * (vec3(3.0) - vec3(2.0) * (g - base));
   vec3 n = normalize(nIn);
   float basis[9];
   basis[0] = 0.28209479; basis[1] = 0.48860252*n.y; basis[2] = 0.48860252*n.z;
@@ -699,9 +703,9 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   for (int cz = 0; cz < 2; cz++)
     for (int cy = 0; cy < 2; cy++)
       for (int cx = 0; cx < 2; cx++) {
-        float tri = (cx == 1 ? frac.x : 1.0 - frac.x)
-          * (cy == 1 ? frac.y : 1.0 - frac.y)
-          * (cz == 1 ? frac.z : 1.0 - frac.z);
+        float tri = (cx == 1 ? sfrac.x : 1.0 - sfrac.x)
+          * (cy == 1 ? sfrac.y : 1.0 - sfrac.y)
+          * (cz == 1 ? sfrac.z : 1.0 - sfrac.z);
         int probe = int(base.x) + cx
           + int(uGiDims.x) * (int(base.y) + cy
             + int(uGiDims.y) * (int(base.z) + cz));
@@ -723,8 +727,8 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
         float vis = 1.0;
         if (mean >= 0.0 && dist > mean) {
           float diff = dist - mean;
-          float cheb = variance / (variance + diff * diff);
-          vis = cheb * cheb;
+          // Unsquared (#425): squared over-sharpens the 6-bin moment.
+          vis = variance / (variance + diff * diff);
         }
         rawWeights[corner] = tri;
         weights[corner] = tri * vis;
