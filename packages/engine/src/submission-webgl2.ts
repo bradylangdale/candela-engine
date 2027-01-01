@@ -45,7 +45,7 @@ import {
 } from "./submission-uniforms";
 import type { SubmissionTexture } from "./textures";
 import { generateMipChain, resolveTexture } from "./textures";
-import type { PoolStats } from "./uniform-pool";
+import { hashFloats, type PoolStats } from "./uniform-pool";
 
 /** WebGL2 lane renderer: buffers, texture caches, shadow maps, SSAO pass, and submission for the submission layer. */
 export class WebGL2Renderer implements EngineRenderer {
@@ -83,21 +83,17 @@ export class WebGL2Renderer implements EngineRenderer {
     h: number;
   } | null = null;
   private aoHalfFBO: { tex: any; fbo: any; w: number; h: number } | null = null;
-  // #414 SSGI: postFBO holds GTAO output when GTAO+SSGI chain;
-  // ssgiHalfFBOs ping-pong the half-res indirect/history term.
+  // #414 SSGI: march/composite programs, GI buffer ping-pong
+  // (temporal history), composite intermediate when GTAO follows.
   private ssgiProgram: any;
   private ssgiUniforms = new Map<string, any>();
   private ssgiCompProgram: any;
   private ssgiCompUniforms = new Map<string, any>();
-  private postFBO: { tex: any; fbo: any; w: number; h: number } | null = null;
-  private ssgiHalfFBOs: ({
-    tex: any;
-    fbo: any;
-    w: number;
-    h: number;
-  } | null)[] = [null, null];
+  private ssgiFBOs: { tex: any; fbo: any; w: number; h: number }[] = [];
   private ssgiIndex = 0;
   private ssgiHistoryValid = false;
+  private ssgiLastViewProj = "";
+  private postFBO: { tex: any; fbo: any; w: number; h: number } | null = null;
   private lastError: string | null = null;
 
   private envTexture(chain: Uint8Array[][] | undefined) {
@@ -360,35 +356,6 @@ void main() {
         name,
         gl.getUniformLocation(this.gtaoProgram, name),
       );
-    this.ssgiProgram = mkProg(SSGI_FRAG);
-    for (const name of [
-      "uInvVP",
-      "uProj",
-      "uResolution",
-      "uFullResolution",
-      "uMaxDist",
-      "uSteps",
-      "uHistoryWeight",
-      "uHistoryValid",
-      "uDepthTex",
-      "uColorTex",
-      "uHistoryTex",
-    ])
-      this.ssgiUniforms.set(
-        name,
-        gl.getUniformLocation(this.ssgiProgram, name),
-      );
-    this.ssgiCompProgram = mkProg(SSGI_COMPOSITE_FRAG);
-    for (const name of [
-      "uResolution",
-      "uIntensity",
-      "uIndirectTex",
-      "uColorTex",
-    ])
-      this.ssgiCompUniforms.set(
-        name,
-        gl.getUniformLocation(this.ssgiCompProgram, name),
-      );
     this.upProgram = mkProg(UPSAMPLE_FRAG);
     for (const name of [
       "uResolution",
@@ -400,6 +367,30 @@ void main() {
       "uColorTex",
     ])
       this.upUniforms.set(name, gl.getUniformLocation(this.upProgram, name));
+    // #414 SSGI march + composite programs.
+    this.ssgiProgram = mkProg(SSGI_FRAG);
+    for (const name of [
+      "uInvVP",
+      "uProj",
+      "uResolution",
+      "uRadius",
+      "uIntensity",
+      "uTemporal",
+      "uThickness",
+      "uDepthTex",
+      "uColorTex",
+      "uHistoryTex",
+    ])
+      this.ssgiUniforms.set(
+        name,
+        gl.getUniformLocation(this.ssgiProgram, name),
+      );
+    this.ssgiCompProgram = mkProg(SSGI_COMPOSITE_FRAG);
+    for (const name of ["uResolution", "uColorTex", "uGiTex"])
+      this.ssgiCompUniforms.set(
+        name,
+        gl.getUniformLocation(this.ssgiCompProgram, name),
+      );
   }
 
   /** Scene colour+depth FBO for the GTAO pass (#314). */
@@ -497,9 +488,19 @@ void main() {
     return this.aoHalfFBO;
   }
 
-  /** Colour-only FBO for SSGI post/history targets (#414). */
-  private makeColorFBO(w: number, h: number) {
+  /** Colour-only FBO at (w,h) for SSGI buffers (#414). */
+  private ensureColorFBO(
+    slot: "post" | number,
+    w: number,
+    h: number,
+  ): { tex: any; fbo: any; w: number; h: number } {
+    const cur = slot === "post" ? this.postFBO : this.ssgiFBOs[slot];
+    if (cur?.w === w && cur?.h === h) return cur;
     const gl = this.gl;
+    if (cur) {
+      gl.deleteTexture(cur.tex);
+      gl.deleteFramebuffer(cur.fbo);
+    }
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(
@@ -527,7 +528,10 @@ void main() {
       0,
     );
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return { tex, fbo, w, h };
+    const made = { tex, fbo, w, h };
+    if (slot === "post") this.postFBO = made;
+    else this.ssgiFBOs[slot] = made;
+    return made;
   }
 
   private ensureShadowMaps(resolution: number) {
@@ -1035,19 +1039,74 @@ void main() {
     gl.depthMask(true);
     gl.disable(gl.CULL_FACE);
     let aoDraws = 0;
-    // GTAO writes postFBO when SSGI composites after it (#414).
-    const post =
-      gtao && ssgi
-        ? this.postFBO?.w === this.canvas.width &&
-          this.postFBO?.h === this.canvas.height
-          ? this.postFBO
-          : (this.postFBO = this.makeColorFBO(
-              this.canvas.width,
-              this.canvas.height,
-            ))
+    // #414 SSGI chain before GTAO: march into GI buffer
+    // (temporal ping-pong), composite into postFBO when GTAO
+    // follows or the default framebuffer otherwise.
+    let colorTex = fbo?.tex;
+    if (ssgi && fbo) {
+      gl.disable(gl.DEPTH_TEST);
+      const half = ssgi.halfRes !== false;
+      const gw = half
+        ? Math.max(1, Math.floor(this.canvas.width / 2))
+        : this.canvas.width;
+      const gh = half
+        ? Math.max(1, Math.floor(this.canvas.height / 2))
+        : this.canvas.height;
+      const cur = this.ensureColorFBO(this.ssgiIndex, gw, gh);
+      const prev = this.ensureColorFBO(1 - this.ssgiIndex, gw, gh);
+      const vpKey = hashFloats(scene.viewProj);
+      const temporal =
+        this.ssgiHistoryValid && vpKey === this.ssgiLastViewProj
+          ? Math.min(1, Math.max(0, ssgi.temporal ?? 0.85))
+          : 0;
+      this.ssgiLastViewProj = vpKey;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, cur.fbo);
+      gl.viewport(0, 0, gw, gh);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(this.ssgiProgram);
+      const su = (n: string) => this.ssgiUniforms.get(n);
+      gl.uniformMatrix4fv(su("uInvVP"), false, ssgi.invProj);
+      gl.uniformMatrix4fv(su("uProj"), false, ssgi.proj);
+      gl.uniform2f(su("uResolution"), gw, gh);
+      gl.uniform1f(su("uRadius"), ssgi.radius);
+      gl.uniform1f(su("uIntensity"), ssgi.intensity ?? 1);
+      gl.uniform1f(su("uTemporal"), temporal);
+      gl.uniform1f(su("uThickness"), Math.max(0.05, ssgi.radius * 0.25));
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, fbo.depthTex);
+      gl.uniform1i(su("uDepthTex"), 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, fbo.tex);
+      gl.uniform1i(su("uColorTex"), 1);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, prev.tex);
+      gl.uniform1i(su("uHistoryTex"), 2);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      aoDraws += 1;
+      const post = gtao
+        ? this.ensureColorFBO("post", this.canvas.width, this.canvas.height)
         : null;
-    if (gtao && fbo) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, post ? post.fbo : null);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.useProgram(this.ssgiCompProgram);
+      const cu = (n: string) => this.ssgiCompUniforms.get(n);
+      gl.uniform2f(cu("uResolution"), this.canvas.width, this.canvas.height);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, fbo.tex);
+      gl.uniform1i(cu("uColorTex"), 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, cur.tex);
+      gl.uniform1i(cu("uGiTex"), 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      aoDraws += 1;
+      if (post) colorTex = post.tex;
+      this.ssgiIndex = 1 - this.ssgiIndex;
+      this.ssgiHistoryValid = true;
+      if (!gtao) gl.enable(gl.DEPTH_TEST);
+    }
+    if (gtao && fbo) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.disable(gl.DEPTH_TEST);
       const setGtao = (w: number, h: number, mode: number) => {
         gl.useProgram(this.gtaoProgram);
@@ -1070,7 +1129,7 @@ void main() {
         gl.bindTexture(gl.TEXTURE_2D, fbo.depthTex);
         gl.uniform1i(this.gtaoUniforms.get("uDepthTex"), 0);
         gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, fbo.tex);
+        gl.bindTexture(gl.TEXTURE_2D, colorTex);
         gl.uniform1i(this.gtaoUniforms.get("uColorTex"), 1);
       };
       if (gtao.halfRes) {
@@ -1084,7 +1143,7 @@ void main() {
         setGtao(hw, hh, 1);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         aoDraws += 1;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, post ? post.fbo : null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.viewport(0, 0, this.canvas.width, this.canvas.height);
         gl.useProgram(this.upProgram);
         gl.uniform2f(
@@ -1102,7 +1161,7 @@ void main() {
         gl.bindTexture(gl.TEXTURE_2D, fbo.depthTex);
         gl.uniform1i(this.upUniforms.get("uDepthTex"), 1);
         gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, fbo.tex);
+        gl.bindTexture(gl.TEXTURE_2D, colorTex);
         gl.uniform1i(this.upUniforms.get("uColorTex"), 2);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         aoDraws += 1;
@@ -1111,73 +1170,6 @@ void main() {
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         aoDraws += 1;
       }
-      gl.enable(gl.DEPTH_TEST);
-    }
-    if (ssgi && fbo) {
-      gl.disable(gl.DEPTH_TEST);
-      const hw = Math.max(1, Math.floor(this.canvas.width / 2));
-      const hh = Math.max(1, Math.floor(this.canvas.height / 2));
-      for (let i = 0; i < 2; i++)
-        if (this.ssgiHalfFBOs[i]?.w !== hw || this.ssgiHalfFBOs[i]?.h !== hh) {
-          this.ssgiHalfFBOs[i] = this.makeColorFBO(hw, hh);
-          this.ssgiHistoryValid = false;
-        }
-      const write = this.ssgiHalfFBOs[this.ssgiIndex]!;
-      const history = this.ssgiHalfFBOs[1 - this.ssgiIndex]!;
-      const colorTex = post ? post.tex : fbo.tex;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, write.fbo);
-      gl.viewport(0, 0, hw, hh);
-      gl.clearColor(0, 0, 0, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(this.ssgiProgram);
-      gl.uniformMatrix4fv(this.ssgiUniforms.get("uInvVP"), false, ssgi.invProj);
-      gl.uniformMatrix4fv(this.ssgiUniforms.get("uProj"), false, ssgi.proj);
-      gl.uniform2f(this.ssgiUniforms.get("uResolution"), hw, hh);
-      gl.uniform2f(
-        this.ssgiUniforms.get("uFullResolution"),
-        this.canvas.width,
-        this.canvas.height,
-      );
-      gl.uniform1f(this.ssgiUniforms.get("uMaxDist"), ssgi.maxDist);
-      gl.uniform1f(this.ssgiUniforms.get("uSteps"), ssgi.steps ?? 12);
-      gl.uniform1f(
-        this.ssgiUniforms.get("uHistoryWeight"),
-        ssgi.historyWeight ?? 0.85,
-      );
-      gl.uniform1f(
-        this.ssgiUniforms.get("uHistoryValid"),
-        this.ssgiHistoryValid ? 1 : 0,
-      );
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, fbo.depthTex);
-      gl.uniform1i(this.ssgiUniforms.get("uDepthTex"), 0);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, colorTex);
-      gl.uniform1i(this.ssgiUniforms.get("uColorTex"), 1);
-      gl.activeTexture(gl.TEXTURE2);
-      gl.bindTexture(gl.TEXTURE_2D, history.tex);
-      gl.uniform1i(this.ssgiUniforms.get("uHistoryTex"), 2);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      aoDraws += 1;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-      gl.useProgram(this.ssgiCompProgram);
-      gl.uniform2f(
-        this.ssgiCompUniforms.get("uResolution"),
-        this.canvas.width,
-        this.canvas.height,
-      );
-      gl.uniform1f(this.ssgiCompUniforms.get("uIntensity"), ssgi.intensity);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, write.tex);
-      gl.uniform1i(this.ssgiCompUniforms.get("uIndirectTex"), 0);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, colorTex);
-      gl.uniform1i(this.ssgiCompUniforms.get("uColorTex"), 1);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      aoDraws += 1;
-      this.ssgiIndex = 1 - this.ssgiIndex;
-      this.ssgiHistoryValid = true;
       gl.enable(gl.DEPTH_TEST);
     }
     const err = gl.getError();

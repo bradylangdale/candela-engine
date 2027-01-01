@@ -256,6 +256,16 @@ const GROUPS = [
       [
         'node',
         [
+          'scripts/ssgi-fragment-check.mjs',
+          '--api',
+          'webgl2',
+          '--out',
+          'ci-local-out/ssgi-fragment-check.json',
+        ],
+      ],
+      [
+        'node',
+        [
           'scripts/cornell-box-check.mjs',
           '--webgpu-presented-only',
           '--out',

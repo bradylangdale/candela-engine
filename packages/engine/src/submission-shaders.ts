@@ -615,17 +615,25 @@ fn lum(rgb: vec3f) -> f32 { return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rg
     vec2f(0.06711056, 0.00583715))));
   return vec4f(centerColor * (sum / max(wsum, 1e-6)) + (ign - 0.5) / 255.0, 1.0); }`;
 
-/** WebGPU SSGI march pass (WGSL, #414): half-res hemisphere
- *  depth march mirroring ssgi.ts (Fibonacci rays, cosine weight,
- *  1/(1+dist) falloff, edge confidence, temporal history with
- *  depth-disocclusion fade). Writes indirect RGB + depth01 in
- *  alpha to the ping-pong history texture. Depth convention
- *  matches AO_WGSL: raw GL NDC z in [-1, 1]. `steps` 0 disables
- *  the march (bounce exactly zero — negative control). */
+/** WebGPU SSGI pass shader (WGSL, #414): screen-space hemisphere
+ *  march mirroring the ssgi.ts CPU reference — 16 Fibonacci rays
+ *  (golden angle, cosine-weighted), 12 linear steps to `radius`,
+ *  first hit wins, bounce = hit colour * cos / (1 + distance),
+ *  averaged over all rays (misses dilute). Receiver albedo proxy:
+ *  scene colour chromaticity (colour / max(luminance, 0.25),
+ *  clamped) — white surfaces take the full bleed, coloured
+ *  receivers modulate it, without a G-buffer. Edge fade over 8
+ *  texels (CPU EDGE_FADE_PX). Temporal: blends with the previous
+ *  GI buffer by `temporal` (renderer zeroes it when history is
+ *  invalid). Depth convention matches AO_WGSL (raw GL NDC z).
+ *  Hit test is view-space with thickness: the ray point must be
+ *  behind the sampled surface but within `thickness` of it, so
+ *  rays passing far behind geometry do not gather (a deliberate
+ *  divergence from the CPU reference, which has no thickness
+ *  test and over-gathers through walls). */
 export const SSGI_WGSL = /* wgsl */ `
 struct SSGIUniforms { invVP: mat4x4f, proj: mat4x4f, resolution: vec2f,
-  fullResolution: vec2f, maxDist: f32, steps: f32,
-  historyWeight: f32, historyValid: f32 }
+  radius: f32, intensity: f32, temporal: f32, thickness: f32, pad: vec2f }
 @group(0) @binding(0) var<uniform> ssgi: SSGIUniforms;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
 @group(0) @binding(2) var depthSampler: sampler;
@@ -643,82 +651,67 @@ fn reconstruct(uv: vec2f) -> vec3f {
   return vp.xyz / vp.w; }
 @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let uv = position.xy / ssgi.resolution;
-  let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
-  let depth01 = depth * 0.5 + 0.5;
-  if (depth > 0.9999) { return vec4f(0.0, 0.0, 0.0, depth01); }
   let viewPos = reconstruct(uv);
-  let texel = 1.0 / ssgi.fullResolution;
+  let texel = 1.0 / ssgi.resolution;
   let px = reconstruct(uv + vec2(texel.x, 0.0)) - viewPos;
   let py = reconstruct(uv + vec2(0.0, texel.y)) - viewPos;
   var normal = normalize(cross(py, px));
   if (dot(normal, viewPos) > 0.0) { normal = -normal; }
-  let seed = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(normal.y) > 0.999);
-  let t1 = normalize(cross(seed, normal));
-  let t2 = cross(normal, t1);
+  let arb = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(normal.x) > 0.9);
+  let tangent = normalize(arb - normal * dot(arb, normal));
+  let bitangent = normalize(cross(normal, tangent));
+  let color = textureSampleLevel(colorTex, colorSampler, uv, 0).rgb;
+  let lum = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+  let albedo = clamp(color / max(lum, 0.25), vec3f(0.0), vec3f(1.5));
   let origin = viewPos + normal * 0.01;
-  let steps = i32(ssgi.steps);
-  var bounce = vec3f(0.0);
-  for (var ray: i32 = 0; ray < 8; ray = ray + 1) {
-    let y = 1.0 - (f32(ray) + 0.5) / 8.0;
-    let rad = sqrt(max(0.0, 1.0 - y * y));
-    let theta = 2.39996322972865 * f32(ray);
-    let local = vec3f(rad * cos(theta), y, rad * sin(theta));
-    let dir = t1 * local.x + normal * local.y + t2 * local.z;
+  var gathered = vec3f(0.0);
+  for (var i: i32 = 0; i < 16; i = i + 1) {
+    let y = 1.0 - (f32(i) + 0.5) / 16.0;
+    let r = sqrt(max(0.0, 1.0 - y * y));
+    let theta = 2.39996322972865 * f32(i);
+    let dir = tangent * (r * cos(theta)) + normal * y
+      + bitangent * (r * sin(theta));
     for (var step: i32 = 1; step <= 12; step = step + 1) {
-      if (step > steps) { break; }
-      let t = ssgi.maxDist * f32(step) / max(f32(steps), 1.0);
+      let t = ssgi.radius * f32(step) / 12.0;
       let samplePos = origin + dir * t;
       let clip = ssgi.proj * vec4f(samplePos, 1.0);
       if (clip.w <= 0.0001) { continue; }
       var suv = vec2(clip.xy / clip.w * 0.5 + 0.5);
       suv.y = 1.0 - suv.y;
       if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
-      let expected = clip.z / clip.w;
-      let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
-      if (sampled < expected) {
-        let hitPos = reconstruct(suv);
-        // Thickness gate: a ray passing far behind a surface is
-        // not a hit on it (ssgi.ts march has the same contract
-        // via view-depth comparison).
-        if (abs(hitPos.z - samplePos.z) < 0.75) {
-          bounce += textureSampleLevel(colorTex, colorSampler, suv, 0).rgb
-            * local.y / (1.0 + t);
-          break; } } } }
-  bounce /= 8.0;
-  let border = min(min(position.x, ssgi.resolution.x - 1.0 - position.x),
-    min(position.y, ssgi.resolution.y - 1.0 - position.y));
-  bounce *= clamp(border / 8.0, 0.0, 1.0);
-  let hist = textureSampleLevel(historyTex, historySampler, uv, 0);
-  let disocclusion = clamp(1.0 - abs(hist.a - depth01) / 0.02, 0.0, 1.0);
-  let w = ssgi.historyWeight * ssgi.historyValid * disocclusion;
-  return vec4f(mix(bounce, hist.rgb, w), depth01); }`;
+      let hitPos = reconstruct(suv);
+      // Behind the sampled surface (view z more negative) but
+      // within thickness of it: a real screen-space hit.
+      if (samplePos.z < hitPos.z && samplePos.z > hitPos.z - ssgi.thickness) {
+        let hitColor = textureSampleLevel(colorTex, colorSampler, suv, 0).rgb;
+        gathered += hitColor * (y / (1.0 + t));
+        break; } } }
+  let edge = clamp(min(min(uv.x, 1.0 - uv.x) * ssgi.resolution.x,
+    min(uv.y, 1.0 - uv.y) * ssgi.resolution.y) / 8.0, 0.0, 1.0);
+  var gi = gathered / 16.0 * ssgi.intensity * albedo * edge;
+  let history = textureSampleLevel(historyTex, historySampler, uv, 0).rgb;
+  gi = mix(gi, history, ssgi.temporal);
+  return vec4f(gi, 1.0); }`;
 
-/** WebGPU SSGI composite (WGSL, #414): full-res colour +
- *  albedo-modulated half-res indirect, contribution clamped to
- *  `intensity` per channel (upper bound — no gain inflation).
- *  Receiver albedo approximated from colour chromaticity; see
- *  SubmissionSSGI contract in submission.ts. */
+/** WebGPU SSGI composite (WGSL, #414): scene colour + GI buffer
+ *  (bilinear upsample when the GI buffer is half-res). */
 export const SSGI_COMPOSITE_WGSL = /* wgsl */ `
-struct SSGICompositeUniforms { resolution: vec2f, intensity: f32, pad: f32 }
-@group(0) @binding(0) var<uniform> comp: SSGICompositeUniforms;
-@group(0) @binding(1) var indirectTex: texture_2d<f32>;
-@group(0) @binding(2) var indirectSampler: sampler;
-@group(0) @binding(3) var colorTex: texture_2d<f32>;
-@group(0) @binding(4) var colorSampler: sampler;
+struct CompUniforms { resolution: vec2f, pad: vec2f }
+@group(0) @binding(0) var<uniform> comp: CompUniforms;
+@group(0) @binding(1) var colorTex: texture_2d<f32>;
+@group(0) @binding(2) var colorSampler: sampler;
+@group(0) @binding(3) var giTex: texture_2d<f32>;
+@group(0) @binding(4) var giSampler: sampler;
 @vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
   var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
   return vec4f(p[idx], 0.0, 1.0); }
 @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let uv = position.xy / comp.resolution;
   let color = textureSampleLevel(colorTex, colorSampler, uv, 0).rgb;
-  let indirect = textureSampleLevel(indirectTex, indirectSampler, uv, 0).rgb;
-  let lum = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-  let albedo = clamp(color / max(lum, 0.05), vec3f(0.0), vec3f(1.0));
-  let contrib = min(albedo * indirect * comp.intensity,
-    vec3f(comp.intensity));
+  let gi = textureSampleLevel(giTex, giSampler, uv, 0).rgb;
   let ign = fract(52.9829189 * fract(dot(position.xy,
     vec2f(0.06711056, 0.00583715))));
-  return vec4f(color + contrib + (ign - 0.5) / 255.0, 1.0); }`;
+  return vec4f(color + gi + (ign - 0.5) / 255.0, 1.0); }`;
 
 /** WebGL2 lane vertex shader (GLSL). */
 export const GLSL_VERT = `#version 300 es
@@ -1273,15 +1266,15 @@ void main() {
     vec2(0.06711056, 0.00583715))));
   fragColor = vec4(centerColor * (sum / max(wsum, 1e-6)) + (ign - 0.5) / 255.0, 1.0); }`;
 
-/** WebGL2 SSGI march pass (GLSL, #414): mirror of SSGI_WGSL.
- *  Depth convention matches GTAO_FRAG: depth in [0, 1], UV
- *  origin bottom-left (no flip). */
+/** WebGL2 SSGI pass (GLSL, #414): mirror of SSGI_WGSL — 16
+ *  Fibonacci hemisphere rays x 12 march steps, thickness hit
+ *  test, albedo-proxy modulation, edge fade, temporal history.
+ *  WebGL UV origin is bottom-left: no flip; depth is [0, 1]. */
 export const SSGI_FRAG = `#version 300 es
 precision highp float;
 uniform mat4 uInvVP; uniform mat4 uProj;
-uniform vec2 uResolution; uniform vec2 uFullResolution;
-uniform float uMaxDist; uniform float uSteps;
-uniform float uHistoryWeight; uniform float uHistoryValid;
+uniform vec2 uResolution; uniform float uRadius;
+uniform float uIntensity; uniform float uTemporal; uniform float uThickness;
 uniform sampler2D uDepthTex; uniform sampler2D uColorTex;
 uniform sampler2D uHistoryTex;
 out vec4 fragColor;
@@ -1292,64 +1285,54 @@ vec3 reconstruct(vec2 uv) {
   return vp.xyz / vp.w; }
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
-  float depth = texture(uDepthTex, uv).r;
-  if (depth > 0.9999) { fragColor = vec4(0.0, 0.0, 0.0, depth); return; }
   vec3 viewPos = reconstruct(uv);
-  vec2 texel = 1.0 / uFullResolution;
+  vec2 texel = 1.0 / uResolution;
   vec3 px = reconstruct(uv + vec2(texel.x, 0.0)) - viewPos;
   vec3 py = reconstruct(uv + vec2(0.0, texel.y)) - viewPos;
   vec3 normal = normalize(cross(py, px));
   if (dot(normal, viewPos) > 0.0) normal = -normal;
-  vec3 seed = abs(normal.y) > 0.999 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-  vec3 t1 = normalize(cross(seed, normal));
-  vec3 t2 = cross(normal, t1);
+  vec3 arb = abs(normal.x) > 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 tangent = normalize(arb - normal * dot(arb, normal));
+  vec3 bitangent = normalize(cross(normal, tangent));
+  vec3 color = texture(uColorTex, uv).rgb;
+  float lum = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+  vec3 albedo = clamp(color / max(lum, 0.25), vec3(0.0), vec3(1.5));
   vec3 origin = viewPos + normal * 0.01;
-  int steps = int(uSteps);
-  vec3 bounce = vec3(0.0);
-  for (int ray = 0; ray < 8; ray++) {
-    float y = 1.0 - (float(ray) + 0.5) / 8.0;
-    float rad = sqrt(max(0.0, 1.0 - y * y));
-    float theta = 2.39996322972865 * float(ray);
-    vec3 local = vec3(rad * cos(theta), y, rad * sin(theta));
-    vec3 dir = t1 * local.x + normal * local.y + t2 * local.z;
+  vec3 gathered = vec3(0.0);
+  for (int i = 0; i < 16; i++) {
+    float y = 1.0 - (float(i) + 0.5) / 16.0;
+    float r = sqrt(max(0.0, 1.0 - y * y));
+    float theta = 2.39996322972865 * float(i);
+    vec3 dir = tangent * (r * cos(theta)) + normal * y
+      + bitangent * (r * sin(theta));
     for (int step = 1; step <= 12; step++) {
-      if (step > steps) break;
-      float t = uMaxDist * float(step) / max(float(steps), 1.0);
+      float t = uRadius * float(step) / 12.0;
       vec3 samplePos = origin + dir * t;
       vec4 clip = uProj * vec4(samplePos, 1.0);
       if (clip.w <= 0.0001) continue;
       vec2 suv = clip.xy / clip.w * 0.5 + 0.5;
       if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
-      float expected = clip.z / clip.w * 0.5 + 0.5;
-      float sampled = texture(uDepthTex, suv).r;
-      if (sampled < expected) {
-        vec3 hitPos = reconstruct(suv);
-        if (abs(hitPos.z - samplePos.z) < 0.75) {
-          bounce += texture(uColorTex, suv).rgb * local.y / (1.0 + t);
-          break; } } } }
-  bounce /= 8.0;
-  float border = min(min(gl_FragCoord.x, uResolution.x - 1.0 - gl_FragCoord.x),
-    min(gl_FragCoord.y, uResolution.y - 1.0 - gl_FragCoord.y));
-  bounce *= clamp(border / 8.0, 0.0, 1.0);
-  vec4 hist = texture(uHistoryTex, uv);
-  float disocclusion = clamp(1.0 - abs(hist.a - depth) / 0.02, 0.0, 1.0);
-  float w = uHistoryWeight * uHistoryValid * disocclusion;
-  fragColor = vec4(mix(bounce, hist.rgb, w), depth); }`;
+      vec3 hitPos = reconstruct(suv);
+      if (samplePos.z < hitPos.z && samplePos.z > hitPos.z - uThickness) {
+        gathered += texture(uColorTex, suv).rgb * (y / (1.0 + t));
+        break; } } }
+  float edge = clamp(min(min(uv.x, 1.0 - uv.x) * uResolution.x,
+    min(uv.y, 1.0 - uv.y) * uResolution.y) / 8.0, 0.0, 1.0);
+  vec3 gi = gathered / 16.0 * uIntensity * albedo * edge;
+  gi = mix(gi, texture(uHistoryTex, uv).rgb, uTemporal);
+  fragColor = vec4(gi, 1.0); }`;
 
 /** WebGL2 SSGI composite (GLSL, #414): mirror of
  *  SSGI_COMPOSITE_WGSL. */
 export const SSGI_COMPOSITE_FRAG = `#version 300 es
 precision highp float;
-uniform vec2 uResolution; uniform float uIntensity;
-uniform sampler2D uIndirectTex; uniform sampler2D uColorTex;
+uniform vec2 uResolution;
+uniform sampler2D uColorTex; uniform sampler2D uGiTex;
 out vec4 fragColor;
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
   vec3 color = texture(uColorTex, uv).rgb;
-  vec3 indirect = texture(uIndirectTex, uv).rgb;
-  float lum = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-  vec3 albedo = clamp(color / max(lum, 0.05), vec3(0.0), vec3(1.0));
-  vec3 contrib = min(albedo * indirect * uIntensity, vec3(uIntensity));
+  vec3 gi = texture(uGiTex, uv).rgb;
   float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
     vec2(0.06711056, 0.00583715))));
-  fragColor = vec4(color + contrib + (ign - 0.5) / 255.0, 1.0); }`;
+  fragColor = vec4(color + gi + (ign - 0.5) / 255.0, 1.0); }`;

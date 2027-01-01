@@ -109,16 +109,19 @@ export class WebGPURenderer implements EngineRenderer {
   private dummyShadow: any;
   private aoLayout: any;
   private upLayout: any;
-  // #414 SSGI: postTex holds GTAO output when GTAO+SSGI chain;
-  // ssgiTex ping-pongs the half-res indirect/history term.
-  private postTex: any;
+  // #414 SSGI: GI buffer ping-pong (temporal history), composite
+  // intermediate when GTAO also runs, history validity state.
   private ssgiTex: any[] = [];
+  private ssgiTexW = 0;
+  private ssgiTexH = 0;
   private ssgiIndex = 0;
   private ssgiHistoryValid = false;
-  private ssgiPipeline: any;
+  private ssgiLastViewProj = "";
+  private postTex: any;
   private ssgiLayout: any;
-  private ssgiCompPipeline: any;
+  private ssgiPipeline: any;
   private ssgiCompLayout: any;
+  private ssgiCompPipeline: any;
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
   private envTextures = new WeakMap<object, any>();
   private envSampler: any;
@@ -408,16 +411,6 @@ export class WebGPURenderer implements EngineRenderer {
       format: r.format,
       usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
     });
-    r.ssgiTex = [0, 1].map(() =>
-      r.device.createTexture({
-        size: [
-          Math.max(1, Math.floor(canvas.width / 2)),
-          Math.max(1, Math.floor(canvas.height / 2)),
-        ],
-        format: r.format,
-        usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
-      }),
-    );
     const aoModule = r.device.createShaderModule({ code: AO_WGSL });
     r.aoLayout = r.device.createBindGroupLayout({
       entries: [
@@ -460,6 +453,7 @@ export class WebGPURenderer implements EngineRenderer {
       },
       primitive: { topology: "triangle-list" },
     });
+    // #414 SSGI march + composite pipelines.
     const ssgiModule = r.device.createShaderModule({ code: SSGI_WGSL });
     r.ssgiLayout = r.device.createBindGroupLayout({
       entries: [
@@ -968,8 +962,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     }
     const aoActive = !!(scene.gtao ?? scene.ssao);
     const ssgiActive = !!scene.ssgi;
-    if (!ssgiActive) this.ssgiHistoryValid = false;
     const postActive = aoActive || ssgiActive;
+    if (!ssgiActive) this.ssgiHistoryValid = false;
     const sceneTarget = postActive ? this.sceneTex : target;
     const pass = encoder.beginRenderPass({
       colorAttachments: [
@@ -1098,6 +1092,118 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       if (!mesh.lines) triangles += mesh.geometry.indices.length / 3;
     }
     pass.end();
+    // #414 SSGI chain: march into the GI buffer (temporal
+    // history ping-pong), composite scene+GI into postTex when
+    // GTAO follows or straight to target otherwise. GTAO then
+    // modulates the composited colour (AO after GI detail).
+    let colorSource = this.sceneTex;
+    let ssgiDraws = 0;
+    if (ssgiActive) {
+      const ssgi = scene.ssgi!;
+      const half = ssgi.halfRes !== false;
+      const gw = half
+        ? Math.max(1, Math.floor(this.canvas.width / 2))
+        : this.canvas.width;
+      const gh = half
+        ? Math.max(1, Math.floor(this.canvas.height / 2))
+        : this.canvas.height;
+      if (gw !== this.ssgiTexW || gh !== this.ssgiTexH) {
+        this.ssgiTexW = gw;
+        this.ssgiTexH = gh;
+        this.ssgiTex = [0, 1].map(() =>
+          this.device.createTexture({
+            size: [gw, gh],
+            format: this.format,
+            usage: 0x10 | 0x04,
+          }),
+        );
+        this.ssgiHistoryValid = false;
+      }
+      const vpKey = hashFloats(scene.viewProj);
+      const temporal =
+        this.ssgiHistoryValid && vpKey === this.ssgiLastViewProj
+          ? Math.min(1, Math.max(0, ssgi.temporal ?? 0.85))
+          : 0;
+      this.ssgiLastViewProj = vpKey;
+      const cur = this.ssgiTex[this.ssgiIndex];
+      const prev = this.ssgiTex[1 - this.ssgiIndex];
+      const mkBuf = (data: Float32Array) => {
+        const buf = allocBuf(data.byteLength);
+        this.device.queue.writeBuffer(buf, 0, data);
+        return buf;
+      };
+      const lin = () =>
+        this.device.createSampler({
+          magFilter: "linear",
+          minFilter: "linear",
+        });
+      const data = new Float32Array(40);
+      data.set(ssgi.invProj.subarray(0, 16), 0);
+      data.set(ssgi.proj.subarray(0, 16), 16);
+      data[32] = gw;
+      data[33] = gh;
+      data[34] = ssgi.radius;
+      data[35] = ssgi.intensity ?? 1;
+      data[36] = temporal;
+      data[37] = Math.max(0.05, ssgi.radius * 0.25);
+      const giPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: cur.createView(),
+            loadOp: "clear",
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            storeOp: "store",
+          },
+        ],
+      });
+      giPass.setPipeline(this.ssgiPipeline);
+      giPass.setBindGroup(
+        0,
+        allocBindGroup(this.ssgiLayout, [
+          { binding: 0, resource: { buffer: mkBuf(data) } },
+          { binding: 1, resource: this.depthTex.createView() },
+          { binding: 2, resource: this.device.createSampler({}) },
+          { binding: 3, resource: this.sceneTex.createView() },
+          { binding: 4, resource: lin() },
+          { binding: 5, resource: prev.createView() },
+          { binding: 6, resource: lin() },
+        ]),
+      );
+      giPass.draw(3);
+      giPass.end();
+      const compTarget = aoActive ? this.postTex : target;
+      const compData = new Float32Array(4);
+      compData[0] = this.canvas.width;
+      compData[1] = this.canvas.height;
+      const compPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: compTarget.createView(),
+            loadOp: "clear",
+            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+            storeOp: "store",
+          },
+        ],
+      });
+      compPass.setPipeline(this.ssgiCompPipeline);
+      compPass.setBindGroup(
+        0,
+        allocBindGroup(this.ssgiCompLayout, [
+          { binding: 0, resource: { buffer: mkBuf(compData) } },
+          { binding: 1, resource: this.sceneTex.createView() },
+          { binding: 2, resource: lin() },
+          { binding: 3, resource: cur.createView() },
+          { binding: 4, resource: lin() },
+        ]),
+      );
+      compPass.draw(3);
+      compPass.end();
+      colorSource = this.postTex;
+      this.ssgiIndex = 1 - this.ssgiIndex;
+      this.ssgiHistoryValid = true;
+      ssgiDraws = 2;
+      triangles += 2;
+    }
     if (aoActive) {
       const ao = scene.gtao ?? scene.ssao!;
       const mkUniform = (data: Float32Array) => {
@@ -1120,7 +1226,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
           { binding: 0, resource: { buffer: mkUniform(data) } },
           { binding: 1, resource: this.depthTex.createView() },
           { binding: 2, resource: this.device.createSampler({}) },
-          { binding: 3, resource: this.sceneTex.createView() },
+          { binding: 3, resource: colorSource.createView() },
           {
             binding: 4,
             resource: this.device.createSampler({
@@ -1134,7 +1240,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         const aoPass = encoder.beginRenderPass({
           colorAttachments: [
             {
-              view: (ssgiActive ? this.postTex : target).createView(),
+              view: target.createView(),
               loadOp: "clear",
               clearValue: {
                 r: clear[0],
@@ -1181,7 +1287,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         const upPass = encoder.beginRenderPass({
           colorAttachments: [
             {
-              view: (ssgiActive ? this.postTex : target).createView(),
+              view: target.createView(),
               loadOp: "clear",
               clearValue: {
                 r: clear[0],
@@ -1208,7 +1314,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             },
             { binding: 3, resource: this.depthTex.createView() },
             { binding: 4, resource: this.device.createSampler({}) },
-            { binding: 5, resource: this.sceneTex.createView() },
+            { binding: 5, resource: colorSource.createView() },
             {
               binding: 6,
               resource: this.device.createSampler({
@@ -1222,90 +1328,6 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         upPass.end();
         triangles += 2;
       }
-    }
-    if (ssgiActive) {
-      const ssgi = scene.ssgi!;
-      const hw = Math.max(1, Math.floor(this.canvas.width / 2));
-      const hh = Math.max(1, Math.floor(this.canvas.height / 2));
-      const colorTex = aoActive ? this.postTex : this.sceneTex;
-      const writeTex = this.ssgiTex[this.ssgiIndex];
-      const historyTex = this.ssgiTex[1 - this.ssgiIndex];
-      const mkUniform = (data: Float32Array) => {
-        const buf = allocBuf(data.byteLength);
-        this.device.queue.writeBuffer(buf, 0, data);
-        return buf;
-      };
-      const linear = () =>
-        this.device.createSampler({
-          magFilter: "linear",
-          minFilter: "linear",
-        });
-      const data = new Float32Array(40);
-      data.set(ssgi.invProj.subarray(0, 16), 0);
-      data.set(ssgi.proj.subarray(0, 16), 16);
-      data[32] = hw;
-      data[33] = hh;
-      data[34] = this.canvas.width;
-      data[35] = this.canvas.height;
-      data[36] = ssgi.maxDist;
-      data[37] = ssgi.steps ?? 12;
-      data[38] = ssgi.historyWeight ?? 0.85;
-      data[39] = this.ssgiHistoryValid ? 1 : 0;
-      const marchPass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: writeTex.createView(),
-            loadOp: "clear",
-            clearValue: { r: 0, g: 0, b: 0, a: 1 },
-            storeOp: "store",
-          },
-        ],
-      });
-      marchPass.setPipeline(this.ssgiPipeline);
-      marchPass.setBindGroup(
-        0,
-        allocBindGroup(this.ssgiLayout, [
-          { binding: 0, resource: { buffer: mkUniform(data) } },
-          { binding: 1, resource: this.depthTex.createView() },
-          { binding: 2, resource: this.device.createSampler({}) },
-          { binding: 3, resource: colorTex.createView() },
-          { binding: 4, resource: linear() },
-          { binding: 5, resource: historyTex.createView() },
-          { binding: 6, resource: linear() },
-        ]),
-      );
-      marchPass.draw(3);
-      marchPass.end();
-      const compData = new Float32Array(4);
-      compData[0] = this.canvas.width;
-      compData[1] = this.canvas.height;
-      compData[2] = ssgi.intensity;
-      const compPass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: target.createView(),
-            loadOp: "clear",
-            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
-            storeOp: "store",
-          },
-        ],
-      });
-      compPass.setPipeline(this.ssgiCompPipeline);
-      compPass.setBindGroup(
-        0,
-        allocBindGroup(this.ssgiCompLayout, [
-          { binding: 0, resource: { buffer: mkUniform(compData) } },
-          { binding: 1, resource: writeTex.createView() },
-          { binding: 2, resource: linear() },
-          { binding: 3, resource: colorTex.createView() },
-          { binding: 4, resource: linear() },
-        ]),
-      );
-      compPass.draw(3);
-      compPass.end();
-      triangles += 2;
-      this.ssgiIndex = 1 - this.ssgiIndex;
-      this.ssgiHistoryValid = true;
     }
     return { encoder, triangles: triangles + shadowTriangles, plan };
   }
@@ -1342,17 +1364,9 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         format: this.format,
         usage: 0x10 | 0x04,
       });
-      this.ssgiTex = [0, 1].map(() =>
-        this.device.createTexture({
-          size: [
-            Math.max(1, Math.floor(w / 2)),
-            Math.max(1, Math.floor(h / 2)),
-          ],
-          format: this.format,
-          usage: 0x10 | 0x04,
-        }),
-      );
       this.ssgiHistoryValid = false;
+      this.ssgiTexW = 0;
+      this.ssgiTexH = 0;
       this.context.configure({
         device: this.device,
         format: this.format,

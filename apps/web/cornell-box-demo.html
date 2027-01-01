@@ -56,8 +56,8 @@ used to leak through (#250). Drag the scene to orbit the camera.</p>
 <div class="controls">
 <button id="gi-toggle" type="button" aria-pressed="true">GI on</button>
 <button id="shadow-toggle" type="button" aria-pressed="true">Shadows on</button>
-<button id="ssgi-toggle" type="button" aria-pressed="false">SSGI off</button>
 <button id="animate-toggle" type="button" aria-pressed="true">Light orbiting</button>
+<button id="ssgi-toggle" type="button" aria-pressed="false">SSGI off</button>
 </div>
 <div class="controls" id="color-presets" aria-label="Light colour">
 <button class="preset" type="button" data-color="1,1,1" aria-pressed="true">White</button>
@@ -80,9 +80,8 @@ used to leak through (#250). Drag the scene to orbit the camera.</p>
 <pre id="out">running…</pre>
 </main>
 <script type="module">
-import { createEngineRenderer, lookAt, perspective, multiply, cubeGeometry,
-  translation, scale, createGIProbeGrid, sampleGIProbeGrid, invert,
-  SSGI_FRAGMENT_INTENSITY, SSGI_MAX_DIST } from './engine.js';
+import { createEngineRenderer, lookAt, perspective, multiply, invert, cubeGeometry,
+  translation, scale, createGIProbeGrid, sampleGIProbeGrid } from './engine.js';
 
 const out = document.querySelector('#out');
 const readoutEl = document.querySelector('#readout');
@@ -108,8 +107,10 @@ const BOXES = [
 ];
 const settings = {
   giOn: true, shadowsOn: params.get('shadows') !== '0',
+  // #414 SSGI fragment pass: off by default (probe GI is the
+  // base term), ?ssgi=1 or the toggle enables the detail term.
   ssgiOn: params.get('ssgi') === '1',
-  ssgiSteps: params.has('ssgiSteps') ? Number(params.get('ssgiSteps')) : undefined,
+  ssgiIntensity: Number(params.get('ssgiIntensity') ?? 1),
   giIntensity: 1, lightIntensity: 1.05,
   animate: params.get('animate') !== '0',
   lightColor: [1, 1, 1],
@@ -264,14 +265,6 @@ try {
     t.setAttribute('aria-pressed', String(settings.shadowsOn));
     t.textContent = settings.shadowsOn ? 'Shadows on' : 'Shadows off';
   };
-  window.__candelaCornellSetSSGI = (on, steps) => {
-    settings.ssgiOn = !!on;
-    if (steps !== undefined) settings.ssgiSteps = steps;
-    const t = document.querySelector('#ssgi-toggle');
-    t.setAttribute('aria-pressed', String(settings.ssgiOn));
-    t.textContent = settings.ssgiOn ? 'SSGI on' : 'SSGI off';
-  };
-  if (settings.ssgiOn) window.__candelaCornellSetSSGI(true);
   window.__candelaCornellSetAnimate = (on) => {
     settings.animate = !!on;
     syncControls();
@@ -338,11 +331,9 @@ try {
               near: 0.05, far: 12 }
           : false },
       gi: giSubmission,
-      // #414: SSGI fragment pass (half-res march + temporal
-      // history + composite) over the probe-GI base term.
+      // #414: SSGI detail term over the probe-lit colour.
       ...(settings.ssgiOn ? { ssgi: { invProj: invert(proj), proj,
-        intensity: SSGI_FRAGMENT_INTENSITY, maxDist: SSGI_MAX_DIST,
-        steps: settings.ssgiSteps } } : {}),
+        radius: 3, intensity: settings.ssgiIntensity } } : {}),
     });
     frameMs = frameMs * 0.9 + (performance.now() - frameStart) * 0.1;
     publish(renderer, stats);
@@ -355,8 +346,19 @@ try {
   shadowToggle.addEventListener('click', () =>
     window.__candelaCornellSetShadows(!settings.shadowsOn));
   const ssgiToggle = document.querySelector('#ssgi-toggle');
-  ssgiToggle.addEventListener('click', () =>
-    window.__candelaCornellSetSSGI(!settings.ssgiOn));
+  const syncSsgi = () => {
+    ssgiToggle.setAttribute('aria-pressed', String(settings.ssgiOn));
+    ssgiToggle.textContent = settings.ssgiOn ? 'SSGI on' : 'SSGI off';
+  };
+  syncSsgi();
+  ssgiToggle.addEventListener('click', () => {
+    settings.ssgiOn = !settings.ssgiOn;
+    syncSsgi();
+  });
+  window.__candelaCornellSetSsgi = (on) => {
+    settings.ssgiOn = !!on;
+    syncSsgi();
+  };
   const toggle = document.querySelector('#gi-toggle');
   toggle.addEventListener('click', () => {
     settings.giOn = !settings.giOn;

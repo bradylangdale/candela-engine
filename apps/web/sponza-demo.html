@@ -435,7 +435,6 @@ async function main() {
     const proj = perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 200);
     const vp = multiply(proj, lookAt(eye, target, [0, 1, 0]));
     const aoOn = document.querySelector('#aoToggle').checked;
-    const ssgiOn = document.querySelector('#ssgiToggle').checked;
     const giOn = document.querySelector('#giToggle').checked;
     const shadowOn = document.querySelector('#shadowToggle').checked;
     gi.setLights([{ position: [lightState.x, lightState.y, lightState.z], color: lightState.color, intensity: lightState.intensity }]);
@@ -473,15 +472,15 @@ async function main() {
       // same constants as m2-ssao-demo). ?ao=off / AO toggle omits the
       // pass entirely (before/after contact check); ?bounce=1 enables
       // multi-bounce. ?halfres=1 uses half-res + bilateral upsample.
+      // #414 SSGI fragment pass (half-res GI buffer + temporal),
+      // detail term over probe-lit colour; toggle/?ssgi=1.
+      ...(document.querySelector('#ssgiToggle').checked
+        ? { ssgi: { invProj: invert(proj), proj, radius: 6,
+            intensity: Number(params.get('ssgiIntensity') ?? 1) } } : {}),
       ...(aoOn ? { gtao: { invProj: invert(proj), proj,
             radius: GTAO_RADIUS, bias: GTAO_BIAS, intensity: GTAO_INTENSITY,
             multiBounce: params.get('bounce') === '1',
             halfRes: params.get('halfres') === '1' } } : {}),
-      // #414: SSGI fragment pass after GTAO (half-res march at
-      // 480x320 on this 960x640 canvas + temporal + composite).
-      ...(ssgiOn ? { ssgi: { invProj: invert(proj), proj,
-            intensity: 0.5, maxDist: 6,
-            steps: params.has('ssgiSteps') ? Number(params.get('ssgiSteps')) : undefined } } : {}),
       gi: giSubmission,
       _giStats: giStats,
     };
