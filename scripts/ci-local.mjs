@@ -79,6 +79,7 @@ const GROUPS = [
           'scripts/harness.test.mjs',
           'scripts/demo-engine-gate.test.mjs',
           'scripts/static-demo-check.test.mjs',
+          'scripts/build-engine-web.test.mjs',
         ],
       ],
       // coverage is report-only in CI and slow; full mode only.
