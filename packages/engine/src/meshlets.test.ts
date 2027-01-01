@@ -11,11 +11,11 @@ import {
   buildDagSimplified,
   buildPagedAsset,
   buildPagedAssetFromGltf,
+  clusterToggleProof,
   cutLeaves,
   type DagNode,
   dagRoots,
   decodeQuantizedAabb,
-  clusterToggleProof,
   drawSubmissionReport,
   encodeIndirectArgs,
   executeWebGL2Submissions,
@@ -1321,7 +1321,8 @@ describe("clusterToggleProof", () => {
   it("drops drawn triangles on toggle, lanes agree, off draws source", async () => {
     // Bumpy heightfield (shared-vertex grid): simplification can drop
     // triangles here; a flat coplanar grid simplifies to full mesh.
-    const nx = 6, ny = 6;
+    const nx = 6,
+      ny = 6;
     const positions: [number, number, number][] = [];
     for (let y = 0; y <= ny; y++)
       for (let x = 0; x <= nx; x++)
@@ -1372,14 +1373,19 @@ describe("clusterToggleProof", () => {
     expect(fine.on.webgl2.drawnTriangles).toBe(72);
     expect(fine.drawnDrop).toBe(0);
     expect(fine.maxEmittedError).toBe(0);
-    const culled = await clusterToggleProof(positions, groups, frustumFor(-10), {
-      cameraPosition: [0, 0, -10],
-      fovY,
-      viewportHeight: 480,
-      errorThresholdPx: 1e9,
-      maxTriangles: 4,
-      simplify: { targetRatio: 0.5 },
-    });
+    const culled = await clusterToggleProof(
+      positions,
+      groups,
+      frustumFor(-10),
+      {
+        cameraPosition: [0, 0, -10],
+        fovY,
+        viewportHeight: 480,
+        errorThresholdPx: 1e9,
+        maxTriangles: 4,
+        simplify: { targetRatio: 0.5 },
+      },
+    );
     expect(culled.on.webgl2.drawnTriangles).toBe(0);
     expect(culled.on.webgl2.drawCalls).toBe(0);
     expect(culled.coveredLeafCount).toBe(0);

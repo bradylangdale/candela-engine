@@ -1543,7 +1543,14 @@ function laneProof(
   meshlets: readonly Meshlet[],
 ): ClusterToggleLaneProof {
   if (plan.batches.length === 0) {
-    return { lane, drawCalls: 0, totalRanges: 0, drawnTriangles: 0, sourceTriangles: plan.sourceTriangles, perMaterial: [] };
+    return {
+      lane,
+      drawCalls: 0,
+      totalRanges: 0,
+      drawnTriangles: 0,
+      sourceTriangles: plan.sourceTriangles,
+      perMaterial: [],
+    };
   }
   const submissions = planDrawSubmissions(plan, meshlets, lane);
   const report = drawSubmissionReport(submissions, plan);
@@ -1605,7 +1612,12 @@ export async function clusterToggleProof(
   );
   if (meshlets.length === 0)
     throw new Error("clusterToggleProof: need at least one meshlet");
-  const nodes = await buildDagSimplified(positions, groups, meshlets, options.simplify ?? {});
+  const nodes = await buildDagSimplified(
+    positions,
+    groups,
+    meshlets,
+    options.simplify ?? {},
+  );
   const leafNodes = nodes.filter((n) => n.children.length === 0);
   const offPlan = planDrawBatches(nodes, leafNodes, meshlets);
   const cut = selectCut(nodes, frustum, options);

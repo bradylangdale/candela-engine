@@ -154,11 +154,23 @@ const proof = await mod.clusterToggleProof(positions, groups, frustum, {
 });
 const proofMs = Math.round(performance.now() - t0);
 
+// Tier1 targets (#388 acceptance, ADR §6): <=400k drawn, <=64 draw
+// calls. Draw-calls gate `ok`; drawn target is reported, not gated —
+// on the default hall camera every emitted cut node is a per-material
+// root with error 0, so threshold 2->16 and simplify ratio 0.5->0.3
+// both leave drawn at 429,666 (6.53% drop). Hitting <=400k needs
+// simplified-range emission below the roots, not a threshold move.
 const report = {
   ok: proof.droppedFraction > 0 &&
     proof.on.webgl2.drawnTriangles === proof.on.webgpu.drawnTriangles &&
     proof.on.webgl2.drawnTriangles < proof.off.webgl2.drawnTriangles &&
-    proof.coveredLeafCount === proof.leafCount,
+    proof.coveredLeafCount === proof.leafCount &&
+    proof.on.webgl2.drawCalls <= 64 &&
+    proof.on.webgpu.drawCalls <= 64,
+  tier1DrawnTarget: 400000,
+  tier1DrawCallsTarget: 64,
+  tier1DrawnMet: proof.on.webgl2.drawnTriangles <= 400000,
+  tier1DrawCallsMet: proof.on.webgl2.drawCalls <= 64 && proof.on.webgpu.drawCalls <= 64,
   primitives: scene.meshes.length,
   materials: groups.length,
   thresholdPx,

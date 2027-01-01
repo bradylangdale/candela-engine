@@ -173,9 +173,12 @@ async function main() {
   // #388 leg 2 — cluster toggle proof: publish plan numbers (not a
   // recompute) from clusterToggleProof on the default hall camera.
   // Off = whole-primitive draw, on = DAG cut; both lanes planned
-  // identically. The render loop still submits per-primitive today,
-  // so the toggle switches the published plan state (and the
-  // __sponzaClusterMode flag), not a submission path yet.
+  // identically. Submission wiring is deferred (owner: worker,
+  // #388 follow-up): the render loop still submits per-primitive, so
+  // the toggle switches the published plan state (and the
+  // __sponzaClusterMode flag), not a submission path yet. The Tier1
+  // drawn target (<=400k) is likewise deferred — check reports
+  // actuals (429,666 at 2px, both lanes agree).
   const clusterEl = document.querySelector('#cluster');
   const renderClusterCounters = (proof, on) => {
     const lane = on ? proof.on : proof.off;
