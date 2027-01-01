@@ -145,6 +145,33 @@ async function capture(browser, api, lane) {
       if (sample.px[i] > 40 || sample.px[i + 1] > 40 || sample.px[i + 2] > 40) bright++;
     entry.sample.brightPixels = bright;
     if (bright < 100) entry.failures.push(`bright pixels=${bright} < 100 (scene not rendering?)`);
+    // Orientation proof (#408): __candelaSample rows are top-down on
+    // both lanes (see SubmissionSample). The cube's +Y top face is
+    // magenta [1,0,1] (FACE_COLORS) and the ground fills the lower
+    // frame; in a correct capture the magenta centroid sits in the
+    // upper half and above the lit-ground centroid. A second flip
+    // anywhere in the chain inverts both — measured on this head:
+    // desktop magenta cy 201 vs ground 351, phone 354 vs 626.
+    let magN = 0, magCy = 0, groundN = 0, groundCy = 0;
+    for (let y = 0; y < sample.h; y++) {
+      for (let x = 0; x < sample.w; x++) {
+        const i = (y * sample.w + x) * 4;
+        const r = sample.px[i], g = sample.px[i + 1], b = sample.px[i + 2];
+        if (r > 100 && b > 100 && g < 110 && r - g > 60 && b - g > 60) { magN++; magCy += y; }
+        const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+        if (mx - mn < 20 && mx >= 130 && mx <= 230) { groundN++; groundCy += y; }
+      }
+    }
+    entry.sample.orientation = {
+      magentaPixels: magN,
+      magentaCy: magN ? +(magCy / magN).toFixed(1) : null,
+      groundCy: groundN ? +(groundCy / groundN).toFixed(1) : null,
+    };
+    if (magN < 100) entry.failures.push(`magenta top-face pixels=${magN} < 100 (top face not visible?)`);
+    if (magN && magCy / magN >= sample.h / 2)
+      entry.failures.push(`magenta centroid y=${(magCy / magN).toFixed(1)} >= midline ${sample.h / 2} (capture upside down?)`);
+    if (magN && groundN && magCy / magN >= groundCy / groundN)
+      entry.failures.push(`magenta centroid y=${(magCy / magN).toFixed(1)} >= ground centroid y=${(groundCy / groundN).toFixed(1)} (capture upside down?)`);
     // Capture: WebGPU renders offscreen (frameTex) in the rAF loop
     // and the headless surface does not reliably flip after
     // presentTexture (element screenshots come back white/black).
