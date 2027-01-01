@@ -66,6 +66,15 @@ export interface DagNode {
   sphere: { center: [number, number, number]; radius: number };
   /** Monotone error: bounding-sphere radius (0 for leaves). */
   error: number;
+  /**
+   * Simplified geometry for internal nodes, from `buildDagSimplified`
+   * only: vertex indices (into the source `positions`) of the merged
+   * child ranges after simplification, length a multiple of 3. Present
+   * only when simplification actually reduced the range; when present,
+   * `planDrawBatches` draws `length / 3` triangles for this node
+   * instead of expanding its leaves.
+   */
+  simplifiedIndices?: number[];
 }
 
 function triangleNormal(
@@ -323,10 +332,12 @@ export interface CutOptions {
 
 /**
  * CPU DAG-cut selection: frustum-cull by bounding sphere, then pick
- * the coarsest node whose projected bounding-sphere radius is under
- * the pixel threshold, descending otherwise. Emitted nodes partition
- * the leaves (each leaf under exactly one emitted node) and carry
- * only triangles from one material.
+ * the coarsest node whose projected `node.error` (world units — the
+ * bounding-sphere radius for `buildDag` nodes, the measured simplify
+ * error for `buildDagSimplified` nodes) is under the pixel threshold,
+ * descending otherwise. Emitted nodes partition the leaves (each leaf
+ * under exactly one emitted node) and carry only triangles from one
+ * material. Leaves carry error 0, so they always emit.
  */
 export function selectCut(
   nodes: readonly DagNode[],
@@ -353,7 +364,7 @@ export function selectCut(
     );
     const projectedPx =
       dist > 0
-        ? (node.sphere.radius / dist) *
+        ? (node.error / dist) *
           (options.viewportHeight / (2 * Math.tan(options.fovY / 2)))
         : Infinity;
     if (node.children.length === 0 || projectedPx <= options.errorThresholdPx) {
@@ -448,6 +459,19 @@ export function planDrawBatches(
   }
   const seenLeaves = new Set<string>();
   const batchesByMaterial = new Map<string, DrawBatch>();
+  const ensureBatch = (materialId: string): DrawBatch => {
+    let batch = batchesByMaterial.get(materialId);
+    if (!batch) {
+      batch = {
+        materialId,
+        nodeIds: [],
+        meshletIds: [],
+        triangleTotal: 0,
+      };
+      batchesByMaterial.set(materialId, batch);
+    }
+    return batch;
+  };
   let drawnTriangles = 0;
   const onStack = new Set<string>();
   const collect = (node: DagNode): string[] => {
@@ -485,21 +509,27 @@ export function planDrawBatches(
       if (seenLeaves.has(leafId))
         throw new Error(`planDrawBatches: leaf ${leafId} covered twice`);
       seenLeaves.add(leafId);
-      const meshlet = meshletById.get(leafId);
-      if (!meshlet)
+      if (!meshletById.has(leafId))
         throw new Error(
           `planDrawBatches: leaf meshlet ${leafId} not in meshlets`,
         );
-      let batch = batchesByMaterial.get(meshlet.materialId);
-      if (!batch) {
-        batch = {
-          materialId: meshlet.materialId,
-          nodeIds: [],
-          meshletIds: [],
-          triangleTotal: 0,
-        };
-        batchesByMaterial.set(meshlet.materialId, batch);
-      }
+    }
+    if (resolved.simplifiedIndices) {
+      if (resolved.simplifiedIndices.length % 3 !== 0)
+        throw new Error(
+          `planDrawBatches: simplifiedIndices for node ${node.id} is not a multiple of 3`,
+        );
+      const batch = ensureBatch(resolved.materialId);
+      if (!batch.nodeIds.includes(node.id)) batch.nodeIds.push(node.id);
+      batch.meshletIds.push(...leafIds);
+      const tris = resolved.simplifiedIndices.length / 3;
+      batch.triangleTotal += tris;
+      drawnTriangles += tris;
+      continue;
+    }
+    for (const leafId of leafIds) {
+      const meshlet = meshletById.get(leafId)!;
+      const batch = ensureBatch(meshlet.materialId);
       if (!batch.nodeIds.includes(node.id)) batch.nodeIds.push(node.id);
       batch.meshletIds.push(leafId);
       batch.triangleTotal += meshlet.triCount;
@@ -1394,8 +1424,10 @@ export async function simplifyMeshlet(
 /**
  * Build the DAG, then replace each internal node's error with the
  * measured simplify error of its children's merged triangle ranges
- * (clamped up to the max child error for monotonicity). Leaves keep
- * error 0. Returns a new node array; `buildDag` output is untouched.
+ * (clamped up to the max child error for monotonicity) and store the
+ * simplified index subset on the node when the range actually shrinks.
+ * Leaves keep error 0. Returns a new node array; `buildDag` output is
+ * untouched.
  */
 export async function buildDagSimplified(
   positions: readonly Vec3[],
@@ -1456,14 +1488,26 @@ export async function buildDagSimplified(
         );
       }
     }
-    const { error } = await simplifyMeshlet(positions, merged, options);
+    const { indices: simplified, error } = await simplifyMeshlet(
+      positions,
+      merged,
+      options,
+    );
     const maxChildError = Math.max(
       0,
       ...node.children.map((id) => computed.get(id) ?? 0),
     );
     const replaced = Math.max(error, maxChildError);
     computed.set(node.id, replaced);
-    out.push({ ...node, error: replaced });
+    out.push({
+      ...node,
+      error: replaced,
+      // Only keep the geometry when simplification actually reduced
+      // the range — a no-op keeps the leaf-expansion path.
+      ...(simplified.length < merged.length
+        ? { simplifiedIndices: simplified }
+        : {}),
+    });
   }
   return out;
 }

@@ -272,6 +272,47 @@ describe("selectCut", () => {
     }
   });
 
+  it("uses simplified node.error, not the sphere proxy, for the cut", async () => {
+    const { positions, indices } = gridMesh(6, 6);
+    const groups = [{ materialId: "flat", indices }];
+    const meshlets = partitionMeshlets(positions, groups, {
+      maxTriangles: 4,
+    });
+    const simplified = await buildDagSimplified(positions, groups, meshlets, {
+      targetRatio: 0.5,
+    });
+    const proxy = buildDag(meshlets);
+    const rootS = dagRoots(simplified)[0]!;
+    const rootP = dagRoots(proxy)[0]!;
+    // Precondition: simplification actually lowered the root error.
+    expect(rootS.error).toBeLessThan(rootP.error);
+    const at = {
+      cameraPosition: [0, 0, 10] as Vec3,
+      fovY,
+      viewportHeight: 480,
+    };
+    const dist = Math.hypot(
+      rootS.sphere.center[0] - 0,
+      rootS.sphere.center[1] - 0,
+      rootS.sphere.center[2] - 10,
+    );
+    const scale = 480 / (2 * Math.tan(fovY / 2));
+    const threshold = (rootS.error / dist) * scale;
+    // At the simplified error's projection the root emits; at the same
+    // threshold the proxy root (sphere-radius error) descends to leaves.
+    const coarse = selectCut(simplified, frustumFor(10), {
+      ...at,
+      errorThresholdPx: threshold,
+    });
+    expect(coarse).toHaveLength(1);
+    expect(coarse[0]!.id).toBe(rootS.id);
+    const fine = selectCut(proxy, frustumFor(10), {
+      ...at,
+      errorThresholdPx: threshold,
+    });
+    expect(fine.every((n) => n.children.length === 0)).toBe(true);
+  });
+
   it("frustum-culls a mesh behind the camera", () => {
     const { nodes } = build();
     const cut = selectCut(nodes, frustumFor(-10), {
@@ -1072,6 +1113,46 @@ describe("buildDagSimplified", () => {
     expect(
       internal.some((n) => n.error < (byId.get(n.id)?.error ?? Infinity)),
     ).toBe(true);
+  });
+
+  it("stores simplified geometry and drops drawn triangles on a coarse cut", async () => {
+    const { positions, indices } = gridMesh(6, 6); // 72 tris
+    const groups = [{ materialId: "flat", indices }];
+    const meshlets = partitionMeshlets(positions, groups, {
+      maxTriangles: 16,
+    });
+    const nodes = await buildDagSimplified(positions, groups, meshlets, {
+      targetRatio: 0.5,
+      targetError: 0.25,
+    });
+    const internal = nodes.filter((n) => n.children.length > 0);
+    expect(internal.length).toBeGreaterThan(0);
+    // At least one internal node actually shrank, with a valid index subset.
+    const shrunk = internal.filter((n) => n.simplifiedIndices);
+    expect(shrunk.length).toBeGreaterThan(0);
+    for (const n of shrunk) {
+      expect(n.simplifiedIndices!.length % 3).toBe(0);
+      expect(n.simplifiedIndices!.length).toBeLessThan(
+        cutLeaves(nodes, [n]).length * 16 * 3,
+      );
+    }
+    // A generous-threshold cut emits the root; with stored simplified
+    // geometry the plan must draw fewer triangles than the source.
+    const view = mat4Translation([0, 0, -10]);
+    const proj = mat4Perspective(Math.PI / 3, 1, 0.1, 100);
+    const cut = selectCut(nodes, frustumFromMatrix(mat4Multiply(proj, view)), {
+      cameraPosition: [0, 0, 10],
+      fovY: Math.PI / 3,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+    });
+    expect(cut).toHaveLength(1);
+    const plan = planDrawBatches(nodes, cut, meshlets);
+    expect(plan.sourceTriangles).toBe(TRI_COUNT(6, 6));
+    expect(plan.drawnTriangles).toBeLessThan(plan.sourceTriangles);
+    expect(plan.drawnTriangles).toBe(cut[0]!.simplifiedIndices!.length / 3);
+    // Covered leaves are still the whole partition.
+    expect(plan.coveredLeafCount).toBe(plan.leafCount);
   });
 
   it("rejects duplicate materialIds", async () => {
