@@ -155,11 +155,12 @@ const proof = await mod.clusterToggleProof(positions, groups, frustum, {
 const proofMs = Math.round(performance.now() - t0);
 
 // Tier1 targets (#388 acceptance, ADR §6): <=400k drawn, <=64 draw
-// calls. Draw-calls gate `ok`; drawn target is reported, not gated —
-// on the default hall camera every emitted cut node is a per-material
-// root with error 0, so threshold 2->16 and simplify ratio 0.5->0.3
-// both leave drawn at 429,666 (6.53% drop). Hitting <=400k needs
-// simplified-range emission below the roots, not a threshold move.
+// calls. Draw-calls gate `ok`; drawn target is reported, not gated.
+// clusterToggleProof now defaults to a bounded simplify (targetError
+// 0.25), so emitted roots carry real simplified ranges: on the default
+// hall camera drawn is 225,165 (51.02% drop, max emitted error 0.063
+// px) — the <=400k target is met. The unconstrained default left every
+// root at error 0 and drawn at 429,666.
 const report = {
   ok: proof.droppedFraction > 0 &&
     proof.on.webgl2.drawnTriangles === proof.on.webgpu.drawnTriangles &&

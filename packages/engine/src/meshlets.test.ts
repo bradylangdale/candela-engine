@@ -1359,6 +1359,37 @@ describe("clusterToggleProof", () => {
     expect(proof.maxEmittedError).toBeGreaterThan(0);
   });
 
+  it("default simplify is bounded: no simplify option still drops drawn", async () => {
+    const nx = 6,
+      ny = 6;
+    const positions: [number, number, number][] = [];
+    for (let y = 0; y <= ny; y++)
+      for (let x = 0; x <= nx; x++)
+        positions.push([x, y, 0.4 * Math.sin(x * 1.7) * Math.cos(y * 1.3)]);
+    const indices: number[] = [];
+    const idx = (x: number, y: number) => y * (nx + 1) + x;
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+        indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+      }
+    const proof = await clusterToggleProof(
+      positions,
+      [{ materialId: "flat", indices }],
+      frustumFor(10),
+      {
+        cameraPosition: [0, 0, 10],
+        fovY,
+        viewportHeight: 480,
+        errorThresholdPx: 1e9,
+        maxTriangles: 4,
+      },
+    );
+    expect(proof.off.webgl2.drawnTriangles).toBe(72);
+    expect(proof.on.webgl2.drawnTriangles).toBeLessThan(72);
+    expect(proof.maxEmittedError).toBeGreaterThan(0);
+  });
+
   it("zero threshold draws every leaf (no drop) and culls behind camera", async () => {
     const { positions, indices } = gridMesh(6, 6);
     const groups = [{ materialId: "flat", indices }];

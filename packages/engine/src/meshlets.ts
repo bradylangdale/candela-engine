@@ -1612,11 +1612,17 @@ export async function clusterToggleProof(
   );
   if (meshlets.length === 0)
     throw new Error("clusterToggleProof: need at least one meshlet");
+  // Default to a bounded simplify: unconstrained (targetError 0) returns
+  // the full index range with error 0 for large merged ranges, so every
+  // cut node stays a per-material root at error 0 and drawn stays at
+  // source. A 0.25 world-unit bound gives real simplified ranges on the
+  // staged Sponza (drawn 225,165 vs source 459,697, max emitted error
+  // 0.063 px at the check camera) while staying well under the 2 px gate.
   const nodes = await buildDagSimplified(
     positions,
     groups,
     meshlets,
-    options.simplify ?? {},
+    options.simplify ?? { targetRatio: 0.5, targetError: 0.25 },
   );
   const leafNodes = nodes.filter((n) => n.children.length === 0);
   const offPlan = planDrawBatches(nodes, leafNodes, meshlets);

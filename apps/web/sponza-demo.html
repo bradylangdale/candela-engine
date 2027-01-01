@@ -177,8 +177,9 @@ async function main() {
   // #388 follow-up): the render loop still submits per-primitive, so
   // the toggle switches the published plan state (and the
   // __sponzaClusterMode flag), not a submission path yet. The Tier1
-  // drawn target (<=400k) is likewise deferred — check reports
-  // actuals (429,666 at 2px, both lanes agree).
+  // drawn target (<=400k) is met by the proof's bounded simplify
+  // default (225,165 drawn at 2px, both lanes agree); submission
+  // wiring into the render loop remains the deferred leg.
   const clusterEl = document.querySelector('#cluster');
   const renderClusterCounters = (proof, on) => {
     const lane = on ? proof.on : proof.off;
