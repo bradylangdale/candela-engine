@@ -34,9 +34,10 @@ projector and bounce-sample the panel, adding a red indirect
 term; with SSGI off,
 the frame is the flat direct term alone. Toggle to see the bleed
 appear and disappear.</p>
-<p><strong>Tier gate (stated, not silent):</strong> this page runs
-the Tier 1 CPU reference math at half resolution; Tier 2 compute
-and Tier 0 fragment fallback are not run here. Probes remain the
+<p><strong>Test oracle (#414):</strong> this page runs the CPU
+reference math the submission fragment pass mirrors; the feature
+itself is the GPU pass in <code>cornell-box-demo.html</code> /
+<code>sponza-demo.html</code> (SSGI toggle, both lanes). Probes remain the
 base term — SSGI is detail only, and SSGI off is exactly the
 probe/direct term (verified by the probe-base leg in the report
 below). Perf is the half-res compute time measured in-browser
@@ -179,14 +180,14 @@ for (const pos of [Math.floor(HW * 0.375), Math.floor(HW * 0.625), Math.floor(HW
   temporalFrames.push(f); if (prevOut) diffs.push(maxDiff(f.composite, prevOut)); prevComp = f.composite; prevOut = f.composite;
 }
 const temporalOk = temporalFrames.every((f) => f.finite) && diffs.length === 3 && diffs.every((d, i) => i === 0 || d < diffs[i - 1]) && diffs[diffs.length - 1] < diffs[0];
-const hardware = `${navigator.platform || 'unknown'} / ${navigator.userAgent} — Tier 1 CPU reference timed in-browser; SwiftShader correctness only`;
+const hardware = `${navigator.platform || 'unknown'} / ${navigator.userAgent} — CPU oracle timed in-browser; SwiftShader correctness only`;
 const centre = Math.floor(HH / 2) * HW + Math.floor(HW / 2);
 const report = {
   ok: on.deltaMean > 0 && on.deltaMax > 0 && result.hits > 0 &&
       result.confidence[0] === 0 && result.confidence[centre] === 1 &&
       off.deltaMean === 0 && meanR(on.composite) > meanR(off.composite) + 0.01 &&
       probeMaxDiff < 1e-6 && movingOk && fadeOk && temporalOk,
-  lane: 'cpu', tier: 'Tier 1 CPU reference (Tier 2 compute / Tier 0 fragment fallback not run on this page — no silent degradation)',
+  lane: 'cpu', tier: 'CPU test oracle only (#414: the feature is the submission fragment pass in cornell-box-demo/sponza-demo; this page is the reference leg)',
   halfRes: [HW, HH], fullRes: [FULL_W, FULL_H],
   deltaMean: on.deltaMean, deltaMax: on.deltaMax,
   offDeltaMean: off.deltaMean, hits: result.hits,

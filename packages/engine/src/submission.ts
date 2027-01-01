@@ -254,6 +254,13 @@ export interface SubmissionScene {
   /** GTAO post pass (#314): both lanes, horizon integration. */
   gtao?: SubmissionGTAO;
   /**
+   * SSGI fragment pass (#414): both lanes. Half-res hemisphere
+   * depth march + temporal history, composited at full res.
+   * Runs after GTAO when both are set (GTAO output is the colour
+   * SSGI marches/composites over). Counts +2 draw calls.
+   */
+  ssgi?: SubmissionSSGI;
+  /**
    * Cascaded shadow maps (#144) for `combined` shading: engine
    * renders one depth pass per cascade, then the scene samples
    * PCF4 from the owning cascade. Counts +1 draw per cascade and
@@ -363,6 +370,44 @@ export interface SubmissionGTAO {
   multiBounce?: boolean;
   /** Half-res AO buffer + bilateral upsample (default false). */
   halfRes?: boolean;
+}
+
+/**
+ * SSGI fragment-pass parameters (#414, parent #315).
+ *
+ * Composite contract vs probe GI (no double-count): probes are
+ * the low-frequency base term and stay in the scene colour this
+ * pass reads. SSGI is a detail layer only — it adds
+ * `intensity * confidence * receiverAlbedo * bounce`, where
+ * bounce is the hemisphere-marched hit colour, confidence fades
+ * at screen edges, and the contribution is clamped to
+ * `intensity` per channel in the composite shader. It never
+ * replaces or re-adds the probe term wholesale; SSGI off (field
+ * omitted) is exactly the probe/direct image. Receiver albedo
+ * is approximated from scene-colour chromaticity (the post pass
+ * has no albedo G-buffer): white surfaces take the bounce hue,
+ * coloured surfaces tint it by their own hue.
+ *
+ * Temporal: the half-res indirect term ping-pongs through a
+ * history texture, blended by `historyWeight` with a
+ * depth-disocclusion fade. History invalidates on resize and
+ * after any frame rendered without SSGI, so toggling on never
+ * ghosts a stale frame.
+ */
+export interface SubmissionSSGI {
+  /** Inverse projection matrix (view-space reconstruction). */
+  invProj: Float32Array;
+  /** Projection matrix (march-step re-projection). */
+  proj: Float32Array;
+  /** Detail-layer gain; contribution clamps to this per channel. */
+  intensity: number;
+  /** Maximum view-space march distance. */
+  maxDist: number;
+  /** March steps per ray (default 12; 0 = march disabled,
+   *  the negative-control leg — bounce is exactly zero). */
+  steps?: number;
+  /** Temporal history blend 0..1 (default 0.85). */
+  historyWeight?: number;
 }
 
 /** SSAO post-pass parameters (kernel from `ssaoKernel` helper).

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   SSGI_DISOCCLUSION_DEPTH,
   SSGI_EDGE_FADE_PX,
+  SSGI_FRAGMENT_INTENSITY,
+  SSGI_FRAGMENT_RAYS,
   SSGI_HALF_RES_SCALE,
   SSGI_RAYS,
   type SSGIProjector,
@@ -17,6 +19,12 @@ import {
   ssgiPerspectiveProjector,
   ssgiSampleDepth,
 } from "./ssgi";
+import {
+  SSGI_COMPOSITE_FRAG,
+  SSGI_COMPOSITE_WGSL,
+  SSGI_FRAG,
+  SSGI_WGSL,
+} from "./submission-shaders";
 
 /** Toy projector: view x/y -> pixels at 10 px per unit, depth = -z. */
 const toyProjector: SSGIProjector = {
@@ -406,5 +414,30 @@ describe("#315 SSGI slice 3 — final-image composite", () => {
     expect(() =>
       ssgiComposite(new Float32Array(6), 2, 1, new Float32Array(3), 2, 1),
     ).toThrow("direct buffer too small");
+  });
+});
+
+describe("#414 SSGI fragment pass shader contract", () => {
+  it("both lanes march 8 Fibonacci rays with history + edge confidence", () => {
+    expect(SSGI_FRAGMENT_RAYS).toBe(8);
+    for (const src of [SSGI_WGSL, SSGI_FRAG]) {
+      expect(src).toContain("ray < 8");
+      expect(src).toContain("2.39996322972865"); // golden angle
+      expect(src).toContain("border / 8.0"); // edge confidence
+      expect(src).toContain("disocclusion");
+      expect(src).toContain("abs(hitPos.z - samplePos.z) < 0.75");
+    }
+    // steps=0 negative control: march loop breaks immediately.
+    expect(SSGI_WGSL).toContain("if (step > steps) { break; }");
+    expect(SSGI_FRAG).toContain("if (step > steps) break;");
+  });
+
+  it("composite clamps contribution to intensity (upper bound)", () => {
+    expect(SSGI_FRAGMENT_INTENSITY).toBeGreaterThan(0);
+    expect(SSGI_COMPOSITE_WGSL).toContain("vec3f(comp.intensity)");
+    expect(SSGI_COMPOSITE_FRAG).toContain("vec3(uIntensity)");
+    // Albedo modulation from receiver chromaticity, both lanes.
+    expect(SSGI_COMPOSITE_WGSL).toContain("albedo * indirect");
+    expect(SSGI_COMPOSITE_FRAG).toContain("albedo * indirect");
   });
 });

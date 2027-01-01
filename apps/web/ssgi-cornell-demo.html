@@ -40,9 +40,9 @@ previous-frame feedback together), then the camera turns and the
 panel leaves the frame: the bounce must fade to the probe/direct
 term, not pop or go black. Toggle to compare SSGI on/off on the
 same Cornell frame.</p>
-<p><strong>Tier gate (stated, not silent):</strong> Tier 1 CPU
-reference at half resolution, as on the synthetic proof; Tier 2
-compute and Tier 0 fragment fallback are not run here. The
+<p><strong>Test oracle (#414):</strong> CPU reference at half
+resolution, as on the synthetic proof; the feature itself is the
+submission fragment pass in <code>cornell-box-demo.html</code>. The
 direct term is the flat 0.35 probe base — the real GI probe
 grid of <code>cornell-box-demo.html</code> is not composited
 into this leg. Headless/SwiftShader is correctness evidence
@@ -236,14 +236,14 @@ for (const s of [{ emissiveDx: 0, x0: Math.floor(HW * 0.375) }, { emissiveDx: 1.
 const temporalOk = temporalFrames.every((f) => f.finite) && diffs.length === 3 &&
   diffs.every((d, i) => i === 0 || d < diffs[i - 1]) && diffs[diffs.length - 1] < diffs[0];
 
-const hardware = `${navigator.platform || 'unknown'} / ${navigator.userAgent} — Tier 1 CPU reference timed in-browser; SwiftShader correctness only`;
+const hardware = `${navigator.platform || 'unknown'} / ${navigator.userAgent} — CPU oracle timed in-browser; SwiftShader correctness only`;
 const centre = Math.floor(HH / 2) * HW + Math.floor(HW / 2);
 const report = {
   ok: on.deltaMean > 0 && on.deltaMax > 0 && on.res.hits > 0 &&
       on.res.confidence[0] === 0 && on.res.confidence[centre] === 1 &&
       off.deltaMean === 0 && meanR(on.composite) > meanR(off.composite) + 0.01 &&
       probeMaxDiff < 1e-6 && movingOk && fadeOk && temporalOk && base.hitPixels > 0,
-  scene: 'cornell', lane: 'cpu', tier: 'Tier 1 CPU reference (Tier 2 compute / Tier 0 fragment fallback not run on this page — no silent degradation)',
+  scene: 'cornell', lane: 'cpu', tier: 'CPU test oracle only (#414: the feature is the submission fragment pass in cornell-box-demo/sponza-demo; this page is the reference leg)',
   halfRes: [HW, HH], fullRes: [FULL_W, FULL_H],
   deltaMean: on.deltaMean, deltaMax: on.deltaMax, offDeltaMean: off.deltaMean,
   hits: on.res.hits, onMeanR: meanR(on.composite), offMeanR: meanR(off.composite),

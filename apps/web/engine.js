@@ -3448,6 +3448,109 @@ fn lum(rgb: vec3f) -> f32 { return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rg
   let ign = fract(52.9829189 * fract(dot(position.xy,
     vec2f(0.06711056, 0.00583715))));
   return vec4f(centerColor * (sum / max(wsum, 1e-6)) + (ign - 0.5) / 255.0, 1.0); }`;
+/** WebGPU SSGI march pass (WGSL, #414): half-res hemisphere
+ *  depth march mirroring ssgi.ts (Fibonacci rays, cosine weight,
+ *  1/(1+dist) falloff, edge confidence, temporal history with
+ *  depth-disocclusion fade). Writes indirect RGB + depth01 in
+ *  alpha to the ping-pong history texture. Depth convention
+ *  matches AO_WGSL: raw GL NDC z in [-1, 1]. `steps` 0 disables
+ *  the march (bounce exactly zero — negative control). */
+export const SSGI_WGSL = /* wgsl */ `
+struct SSGIUniforms { invVP: mat4x4f, proj: mat4x4f, resolution: vec2f,
+  fullResolution: vec2f, maxDist: f32, steps: f32,
+  historyWeight: f32, historyValid: f32 }
+@group(0) @binding(0) var<uniform> ssgi: SSGIUniforms;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var depthSampler: sampler;
+@group(0) @binding(3) var colorTex: texture_2d<f32>;
+@group(0) @binding(4) var colorSampler: sampler;
+@group(0) @binding(5) var historyTex: texture_2d<f32>;
+@group(0) @binding(6) var historySampler: sampler;
+@vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[idx], 0.0, 1.0); }
+fn reconstruct(uv: vec2f) -> vec3f {
+  let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
+  let ndc = vec3(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0), depth);
+  var vp = ssgi.invVP * vec4f(ndc, 1.0);
+  return vp.xyz / vp.w; }
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let uv = position.xy / ssgi.resolution;
+  let depth = textureSampleLevel(depthTex, depthSampler, uv, 0);
+  let depth01 = depth * 0.5 + 0.5;
+  if (depth > 0.9999) { return vec4f(0.0, 0.0, 0.0, depth01); }
+  let viewPos = reconstruct(uv);
+  let texel = 1.0 / ssgi.fullResolution;
+  let px = reconstruct(uv + vec2(texel.x, 0.0)) - viewPos;
+  let py = reconstruct(uv + vec2(0.0, texel.y)) - viewPos;
+  var normal = normalize(cross(py, px));
+  if (dot(normal, viewPos) > 0.0) { normal = -normal; }
+  let seed = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(normal.y) > 0.999);
+  let t1 = normalize(cross(seed, normal));
+  let t2 = cross(normal, t1);
+  let origin = viewPos + normal * 0.01;
+  let steps = i32(ssgi.steps);
+  var bounce = vec3f(0.0);
+  for (var ray: i32 = 0; ray < 8; ray = ray + 1) {
+    let y = 1.0 - (f32(ray) + 0.5) / 8.0;
+    let rad = sqrt(max(0.0, 1.0 - y * y));
+    let theta = 2.39996322972865 * f32(ray);
+    let local = vec3f(rad * cos(theta), y, rad * sin(theta));
+    let dir = t1 * local.x + normal * local.y + t2 * local.z;
+    for (var step: i32 = 1; step <= 12; step = step + 1) {
+      if (step > steps) { break; }
+      let t = ssgi.maxDist * f32(step) / max(f32(steps), 1.0);
+      let samplePos = origin + dir * t;
+      let clip = ssgi.proj * vec4f(samplePos, 1.0);
+      if (clip.w <= 0.0001) { continue; }
+      var suv = vec2(clip.xy / clip.w * 0.5 + 0.5);
+      suv.y = 1.0 - suv.y;
+      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
+      let expected = clip.z / clip.w;
+      let sampled = textureSampleLevel(depthTex, depthSampler, suv, 0);
+      if (sampled < expected) {
+        let hitPos = reconstruct(suv);
+        // Thickness gate: a ray passing far behind a surface is
+        // not a hit on it (ssgi.ts march has the same contract
+        // via view-depth comparison).
+        if (abs(hitPos.z - samplePos.z) < 0.75) {
+          bounce += textureSampleLevel(colorTex, colorSampler, suv, 0).rgb
+            * local.y / (1.0 + t);
+          break; } } } }
+  bounce /= 8.0;
+  let border = min(min(position.x, ssgi.resolution.x - 1.0 - position.x),
+    min(position.y, ssgi.resolution.y - 1.0 - position.y));
+  bounce *= clamp(border / 8.0, 0.0, 1.0);
+  let hist = textureSampleLevel(historyTex, historySampler, uv, 0);
+  let disocclusion = clamp(1.0 - abs(hist.a - depth01) / 0.02, 0.0, 1.0);
+  let w = ssgi.historyWeight * ssgi.historyValid * disocclusion;
+  return vec4f(mix(bounce, hist.rgb, w), depth01); }`;
+/** WebGPU SSGI composite (WGSL, #414): full-res colour +
+ *  albedo-modulated half-res indirect, contribution clamped to
+ *  `intensity` per channel (upper bound — no gain inflation).
+ *  Receiver albedo approximated from colour chromaticity; see
+ *  SubmissionSSGI contract in submission.ts. */
+export const SSGI_COMPOSITE_WGSL = /* wgsl */ `
+struct SSGICompositeUniforms { resolution: vec2f, intensity: f32, pad: f32 }
+@group(0) @binding(0) var<uniform> comp: SSGICompositeUniforms;
+@group(0) @binding(1) var indirectTex: texture_2d<f32>;
+@group(0) @binding(2) var indirectSampler: sampler;
+@group(0) @binding(3) var colorTex: texture_2d<f32>;
+@group(0) @binding(4) var colorSampler: sampler;
+@vertex fn vs(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[idx], 0.0, 1.0); }
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let uv = position.xy / comp.resolution;
+  let color = textureSampleLevel(colorTex, colorSampler, uv, 0).rgb;
+  let indirect = textureSampleLevel(indirectTex, indirectSampler, uv, 0).rgb;
+  let lum = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+  let albedo = clamp(color / max(lum, 0.05), vec3f(0.0), vec3f(1.0));
+  let contrib = min(albedo * indirect * comp.intensity,
+    vec3f(comp.intensity));
+  let ign = fract(52.9829189 * fract(dot(position.xy,
+    vec2f(0.06711056, 0.00583715))));
+  return vec4f(color + contrib + (ign - 0.5) / 255.0, 1.0); }`;
 /** WebGL2 lane vertex shader (GLSL). */
 export const GLSL_VERT = `#version 300 es
 layout(location=0) in vec3 position;
@@ -3996,6 +4099,85 @@ void main() {
   float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
     vec2(0.06711056, 0.00583715))));
   fragColor = vec4(centerColor * (sum / max(wsum, 1e-6)) + (ign - 0.5) / 255.0, 1.0); }`;
+/** WebGL2 SSGI march pass (GLSL, #414): mirror of SSGI_WGSL.
+ *  Depth convention matches GTAO_FRAG: depth in [0, 1], UV
+ *  origin bottom-left (no flip). */
+export const SSGI_FRAG = `#version 300 es
+precision highp float;
+uniform mat4 uInvVP; uniform mat4 uProj;
+uniform vec2 uResolution; uniform vec2 uFullResolution;
+uniform float uMaxDist; uniform float uSteps;
+uniform float uHistoryWeight; uniform float uHistoryValid;
+uniform sampler2D uDepthTex; uniform sampler2D uColorTex;
+uniform sampler2D uHistoryTex;
+out vec4 fragColor;
+vec3 reconstruct(vec2 uv) {
+  float depth = texture(uDepthTex, uv).r;
+  vec3 ndc = vec3(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0, depth * 2.0 - 1.0);
+  vec4 vp = uInvVP * vec4(ndc, 1.0);
+  return vp.xyz / vp.w; }
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  float depth = texture(uDepthTex, uv).r;
+  if (depth > 0.9999) { fragColor = vec4(0.0, 0.0, 0.0, depth); return; }
+  vec3 viewPos = reconstruct(uv);
+  vec2 texel = 1.0 / uFullResolution;
+  vec3 px = reconstruct(uv + vec2(texel.x, 0.0)) - viewPos;
+  vec3 py = reconstruct(uv + vec2(0.0, texel.y)) - viewPos;
+  vec3 normal = normalize(cross(py, px));
+  if (dot(normal, viewPos) > 0.0) normal = -normal;
+  vec3 seed = abs(normal.y) > 0.999 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+  vec3 t1 = normalize(cross(seed, normal));
+  vec3 t2 = cross(normal, t1);
+  vec3 origin = viewPos + normal * 0.01;
+  int steps = int(uSteps);
+  vec3 bounce = vec3(0.0);
+  for (int ray = 0; ray < 8; ray++) {
+    float y = 1.0 - (float(ray) + 0.5) / 8.0;
+    float rad = sqrt(max(0.0, 1.0 - y * y));
+    float theta = 2.39996322972865 * float(ray);
+    vec3 local = vec3(rad * cos(theta), y, rad * sin(theta));
+    vec3 dir = t1 * local.x + normal * local.y + t2 * local.z;
+    for (int step = 1; step <= 12; step++) {
+      if (step > steps) break;
+      float t = uMaxDist * float(step) / max(float(steps), 1.0);
+      vec3 samplePos = origin + dir * t;
+      vec4 clip = uProj * vec4(samplePos, 1.0);
+      if (clip.w <= 0.0001) continue;
+      vec2 suv = clip.xy / clip.w * 0.5 + 0.5;
+      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
+      float expected = clip.z / clip.w * 0.5 + 0.5;
+      float sampled = texture(uDepthTex, suv).r;
+      if (sampled < expected) {
+        vec3 hitPos = reconstruct(suv);
+        if (abs(hitPos.z - samplePos.z) < 0.75) {
+          bounce += texture(uColorTex, suv).rgb * local.y / (1.0 + t);
+          break; } } } }
+  bounce /= 8.0;
+  float border = min(min(gl_FragCoord.x, uResolution.x - 1.0 - gl_FragCoord.x),
+    min(gl_FragCoord.y, uResolution.y - 1.0 - gl_FragCoord.y));
+  bounce *= clamp(border / 8.0, 0.0, 1.0);
+  vec4 hist = texture(uHistoryTex, uv);
+  float disocclusion = clamp(1.0 - abs(hist.a - depth) / 0.02, 0.0, 1.0);
+  float w = uHistoryWeight * uHistoryValid * disocclusion;
+  fragColor = vec4(mix(bounce, hist.rgb, w), depth); }`;
+/** WebGL2 SSGI composite (GLSL, #414): mirror of
+ *  SSGI_COMPOSITE_WGSL. */
+export const SSGI_COMPOSITE_FRAG = `#version 300 es
+precision highp float;
+uniform vec2 uResolution; uniform float uIntensity;
+uniform sampler2D uIndirectTex; uniform sampler2D uColorTex;
+out vec4 fragColor;
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec3 color = texture(uColorTex, uv).rgb;
+  vec3 indirect = texture(uIndirectTex, uv).rgb;
+  float lum = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+  vec3 albedo = clamp(color / max(lum, 0.05), vec3(0.0), vec3(1.0));
+  vec3 contrib = min(albedo * indirect * uIntensity, vec3(uIntensity));
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  fragColor = vec4(color + contrib + (ign - 0.5) / 255.0, 1.0); }`;
 
 // ---- packages/engine/src/textures.ts ----
 /**
@@ -4245,6 +4427,16 @@ export class WebGL2Renderer {
     upUniforms = new Map();
     sceneFBO = null;
     aoHalfFBO = null;
+    // #414 SSGI: postFBO holds GTAO output when GTAO+SSGI chain;
+    // ssgiHalfFBOs ping-pong the half-res indirect/history term.
+    ssgiProgram;
+    ssgiUniforms = new Map();
+    ssgiCompProgram;
+    ssgiCompUniforms = new Map();
+    postFBO = null;
+    ssgiHalfFBOs = [null, null];
+    ssgiIndex = 0;
+    ssgiHistoryValid = false;
     lastError = null;
     envTexture(chain) {
         const gl = this.gl;
@@ -4445,6 +4637,29 @@ void main() {
             "uColorTex",
         ])
             this.gtaoUniforms.set(name, gl.getUniformLocation(this.gtaoProgram, name));
+        this.ssgiProgram = mkProg(SSGI_FRAG);
+        for (const name of [
+            "uInvVP",
+            "uProj",
+            "uResolution",
+            "uFullResolution",
+            "uMaxDist",
+            "uSteps",
+            "uHistoryWeight",
+            "uHistoryValid",
+            "uDepthTex",
+            "uColorTex",
+            "uHistoryTex",
+        ])
+            this.ssgiUniforms.set(name, gl.getUniformLocation(this.ssgiProgram, name));
+        this.ssgiCompProgram = mkProg(SSGI_COMPOSITE_FRAG);
+        for (const name of [
+            "uResolution",
+            "uIntensity",
+            "uIndirectTex",
+            "uColorTex",
+        ])
+            this.ssgiCompUniforms.set(name, gl.getUniformLocation(this.ssgiCompProgram, name));
         this.upProgram = mkProg(UPSAMPLE_FRAG);
         for (const name of [
             "uResolution",
@@ -4502,6 +4717,22 @@ void main() {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         this.aoHalfFBO = { tex, fbo, w, h };
         return this.aoHalfFBO;
+    }
+    /** Colour-only FBO for SSGI post/history targets (#414). */
+    makeColorFBO(w, h) {
+        const gl = this.gl;
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return { tex, fbo, w, h };
     }
     ensureShadowMaps(resolution) {
         const gl = this.gl;
@@ -4697,8 +4928,11 @@ void main() {
         gl.depthFunc(gl.LESS);
         gl.enable(gl.DEPTH_TEST);
         const gtao = scene.gtao;
+        const ssgi = scene.ssgi;
+        if (!ssgi)
+            this.ssgiHistoryValid = false;
         let fbo = null;
-        if (gtao) {
+        if (gtao || ssgi) {
             fbo = this.ensureSceneFBO(this.canvas.width, this.canvas.height);
             gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fbo);
         }
@@ -4890,8 +5124,15 @@ void main() {
         gl.depthMask(true);
         gl.disable(gl.CULL_FACE);
         let aoDraws = 0;
+        // GTAO writes postFBO when SSGI composites after it (#414).
+        const post = gtao && ssgi
+            ? this.postFBO?.w === this.canvas.width &&
+                this.postFBO?.h === this.canvas.height
+                ? this.postFBO
+                : (this.postFBO = this.makeColorFBO(this.canvas.width, this.canvas.height))
+            : null;
         if (gtao && fbo) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, post ? post.fbo : null);
             gl.disable(gl.DEPTH_TEST);
             const setGtao = (w, h, mode) => {
                 gl.useProgram(this.gtaoProgram);
@@ -4921,7 +5162,7 @@ void main() {
                 setGtao(hw, hh, 1);
                 gl.drawArrays(gl.TRIANGLES, 0, 3);
                 aoDraws += 1;
-                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.bindFramebuffer(gl.FRAMEBUFFER, post ? post.fbo : null);
                 gl.viewport(0, 0, this.canvas.width, this.canvas.height);
                 gl.useProgram(this.upProgram);
                 gl.uniform2f(this.upUniforms.get("uResolution"), this.canvas.width, this.canvas.height);
@@ -4945,6 +5186,59 @@ void main() {
                 gl.drawArrays(gl.TRIANGLES, 0, 3);
                 aoDraws += 1;
             }
+            gl.enable(gl.DEPTH_TEST);
+        }
+        if (ssgi && fbo) {
+            gl.disable(gl.DEPTH_TEST);
+            const hw = Math.max(1, Math.floor(this.canvas.width / 2));
+            const hh = Math.max(1, Math.floor(this.canvas.height / 2));
+            for (let i = 0; i < 2; i++)
+                if (this.ssgiHalfFBOs[i]?.w !== hw || this.ssgiHalfFBOs[i]?.h !== hh) {
+                    this.ssgiHalfFBOs[i] = this.makeColorFBO(hw, hh);
+                    this.ssgiHistoryValid = false;
+                }
+            const write = this.ssgiHalfFBOs[this.ssgiIndex];
+            const history = this.ssgiHalfFBOs[1 - this.ssgiIndex];
+            const colorTex = post ? post.tex : fbo.tex;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, write.fbo);
+            gl.viewport(0, 0, hw, hh);
+            gl.clearColor(0, 0, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.useProgram(this.ssgiProgram);
+            gl.uniformMatrix4fv(this.ssgiUniforms.get("uInvVP"), false, ssgi.invProj);
+            gl.uniformMatrix4fv(this.ssgiUniforms.get("uProj"), false, ssgi.proj);
+            gl.uniform2f(this.ssgiUniforms.get("uResolution"), hw, hh);
+            gl.uniform2f(this.ssgiUniforms.get("uFullResolution"), this.canvas.width, this.canvas.height);
+            gl.uniform1f(this.ssgiUniforms.get("uMaxDist"), ssgi.maxDist);
+            gl.uniform1f(this.ssgiUniforms.get("uSteps"), ssgi.steps ?? 12);
+            gl.uniform1f(this.ssgiUniforms.get("uHistoryWeight"), ssgi.historyWeight ?? 0.85);
+            gl.uniform1f(this.ssgiUniforms.get("uHistoryValid"), this.ssgiHistoryValid ? 1 : 0);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, fbo.depthTex);
+            gl.uniform1i(this.ssgiUniforms.get("uDepthTex"), 0);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, colorTex);
+            gl.uniform1i(this.ssgiUniforms.get("uColorTex"), 1);
+            gl.activeTexture(gl.TEXTURE2);
+            gl.bindTexture(gl.TEXTURE_2D, history.tex);
+            gl.uniform1i(this.ssgiUniforms.get("uHistoryTex"), 2);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            aoDraws += 1;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+            gl.useProgram(this.ssgiCompProgram);
+            gl.uniform2f(this.ssgiCompUniforms.get("uResolution"), this.canvas.width, this.canvas.height);
+            gl.uniform1f(this.ssgiCompUniforms.get("uIntensity"), ssgi.intensity);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, write.tex);
+            gl.uniform1i(this.ssgiCompUniforms.get("uIndirectTex"), 0);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, colorTex);
+            gl.uniform1i(this.ssgiCompUniforms.get("uColorTex"), 1);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            aoDraws += 1;
+            this.ssgiIndex = 1 - this.ssgiIndex;
+            this.ssgiHistoryValid = true;
             gl.enable(gl.DEPTH_TEST);
         }
         const err = gl.getError();
@@ -5074,6 +5368,16 @@ export class WebGPURenderer {
     dummyShadow;
     aoLayout;
     upLayout;
+    // #414 SSGI: postTex holds GTAO output when GTAO+SSGI chain;
+    // ssgiTex ping-pongs the half-res indirect/history term.
+    postTex;
+    ssgiTex = [];
+    ssgiIndex = 0;
+    ssgiHistoryValid = false;
+    ssgiPipeline;
+    ssgiLayout;
+    ssgiCompPipeline;
+    ssgiCompLayout;
     buffers = new WeakMap();
     envTextures = new WeakMap();
     envSampler;
@@ -5344,6 +5648,19 @@ export class WebGPURenderer {
             format: r.format,
             usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
         });
+        r.postTex = r.device.createTexture({
+            size: [canvas.width, canvas.height],
+            format: r.format,
+            usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
+        });
+        r.ssgiTex = [0, 1].map(() => r.device.createTexture({
+            size: [
+                Math.max(1, Math.floor(canvas.width / 2)),
+                Math.max(1, Math.floor(canvas.height / 2)),
+            ],
+            format: r.format,
+            usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
+        }));
         const aoModule = r.device.createShaderModule({ code: AO_WGSL });
         r.aoLayout = r.device.createBindGroupLayout({
             entries: [
@@ -5381,6 +5698,54 @@ export class WebGPURenderer {
             vertex: { module: upModule, entryPoint: "vs" },
             fragment: {
                 module: upModule,
+                entryPoint: "fs",
+                targets: [{ format: r.format }],
+            },
+            primitive: { topology: "triangle-list" },
+        });
+        const ssgiModule = r.device.createShaderModule({ code: SSGI_WGSL });
+        r.ssgiLayout = r.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
+                { binding: 1, visibility: 0x2, texture: { sampleType: "depth" } },
+                { binding: 2, visibility: 0x2, sampler: { type: "non-filtering" } },
+                { binding: 3, visibility: 0x2, texture: { sampleType: "float" } },
+                { binding: 4, visibility: 0x2, sampler: { type: "filtering" } },
+                { binding: 5, visibility: 0x2, texture: { sampleType: "float" } },
+                { binding: 6, visibility: 0x2, sampler: { type: "filtering" } },
+            ],
+        });
+        r.ssgiPipeline = r.device.createRenderPipeline({
+            layout: r.device.createPipelineLayout({
+                bindGroupLayouts: [r.ssgiLayout],
+            }),
+            vertex: { module: ssgiModule, entryPoint: "vs" },
+            fragment: {
+                module: ssgiModule,
+                entryPoint: "fs",
+                targets: [{ format: r.format }],
+            },
+            primitive: { topology: "triangle-list" },
+        });
+        const ssgiCompModule = r.device.createShaderModule({
+            code: SSGI_COMPOSITE_WGSL,
+        });
+        r.ssgiCompLayout = r.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
+                { binding: 1, visibility: 0x2, texture: { sampleType: "float" } },
+                { binding: 2, visibility: 0x2, sampler: { type: "filtering" } },
+                { binding: 3, visibility: 0x2, texture: { sampleType: "float" } },
+                { binding: 4, visibility: 0x2, sampler: { type: "filtering" } },
+            ],
+        });
+        r.ssgiCompPipeline = r.device.createRenderPipeline({
+            layout: r.device.createPipelineLayout({
+                bindGroupLayouts: [r.ssgiCompLayout],
+            }),
+            vertex: { module: ssgiCompModule, entryPoint: "vs" },
+            fragment: {
+                module: ssgiCompModule,
                 entryPoint: "fs",
                 targets: [{ format: r.format }],
             },
@@ -5787,7 +6152,11 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             }
         }
         const aoActive = !!(scene.gtao ?? scene.ssao);
-        const sceneTarget = aoActive ? this.sceneTex : target;
+        const ssgiActive = !!scene.ssgi;
+        if (!ssgiActive)
+            this.ssgiHistoryValid = false;
+        const postActive = aoActive || ssgiActive;
+        const sceneTarget = postActive ? this.sceneTex : target;
         const pass = encoder.beginRenderPass({
             colorAttachments: [
                 {
@@ -5801,7 +6170,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 view: this.depthTex.createView(),
                 depthClearValue: 1.0,
                 depthLoadOp: "clear",
-                depthStoreOp: aoActive ? "store" : "discard",
+                depthStoreOp: postActive ? "store" : "discard",
             },
         });
         let triangles = 0;
@@ -5941,7 +6310,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 const aoPass = encoder.beginRenderPass({
                     colorAttachments: [
                         {
-                            view: target.createView(),
+                            view: (ssgiActive ? this.postTex : target).createView(),
                             loadOp: "clear",
                             clearValue: {
                                 r: clear[0],
@@ -5986,7 +6355,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 const upPass = encoder.beginRenderPass({
                     colorAttachments: [
                         {
-                            view: target.createView(),
+                            view: (ssgiActive ? this.postTex : target).createView(),
                             loadOp: "clear",
                             clearValue: {
                                 r: clear[0],
@@ -6025,6 +6394,83 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 triangles += 2;
             }
         }
+        if (ssgiActive) {
+            const ssgi = scene.ssgi;
+            const hw = Math.max(1, Math.floor(this.canvas.width / 2));
+            const hh = Math.max(1, Math.floor(this.canvas.height / 2));
+            const colorTex = aoActive ? this.postTex : this.sceneTex;
+            const writeTex = this.ssgiTex[this.ssgiIndex];
+            const historyTex = this.ssgiTex[1 - this.ssgiIndex];
+            const mkUniform = (data) => {
+                const buf = allocBuf(data.byteLength);
+                this.device.queue.writeBuffer(buf, 0, data);
+                return buf;
+            };
+            const linear = () => this.device.createSampler({
+                magFilter: "linear",
+                minFilter: "linear",
+            });
+            const data = new Float32Array(40);
+            data.set(ssgi.invProj.subarray(0, 16), 0);
+            data.set(ssgi.proj.subarray(0, 16), 16);
+            data[32] = hw;
+            data[33] = hh;
+            data[34] = this.canvas.width;
+            data[35] = this.canvas.height;
+            data[36] = ssgi.maxDist;
+            data[37] = ssgi.steps ?? 12;
+            data[38] = ssgi.historyWeight ?? 0.85;
+            data[39] = this.ssgiHistoryValid ? 1 : 0;
+            const marchPass = encoder.beginRenderPass({
+                colorAttachments: [
+                    {
+                        view: writeTex.createView(),
+                        loadOp: "clear",
+                        clearValue: { r: 0, g: 0, b: 0, a: 1 },
+                        storeOp: "store",
+                    },
+                ],
+            });
+            marchPass.setPipeline(this.ssgiPipeline);
+            marchPass.setBindGroup(0, allocBindGroup(this.ssgiLayout, [
+                { binding: 0, resource: { buffer: mkUniform(data) } },
+                { binding: 1, resource: this.depthTex.createView() },
+                { binding: 2, resource: this.device.createSampler({}) },
+                { binding: 3, resource: colorTex.createView() },
+                { binding: 4, resource: linear() },
+                { binding: 5, resource: historyTex.createView() },
+                { binding: 6, resource: linear() },
+            ]));
+            marchPass.draw(3);
+            marchPass.end();
+            const compData = new Float32Array(4);
+            compData[0] = this.canvas.width;
+            compData[1] = this.canvas.height;
+            compData[2] = ssgi.intensity;
+            const compPass = encoder.beginRenderPass({
+                colorAttachments: [
+                    {
+                        view: target.createView(),
+                        loadOp: "clear",
+                        clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+                        storeOp: "store",
+                    },
+                ],
+            });
+            compPass.setPipeline(this.ssgiCompPipeline);
+            compPass.setBindGroup(0, allocBindGroup(this.ssgiCompLayout, [
+                { binding: 0, resource: { buffer: mkUniform(compData) } },
+                { binding: 1, resource: writeTex.createView() },
+                { binding: 2, resource: linear() },
+                { binding: 3, resource: colorTex.createView() },
+                { binding: 4, resource: linear() },
+            ]));
+            compPass.draw(3);
+            compPass.end();
+            triangles += 2;
+            this.ssgiIndex = 1 - this.ssgiIndex;
+            this.ssgiHistoryValid = true;
+        }
         return { encoder, triangles: triangles + shadowTriangles, plan };
     }
     render(scene) {
@@ -6053,6 +6499,20 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 format: this.format,
                 usage: 0x10 | 0x04,
             });
+            this.postTex = this.device.createTexture({
+                size: [w, h],
+                format: this.format,
+                usage: 0x10 | 0x04,
+            });
+            this.ssgiTex = [0, 1].map(() => this.device.createTexture({
+                size: [
+                    Math.max(1, Math.floor(w / 2)),
+                    Math.max(1, Math.floor(h / 2)),
+                ],
+                format: this.format,
+                usage: 0x10 | 0x04,
+            }));
+            this.ssgiHistoryValid = false;
             this.context.configure({
                 device: this.device,
                 format: this.format,
@@ -6120,12 +6580,14 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 ? 2
                 : 1
             : 0;
+        const ssgiDraws = scene.ssgi ? 2 : 0;
         return {
-            drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws,
+            drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws + ssgiDraws,
             triangles,
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles -
                 aoDraws -
+                ssgiDraws -
                 (plan
                     ? plan.casters.reduce((a, m) => a + m.geometry.indices.length / 3, 0) * 6
                     : 0),
@@ -7860,9 +8322,12 @@ export function packGIProbeTexture(grid) {
  * probe GI base term (ADR-009 §10: SSGI is detail, never foundation).
  *
  * No SSGI existed in the engine before this slice (only the ADR's
- * screen-space-only caveat). This module is the CPU reference the
- * WGSL/GLSL passes and the demo slice will mirror, following the
- * `gtao.ts` pattern:
+ * screen-space-only caveat). Since #414 the feature is the
+ * fragment pass in submission (`SSGI_WGSL`/`SSGI_FRAG` in
+ * submission-shaders.ts, both lanes, Cornell + Sponza toggles);
+ * this module is demoted to test oracle — the CPU reference the
+ * shaders mirror, following the `gtao.ts` pattern. Demos must
+ * not present this CPU march as the feature:
  *   - `ssgiHemisphereDirections()` — deterministic Fibonacci
  *     hemisphere (golden-angle, no RNG), y >= 0 in the local frame
  *     whose up axis is the surface normal
@@ -7879,11 +8344,9 @@ export function packGIProbeTexture(grid) {
  *   - `ssgiCompute()` — per-pixel orchestration over the half-res
  *     buffers: march, bounce-sample the feedback buffer, blend
  *
- * Tier gate, stated not silent: this is the shared Tier 1/2 math.
- * Tier 2 runs it on compute; Tier 1 on the CPU reference here;
- * Tier 0 (fragment fallback) is slice 2 — no silent degradation:
- * callers that cannot run this math must say so on the demo page.
- * Probes remain the base term in every tier.
+ * Tier gate, stated not silent: both submission lanes run the
+ * fragment pass (#414); there is no CPU fallback in the render
+ * path. Probes remain the base term in every tier.
  *
  * Self-contained except the `Vec3` type from `./math` (type-only),
  * matching `gtao.ts`, so `scripts/build-engine-web.mjs` can
@@ -7907,6 +8370,12 @@ export const SSGI_EDGE_FADE_PX = 8;
 export const SSGI_DISOCCLUSION_DEPTH = 0.25;
 /** Default previous-frame feedback blend weight (1 = pure history). */
 export const SSGI_FEEDBACK_BLEND = 0.85;
+/** Hemisphere rays per half-res pixel in the fragment pass (#414).
+ *  Half the CPU oracle's 16: temporal history accumulates the
+ *  rest, and 8x12 depth+colour taps is the half-res budget. */
+export const SSGI_FRAGMENT_RAYS = 8;
+/** Default SSGI detail gain in demos (contribution clamp). */
+export const SSGI_FRAGMENT_INTENSITY = 0.7;
 /**
  * Real perspective projector for a half-res buffer: view space with
  * the camera looking down `-z` (depth = `-z`, positive in front),

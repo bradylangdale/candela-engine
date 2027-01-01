@@ -24,7 +24,13 @@ import type {
   SubmissionScene,
 } from "./submission";
 import { FALLBACK_TEX_KEY } from "./submission";
-import { AO_WGSL, UPSAMPLE_WGSL, WGSL } from "./submission-shaders";
+import {
+  AO_WGSL,
+  SSGI_COMPOSITE_WGSL,
+  SSGI_WGSL,
+  UPSAMPLE_WGSL,
+  WGSL,
+} from "./submission-shaders";
 import {
   packPointShadowUniforms,
   shadowDrawCalls,
@@ -103,6 +109,16 @@ export class WebGPURenderer implements EngineRenderer {
   private dummyShadow: any;
   private aoLayout: any;
   private upLayout: any;
+  // #414 SSGI: postTex holds GTAO output when GTAO+SSGI chain;
+  // ssgiTex ping-pongs the half-res indirect/history term.
+  private postTex: any;
+  private ssgiTex: any[] = [];
+  private ssgiIndex = 0;
+  private ssgiHistoryValid = false;
+  private ssgiPipeline: any;
+  private ssgiLayout: any;
+  private ssgiCompPipeline: any;
+  private ssgiCompLayout: any;
   private buffers = new WeakMap<object, { vbo: any; ibo: any }>();
   private envTextures = new WeakMap<object, any>();
   private envSampler: any;
@@ -387,6 +403,21 @@ export class WebGPURenderer implements EngineRenderer {
       format: r.format,
       usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
     });
+    r.postTex = r.device.createTexture({
+      size: [canvas.width, canvas.height],
+      format: r.format,
+      usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
+    });
+    r.ssgiTex = [0, 1].map(() =>
+      r.device.createTexture({
+        size: [
+          Math.max(1, Math.floor(canvas.width / 2)),
+          Math.max(1, Math.floor(canvas.height / 2)),
+        ],
+        format: r.format,
+        usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
+      }),
+    );
     const aoModule = r.device.createShaderModule({ code: AO_WGSL });
     r.aoLayout = r.device.createBindGroupLayout({
       entries: [
@@ -424,6 +455,54 @@ export class WebGPURenderer implements EngineRenderer {
       vertex: { module: upModule, entryPoint: "vs" },
       fragment: {
         module: upModule,
+        entryPoint: "fs",
+        targets: [{ format: r.format }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+    const ssgiModule = r.device.createShaderModule({ code: SSGI_WGSL });
+    r.ssgiLayout = r.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
+        { binding: 1, visibility: 0x2, texture: { sampleType: "depth" } },
+        { binding: 2, visibility: 0x2, sampler: { type: "non-filtering" } },
+        { binding: 3, visibility: 0x2, texture: { sampleType: "float" } },
+        { binding: 4, visibility: 0x2, sampler: { type: "filtering" } },
+        { binding: 5, visibility: 0x2, texture: { sampleType: "float" } },
+        { binding: 6, visibility: 0x2, sampler: { type: "filtering" } },
+      ],
+    });
+    r.ssgiPipeline = r.device.createRenderPipeline({
+      layout: r.device.createPipelineLayout({
+        bindGroupLayouts: [r.ssgiLayout],
+      }),
+      vertex: { module: ssgiModule, entryPoint: "vs" },
+      fragment: {
+        module: ssgiModule,
+        entryPoint: "fs",
+        targets: [{ format: r.format }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+    const ssgiCompModule = r.device.createShaderModule({
+      code: SSGI_COMPOSITE_WGSL,
+    });
+    r.ssgiCompLayout = r.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
+        { binding: 1, visibility: 0x2, texture: { sampleType: "float" } },
+        { binding: 2, visibility: 0x2, sampler: { type: "filtering" } },
+        { binding: 3, visibility: 0x2, texture: { sampleType: "float" } },
+        { binding: 4, visibility: 0x2, sampler: { type: "filtering" } },
+      ],
+    });
+    r.ssgiCompPipeline = r.device.createRenderPipeline({
+      layout: r.device.createPipelineLayout({
+        bindGroupLayouts: [r.ssgiCompLayout],
+      }),
+      vertex: { module: ssgiCompModule, entryPoint: "vs" },
+      fragment: {
+        module: ssgiCompModule,
         entryPoint: "fs",
         targets: [{ format: r.format }],
       },
@@ -888,7 +967,10 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       }
     }
     const aoActive = !!(scene.gtao ?? scene.ssao);
-    const sceneTarget = aoActive ? this.sceneTex : target;
+    const ssgiActive = !!scene.ssgi;
+    if (!ssgiActive) this.ssgiHistoryValid = false;
+    const postActive = aoActive || ssgiActive;
+    const sceneTarget = postActive ? this.sceneTex : target;
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
@@ -902,7 +984,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         view: this.depthTex.createView(),
         depthClearValue: 1.0,
         depthLoadOp: "clear",
-        depthStoreOp: aoActive ? "store" : "discard",
+        depthStoreOp: postActive ? "store" : "discard",
       },
     });
     let triangles = 0;
@@ -1052,7 +1134,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         const aoPass = encoder.beginRenderPass({
           colorAttachments: [
             {
-              view: target.createView(),
+              view: (ssgiActive ? this.postTex : target).createView(),
               loadOp: "clear",
               clearValue: {
                 r: clear[0],
@@ -1099,7 +1181,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         const upPass = encoder.beginRenderPass({
           colorAttachments: [
             {
-              view: target.createView(),
+              view: (ssgiActive ? this.postTex : target).createView(),
               loadOp: "clear",
               clearValue: {
                 r: clear[0],
@@ -1141,6 +1223,90 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         triangles += 2;
       }
     }
+    if (ssgiActive) {
+      const ssgi = scene.ssgi!;
+      const hw = Math.max(1, Math.floor(this.canvas.width / 2));
+      const hh = Math.max(1, Math.floor(this.canvas.height / 2));
+      const colorTex = aoActive ? this.postTex : this.sceneTex;
+      const writeTex = this.ssgiTex[this.ssgiIndex];
+      const historyTex = this.ssgiTex[1 - this.ssgiIndex];
+      const mkUniform = (data: Float32Array) => {
+        const buf = allocBuf(data.byteLength);
+        this.device.queue.writeBuffer(buf, 0, data);
+        return buf;
+      };
+      const linear = () =>
+        this.device.createSampler({
+          magFilter: "linear",
+          minFilter: "linear",
+        });
+      const data = new Float32Array(40);
+      data.set(ssgi.invProj.subarray(0, 16), 0);
+      data.set(ssgi.proj.subarray(0, 16), 16);
+      data[32] = hw;
+      data[33] = hh;
+      data[34] = this.canvas.width;
+      data[35] = this.canvas.height;
+      data[36] = ssgi.maxDist;
+      data[37] = ssgi.steps ?? 12;
+      data[38] = ssgi.historyWeight ?? 0.85;
+      data[39] = this.ssgiHistoryValid ? 1 : 0;
+      const marchPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: writeTex.createView(),
+            loadOp: "clear",
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            storeOp: "store",
+          },
+        ],
+      });
+      marchPass.setPipeline(this.ssgiPipeline);
+      marchPass.setBindGroup(
+        0,
+        allocBindGroup(this.ssgiLayout, [
+          { binding: 0, resource: { buffer: mkUniform(data) } },
+          { binding: 1, resource: this.depthTex.createView() },
+          { binding: 2, resource: this.device.createSampler({}) },
+          { binding: 3, resource: colorTex.createView() },
+          { binding: 4, resource: linear() },
+          { binding: 5, resource: historyTex.createView() },
+          { binding: 6, resource: linear() },
+        ]),
+      );
+      marchPass.draw(3);
+      marchPass.end();
+      const compData = new Float32Array(4);
+      compData[0] = this.canvas.width;
+      compData[1] = this.canvas.height;
+      compData[2] = ssgi.intensity;
+      const compPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: target.createView(),
+            loadOp: "clear",
+            clearValue: { r: clear[0], g: clear[1], b: clear[2], a: clear[3] },
+            storeOp: "store",
+          },
+        ],
+      });
+      compPass.setPipeline(this.ssgiCompPipeline);
+      compPass.setBindGroup(
+        0,
+        allocBindGroup(this.ssgiCompLayout, [
+          { binding: 0, resource: { buffer: mkUniform(compData) } },
+          { binding: 1, resource: writeTex.createView() },
+          { binding: 2, resource: linear() },
+          { binding: 3, resource: colorTex.createView() },
+          { binding: 4, resource: linear() },
+        ]),
+      );
+      compPass.draw(3);
+      compPass.end();
+      triangles += 2;
+      this.ssgiIndex = 1 - this.ssgiIndex;
+      this.ssgiHistoryValid = true;
+    }
     return { encoder, triangles: triangles + shadowTriangles, plan };
   }
 
@@ -1171,6 +1337,22 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         format: this.format,
         usage: 0x10 | 0x04,
       });
+      this.postTex = this.device.createTexture({
+        size: [w, h],
+        format: this.format,
+        usage: 0x10 | 0x04,
+      });
+      this.ssgiTex = [0, 1].map(() =>
+        this.device.createTexture({
+          size: [
+            Math.max(1, Math.floor(w / 2)),
+            Math.max(1, Math.floor(h / 2)),
+          ],
+          format: this.format,
+          usage: 0x10 | 0x04,
+        }),
+      );
+      this.ssgiHistoryValid = false;
       this.context.configure({
         device: this.device,
         format: this.format,
@@ -1241,13 +1423,16 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
           ? 2
           : 1
         : 0;
+    const ssgiDraws = scene.ssgi ? 2 : 0;
     return {
-      drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws,
+      drawCalls:
+        scene.meshes.length + shadowDrawCalls(plan) + aoDraws + ssgiDraws,
       triangles,
       mainDrawCalls: scene.meshes.length,
       mainTriangles:
         triangles -
         aoDraws -
+        ssgiDraws -
         (plan
           ? plan.casters.reduce(
               (a: number, m: SubmissionMesh) =>
