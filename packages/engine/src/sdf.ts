@@ -691,6 +691,7 @@ export interface ThinGeometryLeakReport {
   bounds: SDFBounds;
 }
 
+/** Measures thin-plate geometry leak per resolution: bakes the plate at each requested resolution and traces the ray against each bake. */
 export function measureThinGeometryLeak(
   plate: SDFInstance,
   bounds: SDFBounds,

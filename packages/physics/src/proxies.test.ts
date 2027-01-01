@@ -15,7 +15,8 @@ function speed(state: { linvel: readonly [number, number, number] }): number {
 
 describe("Sponza proxy colliders (#264) — same array as GI capture", () => {
   it("proxyColliderSpec round-trips floor min/max to centre + full extents", () => {
-    const floor = SPONZA_PROXIES[0]!;
+    const floor = SPONZA_PROXIES[0];
+    if (!floor) throw new Error("SPONZA_PROXIES missing floor entry");
     const spec = proxyColliderSpec(floor);
     expect(spec.center).toEqual([0, -0.1, 0]);
     expect(spec.size).toEqual([20, 0.2, 16]);
