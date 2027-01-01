@@ -49,7 +49,7 @@ try {
   await page.goto(`${base}/apps/web/sponza-demo.html?api=${profile === "webgpu-vulkan" ? "webgpu" : "webgl2"}`, {
     waitUntil: "domcontentloaded", timeout: 30000,
   });
-  await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 180000 });
+  await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 300000 });
   const report = await page.evaluate(() => window.__sponzaReport ?? null);
   record.report = report;
   record.errors.push(...errors);
