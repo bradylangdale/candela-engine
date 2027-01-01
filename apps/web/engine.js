@@ -8704,7 +8704,14 @@ export async function buildDagSimplified(positions, groups, meshlets, options = 
 }
 function laneProof(lane, plan, meshlets) {
     if (plan.batches.length === 0) {
-        return { lane, drawCalls: 0, totalRanges: 0, drawnTriangles: 0, sourceTriangles: plan.sourceTriangles, perMaterial: [] };
+        return {
+            lane,
+            drawCalls: 0,
+            totalRanges: 0,
+            drawnTriangles: 0,
+            sourceTriangles: plan.sourceTriangles,
+            perMaterial: [],
+        };
     }
     const submissions = planDrawSubmissions(plan, meshlets, lane);
     const report = drawSubmissionReport(submissions, plan);
