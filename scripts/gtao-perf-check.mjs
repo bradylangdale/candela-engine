@@ -170,7 +170,16 @@ const glDelta = Math.round((results[2].frameMs - results[3].frameMs) * 100) / 10
 const glRatio = Math.round((results[2].frameMs / results[3].frameMs) * 100) / 100;
 // WebGPU: pipelined submission, <1.0 ms. WebGL2 SwiftShader: CPU raster
 // of the half-res AO pass + upsample, ratio < 3.5 (see comment above).
-const pass = Math.abs(gpuDelta) < 1.0 && glRatio < 3.5;
+// #373: aoPass was logged but never asserted — a no-op AO pass could
+// meet the perf budgets while doing nothing. m2-ssao-demo sets
+// proof.aoPass = !aoOff, so ao-on lanes must report true and ao-off
+// lanes false; any other combination means the pass did not run as
+// configured (or the proof stopped reflecting it).
+const aoPassOk = results[0].proof?.aoPass === true
+  && results[1].proof?.aoPass === false
+  && results[2].proof?.aoPass === true
+  && results[3].proof?.aoPass === false;
+const pass = aoPassOk && Math.abs(gpuDelta) < 1.0 && glRatio < 3.5;
 console.log(`GTAO pass delta @1920x1080 half-res (signed, AO-on minus AO-off): WebGPU ${gpuDelta} ms/frame (budget |delta| < 1.0 ms), WebGL2 ${glDelta} ms/frame, ratio ${glRatio} (budget < 3.5, SwiftShader software raster)`);
 console.log(`RESULT: ${pass ? 'PASS' : 'FAIL'}`);
 const outIdx = process.argv.indexOf('--out');
@@ -188,6 +197,7 @@ if (outIdx >= 0 && process.argv[outIdx + 1]) {
     webgpuDeltaMs: gpuDelta,
     webgl2DeltaMs: glDelta,
     webgl2Ratio: glRatio,
+    aoPassOk,
     pass,
   }, null, 2) + '\n');
 }

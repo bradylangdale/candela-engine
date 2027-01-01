@@ -20,7 +20,8 @@
  *   - `gtaoDirections()`  — deterministic golden-angle azimuths
  *   - `gtaoHorizonAngle()` — max occluder ratio -> horizon angle
  *   - `gtaoOccluderRatio()` — height over occluder length
- *     (sin of elevation), with step-distance falloff
+ *     (sin of elevation), with step-distance falloff and a
+ *     world-space height bias gate (mirrors the shaders')
  *   - `gtaoStepDistance()` — jittered step distance per direction
  *   - `gtaoVisibility()`   — horizon angle -> per-direction visibility
  *   - `gtaoAmbient()`      — mean visibility over directions
@@ -108,9 +109,12 @@ export function gtaoHorizonAngle(ratios: readonly number[]): number {
  * falloff on the step distance (`stepDistance`, the jittered
  * step's distance along the slice; defaults to the tangent
  * distance when omitted). Zero when the occluder is behind
- * the surface point along the direction or at/below the
- * tangent plane. `normal` and `dir` are unit and orthogonal
- * (the slice basis).
+ * the surface point along the direction or rises no higher
+ * than `bias` above the tangent plane — the same world-space
+ * height gate the WGSL/GLSL passes apply (`height > ao.bias`
+ * / `height > uBias`), so the CPU reference predicts the
+ * shader's first accepted occluder, not just its ratio.
+ * `normal` and `dir` are unit and orthogonal (the slice basis).
  */
 export function gtaoOccluderRatio(
   occluder: readonly [number, number, number],
@@ -118,13 +122,14 @@ export function gtaoOccluderRatio(
   dir: readonly [number, number, number],
   radius: number = GTAO_RADIUS,
   stepDistance?: number,
+  bias: number = GTAO_BIAS,
 ): number {
   const tangentDist =
     occluder[0] * dir[0] + occluder[1] * dir[1] + occluder[2] * dir[2];
   if (tangentDist <= 1e-6) return 0;
   const height =
     occluder[0] * normal[0] + occluder[1] * normal[1] + occluder[2] * normal[2];
-  if (height <= 0) return 0;
+  if (height <= bias) return 0;
   const length = Math.hypot(occluder[0], occluder[1], occluder[2]);
   if (length <= 1e-6) return 0;
   const falloff = 1 - 0.5 * Math.min(1, (stepDistance ?? tangentDist) / radius);

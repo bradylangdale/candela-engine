@@ -563,7 +563,8 @@ export function ssaoCurve(occlusion) {
  *   - `gtaoDirections()`  — deterministic golden-angle azimuths
  *   - `gtaoHorizonAngle()` — max occluder ratio -> horizon angle
  *   - `gtaoOccluderRatio()` — height over occluder length
- *     (sin of elevation), with step-distance falloff
+ *     (sin of elevation), with step-distance falloff and a
+ *     world-space height bias gate (mirrors the shaders')
  *   - `gtaoStepDistance()` — jittered step distance per direction
  *   - `gtaoVisibility()`   — horizon angle -> per-direction visibility
  *   - `gtaoAmbient()`      — mean visibility over directions
@@ -648,16 +649,19 @@ export function gtaoHorizonAngle(ratios) {
  * falloff on the step distance (`stepDistance`, the jittered
  * step's distance along the slice; defaults to the tangent
  * distance when omitted). Zero when the occluder is behind
- * the surface point along the direction or at/below the
- * tangent plane. `normal` and `dir` are unit and orthogonal
- * (the slice basis).
+ * the surface point along the direction or rises no higher
+ * than `bias` above the tangent plane — the same world-space
+ * height gate the WGSL/GLSL passes apply (`height > ao.bias`
+ * / `height > uBias`), so the CPU reference predicts the
+ * shader's first accepted occluder, not just its ratio.
+ * `normal` and `dir` are unit and orthogonal (the slice basis).
  */
-export function gtaoOccluderRatio(occluder, normal, dir, radius = GTAO_RADIUS, stepDistance) {
+export function gtaoOccluderRatio(occluder, normal, dir, radius = GTAO_RADIUS, stepDistance, bias = GTAO_BIAS) {
     const tangentDist = occluder[0] * dir[0] + occluder[1] * dir[1] + occluder[2] * dir[2];
     if (tangentDist <= 1e-6)
         return 0;
     const height = occluder[0] * normal[0] + occluder[1] * normal[1] + occluder[2] * normal[2];
-    if (height <= 0)
+    if (height <= bias)
         return 0;
     const length = Math.hypot(occluder[0], occluder[1], occluder[2]);
     if (length <= 1e-6)
@@ -996,6 +1000,116 @@ export function packPBRUniforms(pbr) {
     u.set(pbr.fillPosition, 68);
     u.set(pbr.fillColor, 72);
     return u;
+}
+
+// ---- packages/engine/src/submission-shadow.ts ----
+/**
+ * Shadow-plan helpers for the submission layer (#256 slice 6).
+ *
+ * Boundary-neutral extraction from `submission.ts`: the cube-face
+ * table, point-shadow VP building/packing, caster filter, and the
+ * per-frame `shadowPlan` / `shadowDrawCalls` accounting, moved
+ * verbatim — no face order, remap, or caster rule changed. Both
+ * lanes (WebGPU / WebGL2) consume these directly; `submission.ts`
+ * re-exports them so `index.ts` / `apps/web/engine.js` consumers
+ * see no change. Depends only on `submission.ts` types (type-only)
+ * and the uniform resolvers in `submission-uniforms.ts` — no
+ * runtime cycle.
+ */
+
+
+/** Cube face forward/up axes, index order +X,-X,+Y,-Y,+Z,-Z. The
+ *  fragment shaders pick the face by dominant axis of
+ *  (receiver - light), which must match this order. */
+export const POINT_SHADOW_FACES = [
+    { dir: [1, 0, 0], up: [0, 1, 0] },
+    { dir: [-1, 0, 0], up: [0, 1, 0] },
+    { dir: [0, 1, 0], up: [0, 0, -1] },
+    { dir: [0, -1, 0], up: [0, 0, 1] },
+    { dir: [0, 0, 1], up: [0, 1, 0] },
+    { dir: [0, 0, -1], up: [0, 1, 0] },
+];
+/**
+ * Six 90-degree perspective view-projections from the light, one
+ * per cube face (#250). `remapDepth` bakes the GL [-1,1] -> [0,1]
+ * clip-z remap into the matrix for the WebGPU lane (whose clip
+ * z is [0,w] and whose depth texture stores z/w directly); the
+ * WebGL2 lane keeps GL clip space and its shader remaps. Either
+ * way the stored depth and the shader's receiver depth agree,
+ * and receivers closer than `near` / beyond `far` compare lit.
+ */
+export function pointShadowFaceVPs(position, near, far, remapDepth) {
+    const proj = mat4Perspective(Math.PI / 2, 1, near, far);
+    if (remapDepth) {
+        // z' = 0.5*z + 0.5*w (row 2 of the projection).
+        proj[10] = proj[10] * 0.5 + proj[11] * 0.5;
+        proj[14] = proj[14] * 0.5 + proj[15] * 0.5;
+    }
+    return POINT_SHADOW_FACES.map(({ dir, up }) => mat4Multiply(proj, mat4LookAt([position[0], position[1], position[2]], [position[0] + dir[0], position[1] + dir[1], position[2] + dir[2]], [up[0], up[1], up[2]])));
+}
+/**
+ * Pack point-shadow face VPs into the CSM uniform layout (136
+ * floats): the fragment shaders read `cascadeVP[face]` exactly
+ * like a cascade, so no new binding is needed on either lane.
+ */
+export function packPointShadowUniforms(scene, remapDepth) {
+    const u = new Float32Array(136);
+    const shadow = resolvePointShadow(scene);
+    if (!shadow || !scene.light)
+        return u;
+    const vps = pointShadowFaceVPs(scene.light.position, shadow.near, shadow.far, remapDepth);
+    for (let i = 0; i < 6; i++)
+        u.set(vps[i].subarray(0, 16), 16 + i * 16);
+    u[131] = 1 / shadow.mapSize;
+    return u;
+}
+/** Meshes that cast into a shadow map (CSM and point, #250).
+ *  Triangles by default, lines never, BLEND never (writes no
+ *  depth, #261), opt-out per mesh.
+ */
+export function shadowCasters(scene) {
+    return scene.meshes.filter((m) => !m.lines && m.castShadow !== false && !resolveAlphaMode(m.material).blend);
+}
+/**
+ * The six depth passes a scene needs this frame, whichever shadow
+ * system owns the layers: CSM cascades (`combined`/`pbr`) or
+ * point-light cube faces (`lit`/`gi`, #250). Null = no shadow
+ * passes. Recomputed per frame, so a moving light's shadow map
+ * tracks it with no invalidation bookkeeping.
+ */
+export function shadowPlan(scene, remapDepth) {
+    if (scene.csm) {
+        // Same WebGPU depth remap as the point-shadow VPs: cascadeVPs
+        // built by demos are GL-style ortho [-1, 1]; on WebGPU clip
+        // z ∈ [0, w], so remap row 2 (copy — never mutate scene.csm).
+        const vps = remapDepth
+            ? scene.csm.cascadeVPs.map((vp) => {
+                const m = vp.slice();
+                m[10] = m[10] * 0.5 + m[11] * 0.5;
+                m[14] = m[14] * 0.5 + m[15] * 0.5;
+                return m;
+            })
+            : scene.csm.cascadeVPs;
+        return {
+            vps,
+            resolution: scene.csm.resolution ?? 512,
+            casters: shadowCasters(scene),
+        };
+    }
+    const shadow = resolvePointShadow(scene);
+    if (!shadow || !scene.light)
+        return null;
+    return {
+        vps: pointShadowFaceVPs(scene.light.position, shadow.near, shadow.far, remapDepth),
+        resolution: shadow.mapSize,
+        casters: shadowCasters(scene),
+    };
+}
+/** Shadow depth draw calls for a plan: every caster is drawn once
+ *  per cube face / cascade layer (6). #364: the stats used to add
+ *  a flat 6 regardless of caster count, undercounting by ~7x. */
+export function shadowDrawCalls(plan) {
+    return plan ? plan.casters.length * 6 : 0;
 }
 
 // ---- packages/engine/src/submission-shaders.ts ----
@@ -2070,7 +2184,10 @@ void main() {
   ambient = clamp(ambient, 0.0, 1.0);
   float factor = 1.0 - (1.0 - ambient * ambient) * uIntensity;
   if (uMode > 0.5) { fragColor = vec4(factor, 0.0, 0.0, 1.0); return; }
-  fragColor = vec4(color * factor, 1.0); }`;
+  // IGN dither, matching AO_WGSL (same constants / +/-0.5/255).
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  fragColor = vec4(color * factor + (ign - 0.5) / 255.0, 1.0); }`;
 /** WebGL2 half-res bilateral upsample (GLSL, #314): mirror of
  *  UPSAMPLE_WGSL.
  */
@@ -3049,7 +3166,7 @@ void main() {
         this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
         this.presentCount++;
         return {
-            drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
+            drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws,
             triangles: triangles + shadowTriangles + aoDraws,
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles,
@@ -3106,7 +3223,7 @@ void main() {
  * class moved verbatim — pipelines, bind groups, shadow/probe textures,
  * and submission — no behaviour, uniform layout, or draw order changed.
  * Depends only on `submission.ts` types (type-only) and its shared
- * `shadowPlan` / `packPointShadowUniforms` / `FALLBACK_TEX_KEY`, the
+ * `shadowPlan` / `packPointShadowUniforms` in `submission-shadow.ts` and `FALLBACK_TEX_KEY`, the
  * uniform packers in `submission-uniforms.ts`, the WGSL shader strings
  * in `submission-shaders.ts`, and `textures.ts` / `uniform-pool.ts`.
  * `submission.ts` imports it so `index.ts` / `apps/web/engine.js`
@@ -3114,6 +3231,7 @@ void main() {
  * this file before `submission.ts` and strips the module statements,
  * keeping the generated artifact import-free.
  */
+
 
 
 
@@ -4188,7 +4306,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 : 1
             : 0;
         return {
-            drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
+            drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws,
             triangles,
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles -
@@ -4294,93 +4412,6 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
 
 /** Sentinel key for the shared 1x1 fallback texture in WebGPU caches. */
 export const FALLBACK_TEX_KEY = { fallback: true };
-/** Cube face forward/up axes, index order +X,-X,+Y,-Y,+Z,-Z. The
- *  fragment shaders pick the face by dominant axis of
- *  (receiver - light), which must match this order. */
-export const POINT_SHADOW_FACES = [
-    { dir: [1, 0, 0], up: [0, 1, 0] },
-    { dir: [-1, 0, 0], up: [0, 1, 0] },
-    { dir: [0, 1, 0], up: [0, 0, -1] },
-    { dir: [0, -1, 0], up: [0, 0, 1] },
-    { dir: [0, 0, 1], up: [0, 1, 0] },
-    { dir: [0, 0, -1], up: [0, 1, 0] },
-];
-/**
- * Six 90-degree perspective view-projections from the light, one
- * per cube face (#250). `remapDepth` bakes the GL [-1,1] -> [0,1]
- * clip-z remap into the matrix for the WebGPU lane (whose clip
- * z is [0,w] and whose depth texture stores z/w directly); the
- * WebGL2 lane keeps GL clip space and its shader remaps. Either
- * way the stored depth and the shader's receiver depth agree,
- * and receivers closer than `near` / beyond `far` compare lit.
- */
-export function pointShadowFaceVPs(position, near, far, remapDepth) {
-    const proj = mat4Perspective(Math.PI / 2, 1, near, far);
-    if (remapDepth) {
-        // z' = 0.5*z + 0.5*w (row 2 of the projection).
-        proj[10] = proj[10] * 0.5 + proj[11] * 0.5;
-        proj[14] = proj[14] * 0.5 + proj[15] * 0.5;
-    }
-    return POINT_SHADOW_FACES.map(({ dir, up }) => mat4Multiply(proj, mat4LookAt([position[0], position[1], position[2]], [position[0] + dir[0], position[1] + dir[1], position[2] + dir[2]], [up[0], up[1], up[2]])));
-}
-/**
- * Pack point-shadow face VPs into the CSM uniform layout (136
- * floats): the fragment shaders read `cascadeVP[face]` exactly
- * like a cascade, so no new binding is needed on either lane.
- */
-export function packPointShadowUniforms(scene, remapDepth) {
-    const u = new Float32Array(136);
-    const shadow = resolvePointShadow(scene);
-    if (!shadow || !scene.light)
-        return u;
-    const vps = pointShadowFaceVPs(scene.light.position, shadow.near, shadow.far, remapDepth);
-    for (let i = 0; i < 6; i++)
-        u.set(vps[i].subarray(0, 16), 16 + i * 16);
-    u[131] = 1 / shadow.mapSize;
-    return u;
-}
-/** Meshes that cast into a shadow map (CSM and point, #250).
- *  Triangles by default, lines never, BLEND never (writes no
- *  depth, #261), opt-out per mesh.
- */
-export function shadowCasters(scene) {
-    return scene.meshes.filter((m) => !m.lines && m.castShadow !== false && !resolveAlphaMode(m.material).blend);
-}
-/**
- * The six depth passes a scene needs this frame, whichever shadow
- * system owns the layers: CSM cascades (`combined`/`pbr`) or
- * point-light cube faces (`lit`/`gi`, #250). Null = no shadow
- * passes. Recomputed per frame, so a moving light's shadow map
- * tracks it with no invalidation bookkeeping.
- */
-export function shadowPlan(scene, remapDepth) {
-    if (scene.csm) {
-        // Same WebGPU depth remap as the point-shadow VPs: cascadeVPs
-        // built by demos are GL-style ortho [-1, 1]; on WebGPU clip
-        // z ∈ [0, w], so remap row 2 (copy — never mutate scene.csm).
-        const vps = remapDepth
-            ? scene.csm.cascadeVPs.map((vp) => {
-                const m = vp.slice();
-                m[10] = m[10] * 0.5 + m[11] * 0.5;
-                m[14] = m[14] * 0.5 + m[15] * 0.5;
-                return m;
-            })
-            : scene.csm.cascadeVPs;
-        return {
-            vps,
-            resolution: scene.csm.resolution ?? 512,
-            casters: shadowCasters(scene),
-        };
-    }
-    const shadow = resolvePointShadow(scene);
-    if (!shadow || !scene.light)
-        return null;
-    return {
-        vps: pointShadowFaceVPs(scene.light.position, shadow.near, shadow.far, remapDepth),
-        resolution: shadow.mapSize,
-        casters: shadowCasters(scene),
-    };
-}
 
 
 /**

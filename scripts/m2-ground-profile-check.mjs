@@ -13,8 +13,9 @@
 //  - Row-profile smoothness: second-largest adjacent step <= 15/255
 //    per profile (the largest step is the legit shadow edge, as in
 //    the #314 face-profile gate which also excludes edge rows).
-//  - Contract: WebGPU ao=off drops the pass (drawCalls 8, 98 tris,
-//    ssao false); WebGPU ao-on keeps it (9, 99, ssao true).
+//  - Contract: WebGPU ao=off drops the pass (drawCalls 14, 98 tris,
+//    ssao false); WebGPU ao-on keeps it (15, 99, ssao true). Shadow
+//    draws count 2 casters × 6 cascades (#364), not a flat +6.
 //   node scripts/m2-ground-profile-check.mjs [--out m2-ground-profile-check.json]
 import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
@@ -116,9 +117,9 @@ record.webgl2 = summaries.webgl2;
 record.webgpuOn = summaries.webgpuOn;
 record.webgpuOff = summaries.webgpuOff;
 // Contract: AO pass presence toggles drawCalls/triangles/ssao.
-if (on.candela?.drawCalls !== 9 || on.candela?.triangles !== 99 || on.candela?.ssao !== true)
+if (on.candela?.drawCalls !== 15 || on.candela?.triangles !== 99 || on.candela?.ssao !== true)
   record.webgpuOn.failures.push(`ao-on contract: drawCalls=${on.candela?.drawCalls} triangles=${on.candela?.triangles} ssao=${on.candela?.ssao}`);
-if (off.candela?.drawCalls !== 8 || off.candela?.triangles !== 98 || off.candela?.ssao !== false)
+if (off.candela?.drawCalls !== 14 || off.candela?.triangles !== 98 || off.candela?.ssao !== false)
   record.webgpuOff.failures.push(`ao-off contract: drawCalls=${off.candela?.drawCalls} triangles=${off.candela?.triangles} ssao=${off.candela?.ssao}`);
 if (on.proof?.aoPass !== true || off.proof?.aoPass !== false)
   record.webgpuOn.failures.push(`AO proof: on=${on.proof?.aoPass} off=${off.proof?.aoPass}`);

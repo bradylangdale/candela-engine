@@ -23,7 +23,8 @@ import {
   type Frustum,
   frustumIntersectsSphere,
 } from "./bounds";
-import { type Vec3, vec3Length, vec3Normalize } from "./math";
+import { importGltfScene } from "./gltf";
+import { transformPoint, type Vec3, vec3Length, vec3Normalize } from "./math";
 
 /** One triangle's worth of geometry, indexed into shared positions. */
 export interface TriangleGroup {
@@ -65,6 +66,15 @@ export interface DagNode {
   sphere: { center: [number, number, number]; radius: number };
   /** Monotone error: bounding-sphere radius (0 for leaves). */
   error: number;
+  /**
+   * Simplified geometry for internal nodes, from `buildDagSimplified`
+   * only: vertex indices (into the source `positions`) of the merged
+   * child ranges after simplification, length a multiple of 3. Present
+   * only when simplification actually reduced the range; when present,
+   * `planDrawBatches` draws `length / 3` triangles for this node
+   * instead of expanding its leaves.
+   */
+  simplifiedIndices?: number[];
 }
 
 function triangleNormal(
@@ -322,10 +332,12 @@ export interface CutOptions {
 
 /**
  * CPU DAG-cut selection: frustum-cull by bounding sphere, then pick
- * the coarsest node whose projected bounding-sphere radius is under
- * the pixel threshold, descending otherwise. Emitted nodes partition
- * the leaves (each leaf under exactly one emitted node) and carry
- * only triangles from one material.
+ * the coarsest node whose projected `node.error` (world units — the
+ * bounding-sphere radius for `buildDag` nodes, the measured simplify
+ * error for `buildDagSimplified` nodes) is under the pixel threshold,
+ * descending otherwise. Emitted nodes partition the leaves (each leaf
+ * under exactly one emitted node) and carry only triangles from one
+ * material. Leaves carry error 0, so they always emit.
  */
 export function selectCut(
   nodes: readonly DagNode[],
@@ -352,7 +364,7 @@ export function selectCut(
     );
     const projectedPx =
       dist > 0
-        ? (node.sphere.radius / dist) *
+        ? (node.error / dist) *
           (options.viewportHeight / (2 * Math.tan(options.fovY / 2)))
         : Infinity;
     if (node.children.length === 0 || projectedPx <= options.errorThresholdPx) {
@@ -447,6 +459,19 @@ export function planDrawBatches(
   }
   const seenLeaves = new Set<string>();
   const batchesByMaterial = new Map<string, DrawBatch>();
+  const ensureBatch = (materialId: string): DrawBatch => {
+    let batch = batchesByMaterial.get(materialId);
+    if (!batch) {
+      batch = {
+        materialId,
+        nodeIds: [],
+        meshletIds: [],
+        triangleTotal: 0,
+      };
+      batchesByMaterial.set(materialId, batch);
+    }
+    return batch;
+  };
   let drawnTriangles = 0;
   const onStack = new Set<string>();
   const collect = (node: DagNode): string[] => {
@@ -484,21 +509,27 @@ export function planDrawBatches(
       if (seenLeaves.has(leafId))
         throw new Error(`planDrawBatches: leaf ${leafId} covered twice`);
       seenLeaves.add(leafId);
-      const meshlet = meshletById.get(leafId);
-      if (!meshlet)
+      if (!meshletById.has(leafId))
         throw new Error(
           `planDrawBatches: leaf meshlet ${leafId} not in meshlets`,
         );
-      let batch = batchesByMaterial.get(meshlet.materialId);
-      if (!batch) {
-        batch = {
-          materialId: meshlet.materialId,
-          nodeIds: [],
-          meshletIds: [],
-          triangleTotal: 0,
-        };
-        batchesByMaterial.set(meshlet.materialId, batch);
-      }
+    }
+    if (resolved.simplifiedIndices) {
+      if (resolved.simplifiedIndices.length % 3 !== 0)
+        throw new Error(
+          `planDrawBatches: simplifiedIndices for node ${node.id} is not a multiple of 3`,
+        );
+      const batch = ensureBatch(resolved.materialId);
+      if (!batch.nodeIds.includes(node.id)) batch.nodeIds.push(node.id);
+      batch.meshletIds.push(...leafIds);
+      const tris = resolved.simplifiedIndices.length / 3;
+      batch.triangleTotal += tris;
+      drawnTriangles += tris;
+      continue;
+    }
+    for (const leafId of leafIds) {
+      const meshlet = meshletById.get(leafId)!;
+      const batch = ensureBatch(meshlet.materialId);
       if (!batch.nodeIds.includes(node.id)) batch.nodeIds.push(node.id);
       batch.meshletIds.push(leafId);
       batch.triangleTotal += meshlet.triCount;
@@ -1393,8 +1424,10 @@ export async function simplifyMeshlet(
 /**
  * Build the DAG, then replace each internal node's error with the
  * measured simplify error of its children's merged triangle ranges
- * (clamped up to the max child error for monotonicity). Leaves keep
- * error 0. Returns a new node array; `buildDag` output is untouched.
+ * (clamped up to the max child error for monotonicity) and store the
+ * simplified index subset on the node when the range actually shrinks.
+ * Leaves keep error 0. Returns a new node array; `buildDag` output is
+ * untouched.
  */
 export async function buildDagSimplified(
   positions: readonly Vec3[],
@@ -1455,14 +1488,149 @@ export async function buildDagSimplified(
         );
       }
     }
-    const { error } = await simplifyMeshlet(positions, merged, options);
+    const { indices: simplified, error } = await simplifyMeshlet(
+      positions,
+      merged,
+      options,
+    );
     const maxChildError = Math.max(
       0,
       ...node.children.map((id) => computed.get(id) ?? 0),
     );
     const replaced = Math.max(error, maxChildError);
     computed.set(node.id, replaced);
-    out.push({ ...node, error: replaced });
+    out.push({
+      ...node,
+      error: replaced,
+      // Only keep the geometry when simplification actually reduced
+      // the range — a no-op keeps the leaf-expansion path.
+      ...(simplified.length < merged.length
+        ? { simplifiedIndices: simplified }
+        : {}),
+    });
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// glTF -> paged cluster asset (builder tool, issue #320 acceptance leg 1).
+//
+// `buildPagedAssetFromGltf` is the offline builder: import a glTF scene
+// (embedded base64 buffers or caller-supplied external buffers), bake
+// every primitive into world space, merge primitives into per-material
+// triangle groups, and emit the paged cluster asset via `buildPagedAsset`
+// — meshlets with bounds + normal cone, a per-material DAG with monotone
+// error, quantized pools, and a bytes/tri + cluster-distribution report.
+// Determinism is inherited from `importGltfScene` (scene order) and
+// `buildPagedAsset` (byte-identical JSON on re-run).
+// ---------------------------------------------------------------------------
+
+/** Report returned alongside a `buildPagedAssetFromGltf` asset. */
+export interface ClusterBuilderReport {
+  /** Primitives imported from the scene. */
+  primitives: number;
+  /** Material ids, first-seen order. */
+  materials: string[];
+  /** Triangles across all primitives. */
+  triangleTotal: number;
+  /** Meshlets in the asset. */
+  meshletCount: number;
+  /** Pages in the asset. */
+  pageCount: number;
+  /** Serialized bytes per triangle (header value). */
+  bytesPerTriangle: number;
+  /** Serialized asset byte length (header value). */
+  serializedBytes: number;
+  /** Cluster distribution over the asset's meshlets. */
+  distribution: {
+    minTriangles: number;
+    maxTriangles: number;
+    meanTriangles: number;
+    atCap: number;
+  };
+  /** Triangles per material id, first-seen order. */
+  perMaterialTriangles: Record<string, number>;
+  /** Warnings from the glTF import (flat normals, skipped features). */
+  warnings: string[];
+}
+
+/**
+ * Build a paged cluster asset from a glTF document.
+ *
+ * Material identity: a named material groups every primitive that
+ * references it (`mat:<name>`); an unnamed material is keyed by
+ * mesh + primitive index (`mat:<meshIndex>:<primitiveIndex>`), so
+ * unnamed primitives never merge across meshes. World transforms are
+ * baked into the positions before partitioning — the asset is in
+ * world space, matching `worldBounds` from the import.
+ */
+export function buildPagedAssetFromGltf(
+  jsonText: string,
+  externalBuffers: Record<number, ArrayBuffer> = {},
+  options: PagedAssetOptions = {},
+): { asset: PagedClusterAsset; report: ClusterBuilderReport } {
+  const scene = importGltfScene(jsonText, externalBuffers);
+  if (scene.meshes.length === 0)
+    throw new Error("buildPagedAssetFromGltf: scene has no primitives");
+
+  const positions: Vec3[] = [];
+  const groupByMaterial = new Map<string, TriangleGroup>();
+  for (const primitive of scene.meshes) {
+    const materialId = primitive.material.name
+      ? `mat:${primitive.material.name}`
+      : `mat:${primitive.meshIndex}:${primitive.primitiveIndex}`;
+    const offset = positions.length;
+    const { positions: local, indices } = primitive.geometry;
+    for (let v = 0; v < local.length; v += 3) {
+      const world = transformPoint(primitive.worldMatrix, [
+        local[v]!,
+        local[v + 1]!,
+        local[v + 2]!,
+      ]);
+      positions.push([world[0], world[1], world[2]]);
+    }
+    const existing = groupByMaterial.get(materialId);
+    const remapped: number[] = [];
+    for (const idx of indices) remapped.push(offset + idx);
+    if (existing) {
+      // Merge into the existing group (same material, later primitive).
+      const merged: TriangleGroup = {
+        materialId,
+        indices: [...existing.indices, ...remapped],
+      };
+      groupByMaterial.set(materialId, merged);
+    } else {
+      groupByMaterial.set(materialId, { materialId, indices: remapped });
+    }
+  }
+  const groups = [...groupByMaterial.values()];
+  const asset = buildPagedAsset(positions, groups, options);
+
+  const cap = asset.header.maxTriangles;
+  const counts = asset.meshlets.map((m) => m.triCount);
+  const perMaterialTriangles: Record<string, number> = {};
+  for (const g of groups) {
+    perMaterialTriangles[g.materialId] =
+      (perMaterialTriangles[g.materialId] ?? 0) + g.indices.length / 3;
+  }
+  return {
+    asset,
+    report: {
+      primitives: scene.meshes.length,
+      materials: groups.map((g) => g.materialId),
+      triangleTotal: asset.header.triangleTotal,
+      meshletCount: asset.header.meshletCount,
+      pageCount: asset.header.pageCount,
+      bytesPerTriangle: asset.header.bytesPerTriangle,
+      serializedBytes: asset.header.serializedBytes,
+      distribution: {
+        minTriangles: Math.min(...counts),
+        maxTriangles: Math.max(...counts),
+        meanTriangles: counts.reduce((a, b) => a + b, 0) / counts.length,
+        atCap: counts.filter((c) => c === cap).length,
+      },
+      perMaterialTriangles,
+      warnings: scene.warnings,
+    },
+  };
 }

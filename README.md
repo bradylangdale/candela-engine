@@ -156,6 +156,8 @@ All live from the docs site. Same pages CI verifies.
 | Demo | What it proves |
 |---|---|
 | [Sponza: dynamic GI + physics](apps/web/sponza-demo.html) | Intel Sponza CC-BY derivative: dynamic GI from the shared proxy set + physics crates/joints on the engine submission layer |
+| [Merged shading proof](apps/web/merged-demo.html) | 8-cell toggle matrix (GI x shadow/key x albedo) on both lanes, asserted by `scripts/merged-check.mjs` |
+| [Texture submission proof](apps/web/texture-demo.html) | Checker baseColor reads differently on opposite squares plus a spread of presented colours on both lanes, asserted by `scripts/texture-check.mjs` |
 | [Cornell Box GI](apps/web/cornell-box-demo.html) | Real-time GI colour bleeding relit every frame under an orbiting light; GI on/off toggle |
 | [Tumbling Box Playground](apps/web/tumbling-box-demo.html) | Tilted box tumbles and settles on the real engine + Rapier; sliders and joint modes |
 | [Dynamic lighting + Python](apps/web/m5-demo.html) | Editable Python with Run/Re-run: drop physics boxes, orbit the light from Python |

@@ -21,7 +21,6 @@ import type {
   SubmissionSample,
   SubmissionScene,
 } from "./submission";
-import { packPointShadowUniforms, shadowPlan } from "./submission";
 import {
   GLSL_FRAG,
   GLSL_VERT,
@@ -29,6 +28,11 @@ import {
   GTAO_VERT,
   UPSAMPLE_FRAG,
 } from "./submission-shaders";
+import {
+  packPointShadowUniforms,
+  shadowDrawCalls,
+  shadowPlan,
+} from "./submission-shadow";
 import {
   IDENTITY,
   modelDeterminantSign,
@@ -1020,7 +1024,7 @@ void main() {
     this.lastError = err === gl.NO_ERROR ? null : `0x${err.toString(16)}`;
     this.presentCount++;
     return {
-      drawCalls: scene.meshes.length + (plan ? 6 : 0) + aoDraws,
+      drawCalls: scene.meshes.length + shadowDrawCalls(plan) + aoDraws,
       triangles: triangles + shadowTriangles + aoDraws,
       mainDrawCalls: scene.meshes.length,
       mainTriangles: triangles,
