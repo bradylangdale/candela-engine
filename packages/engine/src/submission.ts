@@ -388,13 +388,23 @@ export interface EngineRendererOptions {
   deferPresentUntilSample?: boolean;
 }
 
-/** Pixel readback result, RGBA rows top-to-bottom. */
+/**
+ * Pixel readback result, RGBA rows top-to-bottom.
+ *
+ * Orientation contract (#408): `px` is row-major from the top of the
+ * frame — row 0 is the top row, matching the presented canvas. Both
+ * lanes honour it: WebGL2 `sample()` reverses the bottom-up
+ * `readPixels` rows, and the WebGPU `frameTex` readback is already
+ * top-down. Consumers must not flip rows again; a second flip makes
+ * the capture upside down (the WebGL2 phone golden inherited exactly
+ * that double flip).
+ */
 export interface SubmissionSample {
   /** Sample width in pixels. */
   w: number;
   /** Sample height in pixels. */
   h: number;
-  /** RGBA bytes, row-major from the top. */
+  /** RGBA bytes, row-major from the top (row 0 = top of frame). */
   px: number[];
 }
 

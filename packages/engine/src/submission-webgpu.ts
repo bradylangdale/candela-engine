@@ -165,7 +165,34 @@ export class WebGPURenderer implements EngineRenderer {
     r.deferPresentUntilSample = deferPresentUntilSample;
     // #304: depth24plus is a core texture format, so the shadow
     // sampler needs no feature gate — requestDevice takes none.
-    r.device = await adapter.requestDevice();
+    // requestDevice can throw "A valid external Instance reference no
+    // longer exists" when the adapter's GPU instance dies between
+    // requestAdapter and requestDevice (Dawn/SwiftShader in CI, both
+    // lanes: texture-check + screen-probes-check on 52f8263). The
+    // adapter retry above only covers a null adapter, so retry the
+    // device too — with a fresh requestAdapter on each failure, since
+    // a dead instance invalidates the old adapter.
+    let lastDeviceError: any = null;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      try {
+        r.device = await adapter.requestDevice();
+        lastDeviceError = null;
+        break;
+      } catch (e: any) {
+        lastDeviceError = e;
+        if (attempt === 5) break;
+        try {
+          adapter = await nav.gpu.requestAdapter();
+        } catch {
+          adapter = null;
+        }
+        if (!adapter) throw new Error("no adapter");
+        await new Promise((res) =>
+          setTimeout(res, Math.min(500 * attempt, 2000)),
+        );
+      }
+    }
+    if (lastDeviceError) throw lastDeviceError;
     r.device.addEventListener("uncapturederror", (e: any) => {
       r.lastError = e.error?.message ?? "uncapturederror";
     });
