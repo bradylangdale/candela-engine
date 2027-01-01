@@ -32,10 +32,8 @@ export const ALLOWLIST = {
   device: { parent: '#43', reason: 'RenderDevice abstraction consumed by renderer/smoke-demo (index re-export only)' },
   env: { parent: '#42', reason: 'HDR env precompute consumed by renderer/smoke-demo (index re-export only)' },
   node: { parent: '#43', reason: 'scene-graph TRS node consumed by renderer/smoke-demo (index re-export only)' },
-  octa: { parent: '#318', reason: '#362 island: octahedral radiance cache, no dispatch/bundle consumer yet' },
   pbr: { parent: '#41', reason: 'PBR material math consumed by renderer/env (allowlisted) and tests' },
   renderer: { parent: '#43', reason: 'forward+ renderer consumed by smoke-demo (allowlisted) and tests' },
-  sdf: { parent: '#316', reason: '#362 island: mesh SDF bake/query, no triangle-bake/bundle consumer yet' },
   shaders: { parent: '#41', reason: 'PBR shader pair consumed by renderer (allowlisted) and tests' },
   'smoke-demo': { parent: '#46', reason: 'M1-8 smoke scene consumed only via index re-export/tests' },
 };
