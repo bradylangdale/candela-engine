@@ -284,6 +284,58 @@ describe("C1 trilinear shaping (#425)", () => {
     // s(0.5) = 0.5, so the blend is exactly (0 + 1) / 2.
     expect(mid[0]).toBeCloseTo(0.5 * 0.28209479, 5);
   });
+
+  it("scanline second-difference gate across a cell boundary (#425 leg 2)", () => {
+    // Quadratic probe ramp (coeffs 0, 1, 4 along +x): the slope
+    // changes at every boundary, so a C0 linear blend kinks there
+    // — the square-tiling symptom on a flat floor/ceiling.
+    // Scan the boundary at x=1 in total luminance (all channels
+    // equal, SH0-only): with smoothstep the largest second
+    // difference across the boundary is 0.0058 (measured), vs
+    // 0.0339 for plain linear trilinear (same scan, measured by
+    // reverting giSmoothFrac to identity). The 0.01 bound sits
+    // between them: green on C1, red on C0.
+    const dims: [number, number, number] = [3, 2, 2];
+    const coeffs = new Float32Array(3 * 2 * 2 * 27);
+    for (let iz = 0; iz < 2; iz++)
+      for (let iy = 0; iy < 2; iy++)
+        for (let ix = 0; ix < 3; ix++) {
+          const p = ix + 3 * (iy + 2 * iz);
+          const v = ix * ix;
+          coeffs[p * 27] = v;
+          coeffs[p * 27 + 1] = v;
+          coeffs[p * 27 + 2] = v;
+        }
+    const grid = {
+      origin: [0, 0, 0] as [number, number, number],
+      spacing: [1, 1, 1] as [number, number, number],
+      dims,
+      coefficients: coeffs,
+      bounces: 1,
+    };
+    const total = (v: [number, number, number]) => v[0] + v[1] + v[2];
+    const vals: number[] = [];
+    for (let x = 0.8; x <= 1.2 + 1e-9; x += 0.02)
+      vals.push(total(sampleGIProbeGrid(grid, [x, 0.5, 0.5], [0, 1, 0])));
+    let maxSecond = 0;
+    for (let i = 1; i < vals.length - 1; i++)
+      maxSecond = Math.max(
+        maxSecond,
+        Math.abs((vals[i + 1] ?? 0) - 2 * (vals[i] ?? 0) + (vals[i - 1] ?? 0)),
+      );
+    expect(
+      maxSecond,
+      `scanline max second-diff=${maxSecond} (linear reference 0.0339)`,
+    ).toBeLessThan(0.01);
+    // Negative control: the gate is not vacuous — sampling either
+    // side of the boundary still differs by less than the linear
+    // pair (0.0113 linear, 0.00034 smoothstep, measured).
+    const pair = Math.abs(
+      total(sampleGIProbeGrid(grid, [1.01, 0.5, 0.5], [0, 1, 0])) -
+        total(sampleGIProbeGrid(grid, [0.99, 0.5, 0.5], [0, 1, 0])),
+    );
+    expect(pair).toBeLessThan(0.002);
+  });
 });
 
 describe("sky on probe-ray miss (#319 slice 1)", () => {
