@@ -1110,7 +1110,9 @@ export function pageDrawCounters(
     if (covered.has(id))
       throw new Error(`pageDrawCounters: duplicate covered meshlet ${id}`);
     if (!byId.has(id))
-      throw new Error(`pageDrawCounters: covered meshlet ${id} not in meshlets`);
+      throw new Error(
+        `pageDrawCounters: covered meshlet ${id} not in meshlets`,
+      );
     covered.add(id);
   }
   const pages: PageDrawCounters["pages"] = [];

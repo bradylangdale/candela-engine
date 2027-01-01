@@ -25,8 +25,8 @@ import {
   GL_UNSIGNED_INT,
   GL_UNSIGNED_SHORT,
   meshletReport,
-  parsePagedAsset,
   pageDrawCounters,
+  parsePagedAsset,
   partitionMeshlets,
   planDrawBatches,
   planDrawSubmissions,
@@ -1637,13 +1637,20 @@ describe("clusterToggleProof page counters + multi-draw (#401 slice (b))", () =>
       errorThresholdPx: 0, // fine cut: leaf ranges, gaps collapse counts
       maxTriangles: 4,
     };
-    const plain = await clusterToggleProof(positions, groups, frustumFor(10), opts);
+    const plain = await clusterToggleProof(
+      positions,
+      groups,
+      frustumFor(10),
+      opts,
+    );
     const multi = await clusterToggleProof(positions, groups, frustumFor(10), {
       ...opts,
       multiDraw: true,
     });
     expect(multi.on.webgl2.drawnTriangles).toBe(plain.on.webgl2.drawnTriangles);
-    expect(multi.off.webgl2.drawnTriangles).toBe(plain.off.webgl2.drawnTriangles);
+    expect(multi.off.webgl2.drawnTriangles).toBe(
+      plain.off.webgl2.drawnTriangles,
+    );
     // Multi-draw: one call per batch (per-material), never more ranges
     // than calls; without it each range is its own call.
     expect(multi.on.webgl2.drawCalls).toBeLessThanOrEqual(
