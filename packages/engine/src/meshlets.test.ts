@@ -11,6 +11,8 @@ import {
   buildDagSimplified,
   buildPagedAsset,
   buildPagedAssetFromGltf,
+  clusterToggleProof,
+  cutIndexLists,
   cutLeaves,
   type DagNode,
   dagRoots,
@@ -1306,5 +1308,204 @@ describe("buildPagedAssetFromGltf", () => {
       scenes: [{ nodes: [] }],
     });
     expect(() => buildPagedAssetFromGltf(empty)).toThrow(/no primitives/);
+  });
+});
+
+describe("clusterToggleProof", () => {
+  const fovY = Math.PI / 3;
+  function frustumFor(cameraZ: number) {
+    const view = mat4Translation([0, 0, -cameraZ]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    return frustumFromMatrix(mat4Multiply(proj, view));
+  }
+
+  it("drops drawn triangles on toggle, lanes agree, off draws source", async () => {
+    // Bumpy heightfield (shared-vertex grid): simplification can drop
+    // triangles here; a flat coplanar grid simplifies to full mesh.
+    const nx = 6,
+      ny = 6;
+    const positions: [number, number, number][] = [];
+    for (let y = 0; y <= ny; y++)
+      for (let x = 0; x <= nx; x++)
+        positions.push([x, y, 0.4 * Math.sin(x * 1.7) * Math.cos(y * 1.3)]);
+    const indices: number[] = [];
+    const idx = (x: number, y: number) => y * (nx + 1) + x;
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+        indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+      }
+    const groups = [{ materialId: "flat", indices }];
+    const proof = await clusterToggleProof(positions, groups, frustumFor(10), {
+      cameraPosition: [0, 0, 10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+      maxTriangles: 4,
+      simplify: { targetRatio: 0.5, targetError: 0.1 },
+    });
+    expect(proof.sourceTriangles).toBe(72);
+    expect(proof.leafCount).toBeGreaterThan(1);
+    // Off = whole-primitive draw: every triangle, both lanes.
+    expect(proof.off.webgl2.drawnTriangles).toBe(72);
+    expect(proof.off.webgpu.drawnTriangles).toBe(72);
+    expect(proof.off.webgl2.sourceTriangles).toBe(72);
+    // On = coarse cut: simplified ranges draw fewer triangles.
+    expect(proof.on.webgl2.drawnTriangles).toBeLessThan(72);
+    expect(proof.on.webgpu.drawnTriangles).toBe(proof.on.webgl2.drawnTriangles);
+    expect(proof.drawnDrop).toBe(72 - proof.on.webgl2.drawnTriangles);
+    expect(proof.droppedFraction).toBeGreaterThan(0);
+    expect(proof.emittedNodeCount).toBe(1);
+    expect(proof.coveredLeafCount).toBe(proof.leafCount);
+    expect(proof.maxEmittedError).toBeGreaterThan(0);
+  });
+
+  it("default simplify is bounded: no simplify option still drops drawn", async () => {
+    const nx = 6,
+      ny = 6;
+    const positions: [number, number, number][] = [];
+    for (let y = 0; y <= ny; y++)
+      for (let x = 0; x <= nx; x++)
+        positions.push([x, y, 0.4 * Math.sin(x * 1.7) * Math.cos(y * 1.3)]);
+    const indices: number[] = [];
+    const idx = (x: number, y: number) => y * (nx + 1) + x;
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+        indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+      }
+    const proof = await clusterToggleProof(
+      positions,
+      [{ materialId: "flat", indices }],
+      frustumFor(10),
+      {
+        cameraPosition: [0, 0, 10],
+        fovY,
+        viewportHeight: 480,
+        errorThresholdPx: 1e9,
+        maxTriangles: 4,
+      },
+    );
+    expect(proof.off.webgl2.drawnTriangles).toBe(72);
+    expect(proof.on.webgl2.drawnTriangles).toBeLessThan(72);
+    expect(proof.maxEmittedError).toBeGreaterThan(0);
+  });
+
+  it("zero threshold draws every leaf (no drop) and culls behind camera", async () => {
+    const { positions, indices } = gridMesh(6, 6);
+    const groups = [{ materialId: "flat", indices }];
+    const fine = await clusterToggleProof(positions, groups, frustumFor(10), {
+      cameraPosition: [0, 0, 10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 0,
+      maxTriangles: 4,
+      simplify: { targetRatio: 0.5 },
+    });
+    expect(fine.on.webgl2.drawnTriangles).toBe(72);
+    expect(fine.drawnDrop).toBe(0);
+    expect(fine.maxEmittedError).toBe(0);
+    const culled = await clusterToggleProof(
+      positions,
+      groups,
+      frustumFor(-10),
+      {
+        cameraPosition: [0, 0, -10],
+        fovY,
+        viewportHeight: 480,
+        errorThresholdPx: 1e9,
+        maxTriangles: 4,
+        simplify: { targetRatio: 0.5 },
+      },
+    );
+    expect(culled.on.webgl2.drawnTriangles).toBe(0);
+    expect(culled.on.webgl2.drawCalls).toBe(0);
+    expect(culled.coveredLeafCount).toBe(0);
+    expect(culled.emittedNodeCount).toBe(0);
+  });
+});
+
+describe("cutIndexLists", () => {
+  const fovY = Math.PI / 3;
+  function frustumFor(cameraZ: number) {
+    const view = mat4Translation([0, 0, -cameraZ]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    return frustumFromMatrix(mat4Multiply(proj, view));
+  }
+
+  it("expands a leaf cut to the full group index buffer, one list per material", async () => {
+    const { positions, indices } = gridMesh(6, 6);
+    const groups = [{ materialId: "flat", indices }];
+    const meshlets = partitionMeshlets(positions, groups, { maxTriangles: 4 });
+    const nodes = buildDag(meshlets);
+    const cut = selectCut(nodes, frustumFor(10), {
+      cameraPosition: [0, 0, 10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 0,
+    });
+    const lists = cutIndexLists(nodes, cut, meshlets, groups);
+    expect(lists).toHaveLength(1);
+    expect(lists[0]!.materialId).toBe("flat");
+    expect(lists[0]!.indices.length).toBe(indices.length);
+    expect([...lists[0]!.indices].sort((a, b) => a - b)).toEqual(
+      [...indices].sort((a, b) => a - b),
+    );
+  });
+
+  it("uses simplifiedIndices for internal cut nodes; proof onIndexLists match plan drawn", async () => {
+    const nx = 6,
+      ny = 6;
+    const positions: [number, number, number][] = [];
+    for (let y = 0; y <= ny; y++)
+      for (let x = 0; x <= nx; x++)
+        positions.push([x, y, 0.4 * Math.sin(x * 1.7) * Math.cos(y * 1.3)]);
+    const indices: number[] = [];
+    const idx = (x: number, y: number) => y * (nx + 1) + x;
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+        indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+      }
+    const groups = [{ materialId: "flat", indices }];
+    const proof = await clusterToggleProof(positions, groups, frustumFor(10), {
+      cameraPosition: [0, 0, 10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+      maxTriangles: 4,
+      simplify: { targetRatio: 0.5, targetError: 0.1 },
+    });
+    expect(proof.onIndexLists).toHaveLength(1);
+    expect(proof.onIndexLists[0]!.indices.length / 3).toBe(
+      proof.on.webgl2.drawnTriangles,
+    );
+    expect(proof.onIndexLists[0]!.indices.length).toBeLessThan(indices.length);
+    // Every index is a valid position index and every triple is a real
+    // simplified subset (no index invented outside the source buffer).
+    for (const i of proof.onIndexLists[0]!.indices)
+      expect(Number.isInteger(i) && i >= 0 && i < positions.length).toBe(true);
+  });
+
+  it("throws on a cut node not in nodes and on duplicate material groups", () => {
+    const { positions, indices } = gridMesh(2, 2);
+    const groups = [{ materialId: "flat", indices }];
+    const meshlets = partitionMeshlets(positions, groups, { maxTriangles: 4 });
+    const nodes = buildDag(meshlets);
+    const bogus: DagNode = {
+      id: "nope",
+      materialId: "flat",
+      children: [],
+      meshletId: null,
+      bounds: { min: [0, 0, 0], max: [0, 0, 0] },
+      sphere: { center: [0, 0, 0], radius: 0 },
+      error: 0,
+    };
+    expect(() => cutIndexLists(nodes, [bogus], meshlets, groups)).toThrow(
+      /cut node/,
+    );
+    expect(() =>
+      cutIndexLists(nodes, [], meshlets, [groups[0]!, groups[0]!]),
+    ).toThrow(/duplicate materialId/);
   });
 });

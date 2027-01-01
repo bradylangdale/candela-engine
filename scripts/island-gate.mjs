@@ -31,7 +31,6 @@ export const ALLOWLIST = {
   csm: { parent: '#144', reason: 'cascaded shadow maps consumed by bake (allowlisted) and tests' },
   device: { parent: '#43', reason: 'RenderDevice abstraction consumed by renderer/smoke-demo (index re-export only)' },
   env: { parent: '#42', reason: 'HDR env precompute consumed by renderer/smoke-demo (index re-export only)' },
-  meshlets: { parent: '#320', reason: '#362 island: cluster builder + CPU LOD, no demo/bundle consumer yet' },
   node: { parent: '#43', reason: 'scene-graph TRS node consumed by renderer/smoke-demo (index re-export only)' },
   octa: { parent: '#318', reason: '#362 island: octahedral radiance cache, no dispatch/bundle consumer yet' },
   pbr: { parent: '#41', reason: 'PBR material math consumed by renderer/env (allowlisted) and tests' },

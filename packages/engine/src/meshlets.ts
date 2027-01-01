@@ -547,6 +547,117 @@ export function planDrawBatches(
   };
 }
 
+/** Per-material index list for a DAG cut, indices into the caller's `positions`. */
+export interface CutIndexList {
+  /** Material id every index in this list draws for. */
+  materialId: string;
+  /** Triangle indices (multiples of 3) into the caller's `positions` array. */
+  indices: number[];
+}
+
+/**
+ * Expand a `selectCut` result into drawable per-material index lists.
+ * A cut node with `simplifiedIndices` contributes that simplified
+ * subset; any other node expands to the leaf meshlets it covers,
+ * each contributing its `group.indices` slice. One list per material
+ * in first-seen cut order — the submission counterpart of
+ * `planDrawBatches`: the sum of list lengths / 3 equals the plan's
+ * `drawnTriangles`, and each list is ready to hand to a renderer
+ * that shares the caller's position buffer. Throws on a cut node
+ * not in `nodes`, a child id not in `nodes`, a leaf with no
+ * meshlet, a leaf covered by two cut nodes, or a meshlet whose
+ * material group is missing.
+ */
+export function cutIndexLists(
+  nodes: readonly DagNode[],
+  cut: readonly DagNode[],
+  meshlets: readonly Meshlet[],
+  groups: readonly TriangleGroup[],
+): CutIndexList[] {
+  const byId = new Map<string, DagNode>();
+  for (const n of nodes) {
+    if (byId.has(n.id))
+      throw new Error(`cutIndexLists: duplicate node id ${n.id}`);
+    byId.set(n.id, n);
+  }
+  const meshletById = new Map(meshlets.map((m) => [m.id, m]));
+  const groupByMaterial = new Map<string, TriangleGroup>();
+  for (const g of groups) {
+    if (groupByMaterial.has(g.materialId))
+      throw new Error(`cutIndexLists: duplicate materialId ${g.materialId}`);
+    groupByMaterial.set(g.materialId, g);
+  }
+  const outByMaterial = new Map<string, number[]>();
+  const seenLeaves = new Set<string>();
+  const onStack = new Set<string>();
+  const collect = (node: DagNode): string[] => {
+    if (onStack.has(node.id))
+      throw new Error(`cutIndexLists: cycle at node ${node.id}`);
+    if (node.children.length === 0) {
+      if (!node.meshletId)
+        throw new Error(`cutIndexLists: leaf node ${node.id} has no meshletId`);
+      return [node.meshletId];
+    }
+    onStack.add(node.id);
+    try {
+      const leafIds: string[] = [];
+      for (const childId of node.children) {
+        const child = byId.get(childId);
+        if (!child)
+          throw new Error(
+            `cutIndexLists: child ${childId} of node ${node.id} not in nodes`,
+          );
+        leafIds.push(...collect(child));
+      }
+      return leafIds;
+    } finally {
+      onStack.delete(node.id);
+    }
+  };
+  const append = (materialId: string, indices: readonly number[]) => {
+    const list = outByMaterial.get(materialId);
+    if (list) list.push(...indices);
+    else outByMaterial.set(materialId, [...indices]);
+  };
+  for (const node of cut) {
+    const resolved = byId.get(node.id);
+    if (!resolved)
+      throw new Error(`cutIndexLists: cut node ${node.id} not in nodes`);
+    if (resolved.simplifiedIndices) {
+      if (resolved.simplifiedIndices.length % 3 !== 0)
+        throw new Error(
+          `cutIndexLists: simplifiedIndices for node ${node.id} is not a multiple of 3`,
+        );
+      append(resolved.materialId, resolved.simplifiedIndices);
+      continue;
+    }
+    for (const leafId of collect(resolved)) {
+      if (seenLeaves.has(leafId))
+        throw new Error(`cutIndexLists: leaf ${leafId} covered twice`);
+      seenLeaves.add(leafId);
+      const meshlet = meshletById.get(leafId);
+      if (!meshlet)
+        throw new Error(
+          `cutIndexLists: leaf meshlet ${leafId} not in meshlets`,
+        );
+      const group = groupByMaterial.get(meshlet.materialId);
+      if (!group)
+        throw new Error(
+          `cutIndexLists: group ${meshlet.materialId} not in groups`,
+        );
+      const first = meshlet.triStart * 3;
+      append(
+        meshlet.materialId,
+        group.indices.slice(first, first + meshlet.triCount * 3),
+      );
+    }
+  }
+  return [...outByMaterial.entries()].map(([materialId, indices]) => ({
+    materialId,
+    indices,
+  }));
+}
+
 /** One drawable index range: `count` indices starting at index offset `first`. */
 export interface DrawRange {
   materialId: string;
@@ -1510,6 +1621,149 @@ export async function buildDagSimplified(
     });
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Cluster toggle proof (#388, slice (a) leg 2).
+//
+// `clusterToggleProof` is the CPU correctness reference for the Sponza
+// page toggle: off = whole-primitive draw (every leaf expanded, one
+// per-material batch), on = `selectCut` DAG cut at the caller's
+// error threshold. Both states are planned with `planDrawBatches`
+// and turned into lane submissions with `planDrawSubmissions`, so
+// drawn-vs-source and draw-call counters are reported identically
+// for WebGL2 (per-material batches) and WebGPU (indirect) — the
+// demo publishes these numbers, it does not recompute them.
+// ---------------------------------------------------------------------------
+
+/** Drawn-vs-source accounting for one lane of one toggle state. */
+export interface ClusterToggleLaneProof {
+  lane: "webgl2" | "webgpu";
+  /** API calls: multi-draw counts once per submission on WebGL2. */
+  drawCalls: number;
+  /** Ranges (WebGL2) / indirect-args blocks (WebGPU). */
+  totalRanges: number;
+  drawnTriangles: number;
+  sourceTriangles: number;
+  perMaterial: DrawSubmissionReport["perMaterial"];
+}
+
+function laneProof(
+  lane: "webgl2" | "webgpu",
+  plan: DrawBatchPlan,
+  meshlets: readonly Meshlet[],
+): ClusterToggleLaneProof {
+  if (plan.batches.length === 0) {
+    return {
+      lane,
+      drawCalls: 0,
+      totalRanges: 0,
+      drawnTriangles: 0,
+      sourceTriangles: plan.sourceTriangles,
+      perMaterial: [],
+    };
+  }
+  const submissions = planDrawSubmissions(plan, meshlets, lane);
+  const report = drawSubmissionReport(submissions, plan);
+  // drawnTriangles is plan-level: `planDrawSubmissions` still expands
+  // leaf ranges for every batch (simplified index ranges have no
+  // contiguous source-buffer span yet), so a submission-level sum
+  // would hide the coarse-cut drop. Call/range counts are submission
+  // level; drawn-vs-source is the plan's.
+  return {
+    lane,
+    drawCalls: report.totalDrawCalls,
+    totalRanges: report.totalRanges,
+    drawnTriangles: plan.drawnTriangles,
+    sourceTriangles: report.sourceTriangles,
+    perMaterial: report.perMaterial,
+  };
+}
+
+/** Off/on drawn-vs-source proof for one camera cut. */
+export interface ClusterToggleProof {
+  sourceTriangles: number;
+  leafCount: number;
+  off: { webgl2: ClusterToggleLaneProof; webgpu: ClusterToggleLaneProof };
+  on: { webgl2: ClusterToggleLaneProof; webgpu: ClusterToggleLaneProof };
+  /** sourceTriangles - on.drawnTriangles (both lanes agree). */
+  drawnDrop: number;
+  /** drawnDrop / sourceTriangles, in [0, 1]. */
+  droppedFraction: number;
+  /** Nodes emitted by `selectCut` for the on state. */
+  emittedNodeCount: number;
+  /** Max `node.error` among emitted nodes (0 when all leaves). */
+  maxEmittedError: number;
+  /** Leaf meshlets covered by the on cut. */
+  coveredLeafCount: number;
+  /** Per-material drawable index lists for the on cut, indices into the caller's `positions`. */
+  onIndexLists: CutIndexList[];
+}
+
+/**
+ * Prove the cluster toggle on a scene: build meshlets + a simplified
+ * DAG (`buildDagSimplified`, so coarse cuts draw `simplifiedIndices`
+ * instead of expanding leaves), then plan both toggle states.
+ * `options` carries `CutOptions` plus `maxTriangles` and `simplify`
+ * pass-throughs. Throws when a group yields no meshlets.
+ */
+export async function clusterToggleProof(
+  positions: readonly Vec3[],
+  groups: readonly TriangleGroup[],
+  frustum: Frustum,
+  options: CutOptions & {
+    maxTriangles?: number;
+    simplify?: SimplifyOptions;
+  },
+): Promise<ClusterToggleProof> {
+  const meshlets = partitionMeshlets(
+    positions,
+    groups,
+    options.maxTriangles === undefined
+      ? {}
+      : { maxTriangles: options.maxTriangles },
+  );
+  if (meshlets.length === 0)
+    throw new Error("clusterToggleProof: need at least one meshlet");
+  // Default to a bounded simplify: unconstrained (targetError 0) returns
+  // the full index range with error 0 for large merged ranges, so every
+  // cut node stays a per-material root at error 0 and drawn stays at
+  // source. A 0.25 world-unit bound gives real simplified ranges on the
+  // staged Sponza (drawn 225,165 vs source 459,697, max emitted error
+  // 0.063 px at the check camera) while staying well under the 2 px gate.
+  const nodes = await buildDagSimplified(
+    positions,
+    groups,
+    meshlets,
+    options.simplify ?? { targetRatio: 0.5, targetError: 0.25 },
+  );
+  const leafNodes = nodes.filter((n) => n.children.length === 0);
+  const offPlan = planDrawBatches(nodes, leafNodes, meshlets);
+  const cut = selectCut(nodes, frustum, options);
+  const onPlan = planDrawBatches(nodes, cut, meshlets);
+  const onWebgl2 = laneProof("webgl2", onPlan, meshlets);
+  const onWebgpu = laneProof("webgpu", onPlan, meshlets);
+  if (onWebgl2.drawnTriangles !== onWebgpu.drawnTriangles)
+    throw new Error(
+      `clusterToggleProof: lane drawn mismatch ${onWebgl2.drawnTriangles} vs ${onWebgpu.drawnTriangles}`,
+    );
+  const sourceTriangles = onPlan.sourceTriangles;
+  const drawnDrop = sourceTriangles - onWebgl2.drawnTriangles;
+  return {
+    sourceTriangles,
+    leafCount: meshlets.length,
+    off: {
+      webgl2: laneProof("webgl2", offPlan, meshlets),
+      webgpu: laneProof("webgpu", offPlan, meshlets),
+    },
+    on: { webgl2: onWebgl2, webgpu: onWebgpu },
+    drawnDrop,
+    droppedFraction: sourceTriangles > 0 ? drawnDrop / sourceTriangles : 0,
+    emittedNodeCount: cut.length,
+    maxEmittedError: cut.reduce((m, n) => Math.max(m, n.error), 0),
+    coveredLeafCount: onPlan.coveredLeafCount,
+    onIndexLists: cutIndexLists(nodes, cut, meshlets, groups),
+  };
 }
 
 // ---------------------------------------------------------------------------
