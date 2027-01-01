@@ -685,6 +685,8 @@ export interface ThinGeometryLeakRow {
 export interface ThinGeometryLeakReport {
   /** Rows in the order resolutions were requested. */
   rows: ThinGeometryLeakRow[];
+  /** Fraction of rows whose sphere trace missed the plate (`traceDistance < 0`). */
+  leakRatio: number;
   /** The plate instance each row was baked from. */
   plate: SDFInstance;
   /** Bounds each row was baked over. */
@@ -731,7 +733,8 @@ export function measureThinGeometryLeak(
       traceSteps: trace.steps,
     });
   }
-  return { rows, plate, bounds };
+  const leaks = rows.filter((r) => r.traceDistance < 0).length;
+  return { rows, leakRatio: leaks / rows.length, plate, bounds };
 }
 
 /**

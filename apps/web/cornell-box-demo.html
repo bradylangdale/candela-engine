@@ -234,6 +234,7 @@ function publish(renderer, stats) {
     sdfOn: settings.sdfOn, sdfFlat: settings.sdfFlat,
     sdfBytes: sdfBudget.bytes, sdfBudgetBytes: sdfBudget.budgetBytes,
     sdfResolution: sdfField.resolution, sdfBakeMs: +sdfField.bakeMs.toFixed(2),
+    sdfLeakRatio: sdfLeak.leakRatio,
     sdfLeak: sdfLeak.rows.map((r) => ({ resolution: r.resolution,
       voxelSize: +r.voxelSize.toFixed(4), detected: r.detected,
       traceDistance: +r.traceDistance.toFixed(3) })),

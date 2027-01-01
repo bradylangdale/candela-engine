@@ -34,7 +34,7 @@ export function mat4Multiply(a: Mat4, b: Mat4): Mat4 {
     for (let row = 0; row < 4; row++) {
       let sum = 0;
       for (let k = 0; k < 4; k++) {
-        sum += a[k * 4 + row]! * b[col * 4 + k]!;
+        sum += (a[k * 4 + row] ?? 0) * (b[col * 4 + k] ?? 0);
       }
       out[col * 4 + row] = sum;
     }

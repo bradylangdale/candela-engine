@@ -268,6 +268,7 @@ describe("thin-geometry leak", () => {
     const hit64 = report.rows[2]!.traceDistance;
     expect(hit64).toBeGreaterThan(1.3);
     expect(hit64).toBeLessThan(1.6); // true surface at y=0.04 -> distance 1.46
+    expect(report.leakRatio).toBe(0.5); // 16^3 and 32^3 leak, 64^3/128^3 hit
     for (const row of report.rows) {
       expect(row.thickness).toBeCloseTo(0.08, 10);
       expect(row.voxelSize).toBeCloseTo(4 / row.resolution, 10);
@@ -284,6 +285,7 @@ describe("thin-geometry leak", () => {
     const report = measureThinGeometryLeak(plate, bounds2, [32, 64, 128], ray);
     expect(report.rows.map((r) => r.detected)).toEqual([false, false, true]);
     expect(report.rows[0]!.traceDistance).toBe(-1);
+    expect(report.leakRatio).toBeCloseTo(2 / 3, 10); // 32^3 and 64^3 leak, 128^3 hits
     expect(report.rows[2]!.traceDistance).toBeGreaterThan(1.3);
     expect(report.rows[2]!.traceDistance).toBeLessThan(1.6);
   });

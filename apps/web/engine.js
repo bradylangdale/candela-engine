@@ -26,7 +26,7 @@ export function mat4Multiply(a, b) {
         for (let row = 0; row < 4; row++) {
             let sum = 0;
             for (let k = 0; k < 4; k++) {
-                sum += a[k * 4 + row] * b[col * 4 + k];
+                sum += (a[k * 4 + row] ?? 0) * (b[col * 4 + k] ?? 0);
             }
             out[col * 4 + row] = sum;
         }
@@ -1518,7 +1518,8 @@ export function measureThinGeometryLeak(plate, bounds, resolutions, ray) {
             traceSteps: trace.steps,
         });
     }
-    return { rows, plate, bounds };
+    const leaks = rows.filter((r) => r.traceDistance < 0).length;
+    return { rows, leakRatio: leaks / rows.length, plate, bounds };
 }
 /**
  * AO cone factor at a surface point: fraction of Fibonacci
