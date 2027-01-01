@@ -2,10 +2,11 @@
 // #402 headless proof: drives apps/web/screen-probes-demo.html on the
 // WebGL2/SwiftShader lane with ?probes=on vs ?probes=off on the same
 // camera (centre-mean pixel delta proves the probe feeds the frame),
-// and the WebGPU/SwiftShader lane (?api=webgpu). Asserts the
-// __candela contract, the octahedral cache contract
-// (__candelaScreenProbes: one budgeted retrace, sky up > down on the
-// gradient sky), and that the flat-sky load re-traces exactly once.
+// the WebGPU/SwiftShader lane (?api=webgpu, on and off), and a
+// WebGL2 flat-sky load. Asserts the __candela contract, the
+// octahedral cache contract (__candelaScreenProbes: one budgeted
+// retrace, sky up > down on the gradient sky, up == down on the flat
+// sky), and that the flat-sky load re-traces exactly once.
 //   node scripts/screen-probes-check.mjs [--out screen-probes-check.json]
 import { writeFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
@@ -37,6 +38,7 @@ async function loadEntry(browser, url, timeout = timeoutMs) {
       if (sp.retraces !== 1) entry.failures.push(`retraces=${sp.retraces} != 1 (budgeted, once per load)`);
       if (sp.probeCount !== 1) entry.failures.push(`probeCount=${sp.probeCount} != 1`);
       if (sp.sky === 'gradient' && !(sp.up[2] > sp.down[2])) entry.failures.push(`up ${sp.up} not sky-weighted vs down ${sp.down}`);
+      if (sp.sky === 'flat' && Math.abs(sp.up[2] - sp.down[2]) > 0.001) entry.failures.push(`flat sky up ${sp.up} != down ${sp.down}`);
     }
     if (!L.initError) {
       const sample = await page.evaluate(() => window.__candelaSample());
@@ -59,14 +61,14 @@ async function loadEntry(browser, url, timeout = timeoutMs) {
 }
 
 const webgl2 = await puppeteer.launch(launchOptions('webgl2'));
-let on, off;
+let on, off, flat;
 try {
   on = await loadEntry(webgl2, `${base}/apps/web/screen-probes-demo.html?sample=1`);
   off = await loadEntry(webgl2, `${base}/apps/web/screen-probes-demo.html?probes=off&sample=1`);
+  flat = await loadEntry(webgl2, `${base}/apps/web/screen-probes-demo.html?sky=flat&sample=1`);
 } finally { await webgl2.close(); }
-const onLum = on.meanRGB ? (on.meanRGB[0] + on.meanRGB[1] + on.meanRGB[2]) / 3 : 0;
-const offLum = off.meanRGB ? (off.meanRGB[0] + off.meanRGB[1] + off.meanRGB[2]) / 3 : 0;
-const delta = Math.abs(onLum - offLum);
+const lumOf = (e) => e?.meanRGB ? (e.meanRGB[0] + e.meanRGB[1] + e.meanRGB[2]) / 3 : 0;
+const delta = Math.abs(lumOf(on) - lumOf(off));
 const deltaOk = delta >= 5;
 console.log(`probes on/off centre-lum delta: ${delta.toFixed(1)} (need >= 5) ${deltaOk ? 'PASS' : 'FAIL'}`);
 if (on.candela?.probes !== true) on.failures.push(`probes flag=${on.candela?.probes} != true`);
@@ -76,11 +78,20 @@ off.ok = off.ok && off.candela?.probes === false;
 const wg = { on, off, delta: +delta.toFixed(1), deltaOk, ok: on.ok && off.ok && deltaOk };
 
 const webgpu = await puppeteer.launch(launchOptions('webgpu-vulkan'));
-let wgp;
+let wgpOn, wgpOff;
 try {
-  wgp = await loadEntry(webgpu, `${base}/apps/web/screen-probes-demo.html?api=webgpu&sample=1`, webgpuTimeoutMs);
+  wgpOn = await loadEntry(webgpu, `${base}/apps/web/screen-probes-demo.html?api=webgpu&sample=1`, webgpuTimeoutMs);
+  wgpOff = await loadEntry(webgpu, `${base}/apps/web/screen-probes-demo.html?api=webgpu&probes=off&sample=1`, webgpuTimeoutMs);
 } finally { await webgpu.close(); await served.close(); }
-const record = { when: new Date().toISOString(), url: `${base}/apps/web/screen-probes-demo.html`, webgl2: wg, webgpu: wgp, ok: wg.ok && wgp.ok };
+if (wgpOn.candela?.probes !== true) wgpOn.failures.push(`probes flag=${wgpOn.candela?.probes} != true`);
+if (wgpOff.candela?.probes !== false) wgpOff.failures.push(`probes flag=${wgpOff.candela?.probes} != false`);
+wgpOn.ok = wgpOn.ok && wgpOn.candela?.probes === true;
+wgpOff.ok = wgpOff.ok && wgpOff.candela?.probes === false;
+const webgpuDelta = Math.abs(lumOf(wgpOn) - lumOf(wgpOff));
+const webgpuDeltaOk = webgpuDelta >= 5;
+console.log(`WebGPU probes on/off centre-lum delta: ${webgpuDelta.toFixed(1)} (need >= 5) ${webgpuDeltaOk ? 'PASS' : 'FAIL'}`);
+const webgpuRec = { on: wgpOn, off: wgpOff, delta: +webgpuDelta.toFixed(1), deltaOk: webgpuDeltaOk, ok: wgpOn.ok && wgpOff.ok && webgpuDeltaOk };
+const record = { when: new Date().toISOString(), url: `${base}/apps/web/screen-probes-demo.html`, webgl2: wg, webgpu: webgpuRec, flatSky: flat, ok: wg.ok && webgpuRec.ok && flat.ok };
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record, null, 2));
 process.exit(record.ok ? 0 : 1);

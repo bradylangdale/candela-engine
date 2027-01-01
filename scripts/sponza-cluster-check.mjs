@@ -11,6 +11,7 @@
 //
 //   node scripts/sponza-cluster-check.mjs [--input apps/web/sponza/sponza-derivative.gltf]
 //       [--threshold-px 2] [--report report.json]
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import {
   existsSync,
@@ -38,6 +39,32 @@ function opt(name, def) {
   return process.argv[i + 1];
 }
 const input = resolve(opt('input', join(root, 'apps/web/sponza/sponza-derivative.gltf')));
+if (!existsSync(input)) {
+  // Self-stage the release derivative (same download as
+  // scripts/sponza-check.mjs) so the cluster job does not depend on
+  // the shared actions/cache sponza-derivative-v1 being warm — a
+  // cold-cache first run otherwise fails in ~13s with "input not found".
+  try {
+    execFileSync('python3', ['-c', `
+import urllib.request, zipfile, pathlib, shutil
+url = "https://github.com/bradylangdale/candela-engine/releases/download/sponza-derivative-v1/sponza-derivative.zip"
+dst = pathlib.Path("apps/web/sponza")
+dst.mkdir(parents=True, exist_ok=True)
+tmp = pathlib.Path("apps/web/sponza/_download.zip")
+urllib.request.urlretrieve(url, tmp)
+with zipfile.ZipFile(tmp) as z: z.extractall(dst)
+tmp.unlink()
+inner = dst / "sponza"
+if inner.is_dir():
+    for p in inner.iterdir():
+        shutil.move(str(p), str(dst / p.name))
+    inner.rmdir()
+print("staged sponza asset")
+`], { cwd: root, stdio: 'inherit' });
+  } catch (err) {
+    console.error(`sponza-cluster-check: staging failed: ${err.message}`);
+  }
+}
 if (!existsSync(input)) {
   console.error(`sponza-cluster-check: input not found: ${input} (stage with node scripts/sponza-check.mjs)`);
   process.exit(2);
