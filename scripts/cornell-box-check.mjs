@@ -119,10 +119,28 @@ if (!hasFlag('webgpu-presented-only')) {
     }
     const pos1 = await page.evaluate(() => window.__candelaCornell.lightPosition);
     record.legs.animation = { pos0, pos1, updateSamples };
-    const moved = Math.hypot(
+    // Frame-rate trap: version bumps once per frame, so at ~5 ms/frame
+    // (headless SwiftShader) 10 relights advance the orbit phase by
+    // only ~0.025 rad — near the x-extremum that is ~0.015 of travel,
+    // below the 0.15 gate, even though the light is orbiting fine.
+    // Keep sampling version bumps (threshold unchanged) until the
+    // light has actually travelled, cap 60 relights.
+    let attempts = 10;
+    const dist = () => Math.hypot(
       pos1[0] - pos0[0], pos1[1] - pos0[1], pos1[2] - pos0[2]);
+    while (dist() <= 0.15 && attempts < 60) {
+      const v = await page.evaluate(() => window.__candelaCornell.version);
+      await page.waitForFunction(
+        (target) => window.__candelaCornell.version > target,
+        { timeout: 30000, polling: 100 }, v);
+      attempts++;
+      const next = await page.evaluate(() => window.__candelaCornell.lightPosition);
+      pos1[0] = next[0]; pos1[1] = next[1]; pos1[2] = next[2];
+    }
+    record.legs.animation = { pos0, pos1, updateSamples, relights: attempts };
+    const moved = dist();
     if (!(moved > 0.15))
-      fail(`light did not move over 10 relights: ${pos0} -> ${pos1}`);
+      fail(`light did not move over ${attempts} relights: ${pos0} -> ${pos1}`);
     const sorted = [...updateSamples].sort((a, b) => a - b);
     const medianUpdateMs = sorted[Math.floor(sorted.length / 2)];
     record.legs.medianGiUpdateMs = medianUpdateMs;
