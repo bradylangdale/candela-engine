@@ -55,7 +55,7 @@ try {
   record.errors.push(...errors);
   record.ok = report?.ok === true && report.lane !== "none" && errors.length === 0
     && report.primitives === 405 && (report.giDelta ?? 0) > 0.5
-    && (report.shadowDelta ?? 0) > 0.25 && report.frameMs != null
+    && (report.shadowDelta ?? 0) > 0.25 && (report.skyTintDelta ?? 0) > 2 && report.frameMs != null
     && (report.settle?.finalSpeed ?? 999) < 0.5
     && (report.jointRange ?? 0) > 0
     && (report.drawCalls ?? 0) >= 405
