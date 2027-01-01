@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { FIXED } from "./physics-test-helpers";
 import { PhysicsWorld, quatFromEulerDeg } from "./physics";
+import { FIXED } from "./physics-test-helpers";
 
 describe("PhysicsWorld #217 joints: motor, rope, spring, generic", () => {
   it("revolute joint holds distance and its motor spins the arm", () => {

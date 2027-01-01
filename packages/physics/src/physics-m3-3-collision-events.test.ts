@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { FIXED } from "./physics-test-helpers";
 import { PhysicsWorld } from "./physics";
+import { FIXED } from "./physics-test-helpers";
 
 describe("PhysicsWorld M3-3 collision events", () => {
   function boxOnPlane(): { world: PhysicsWorld; box: string; plane: string } {

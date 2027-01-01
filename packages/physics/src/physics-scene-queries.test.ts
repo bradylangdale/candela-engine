@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { FIXED } from "./physics-test-helpers";
 import { PhysicsWorld } from "./physics";
+import { FIXED } from "./physics-test-helpers";
 
 describe("PhysicsWorld #217 scene queries", () => {
   it("raycastHit reports toi/point/normal; raycastAll sorts; projectPoint", () => {

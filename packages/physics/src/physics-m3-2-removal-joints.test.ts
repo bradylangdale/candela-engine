@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { FIXED } from "./physics-test-helpers";
 import { PhysicsWorld } from "./physics";
+import { FIXED } from "./physics-test-helpers";
 
 describe("PhysicsWorld M3-2 removal, joints, and collision response", () => {
   it("removes bodies and reports velocity", () => {

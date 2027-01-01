@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { FIXED, fallingWorld } from "./physics-test-helpers";
 import { PhysicsWorld } from "./physics";
+import { FIXED, fallingWorld } from "./physics-test-helpers";
 
 describe("PhysicsWorld fixed-step accumulator", () => {
   it("steps only in whole fixed steps and exposes step count / accumulator", () => {

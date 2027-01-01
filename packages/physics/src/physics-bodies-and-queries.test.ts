@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { FIXED } from "./physics-test-helpers";
 import { PhysicsWorld } from "./physics";
+import { FIXED } from "./physics-test-helpers";
 
 describe("PhysicsWorld bodies and queries", () => {
   it("adds box, sphere, and capsule bodies with stable ids", () => {

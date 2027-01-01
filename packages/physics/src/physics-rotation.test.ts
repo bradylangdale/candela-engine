@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
+import {
+  eulerDegFromQuat,
+  PhysicsWorld,
+  quatFromEulerDeg,
+  quatMultiply,
+  quatSlerp,
+} from "./physics";
 import { FIXED } from "./physics-test-helpers";
-import { PhysicsWorld, eulerDegFromQuat, quatFromEulerDeg, quatMultiply, quatSlerp } from "./physics";
 
 describe("PhysicsWorld #217 rotation", () => {
   it("quat/euler helpers round-trip (XYZ intrinsic)", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { FIXED, fallingWorld } from "./physics-test-helpers";
 import { PhysicsWorld } from "./physics";
+import { FIXED, fallingWorld } from "./physics-test-helpers";
 
 describe("PhysicsWorld interpolation", () => {
   it("interpolates between prev and current state with accumulator alpha", () => {
