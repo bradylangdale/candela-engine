@@ -158,7 +158,7 @@ const { asset, report } = mod.buildPagedAssetFromGltf(
   externalBuffers,
   { maxTriangles, maxMeshletsPerPage },
 );
-if (flags.has('check')) {
+if (flags.has('--check')) {
   // Round-trip through the validator: a bad build fails here.
   const round = mod.parsePagedAsset(JSON.stringify(asset));
   if (JSON.stringify(round) !== JSON.stringify(asset)) {
