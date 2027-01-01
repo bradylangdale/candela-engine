@@ -28,6 +28,16 @@ test('unlisted import: bundled sibling passes, unbundled fails', () => {
   assert.deepEqual(findUnlistedImports(src, BUNDLED), ['bounds', 'camera']);
 });
 
+test('residual import: parent-relative ../ import is caught', () => {
+  assert.equal(findResidualImports('import { x } from "../camera";').length, 1);
+  assert.equal(findResidualImports("import '../camera';").length, 1);
+});
+
+test('unlisted import: ../ from-import and bare side-effect import are caught', () => {
+  const src = 'import { a } from "../camera";\nimport "../fixtures";\nimport { b } from "./math";';
+  assert.deepEqual(findUnlistedImports(src, BUNDLED), ['camera', 'fixtures']);
+});
+
 test('unlisted import: .js extension and non-relative imports ignored', () => {
   const src = 'import { a } from "./math.js";\nimport { b } from "three";';
   assert.deepEqual(findUnlistedImports(src, BUNDLED), []);

@@ -5,8 +5,8 @@
 // survived the strip (regex was double-quote-only) and --check still
 // passed, leaving a broken import-free artifact. These helpers catch
 // that before write/compare.
-const FROM_RE = /\b(?:import|export)\s+(?:type\s+)?[^;]*?\bfrom\s*['"](\.\/[^'"]+)['"]/gm;
-const BARE_RE = /^[ \t]*import\s+['"]\.\/[^'"]+['"]\s*;?[ \t]*$/gm;
+const FROM_RE = /\b(?:import|export)\s+(?:type\s+)?[^;]*?\bfrom\s*['"](\.\.?\/[^'"]+)['"]/gm;
+const BARE_RE = /^[ \t]*import\s+['"](\.\.?\/[^'"]+)['"]\s*;?[ \t]*$/gm;
 
 function basename(rel) {
   return rel.split('/').pop().replace(/\.(?:ts|js|mjs)$/, '');
@@ -30,6 +30,12 @@ export function findUnlistedImports(sourceText, bundled) {
   const unlisted = new Set();
   FROM_RE.lastIndex = 0;
   for (const m of sourceText.matchAll(FROM_RE)) {
+    const base = basename(m[1]);
+    if (!set.has(base)) unlisted.add(base);
+  }
+  // Bare side-effect imports have no `from` clause — same unlisted gate.
+  BARE_RE.lastIndex = 0;
+  for (const m of sourceText.matchAll(BARE_RE)) {
     const base = basename(m[1]);
     if (!set.has(base)) unlisted.add(base);
   }
