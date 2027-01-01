@@ -24,12 +24,12 @@ import type {
   SubmissionScene,
 } from "./submission";
 import { FALLBACK_TEX_KEY } from "./submission";
+import { AO_WGSL, UPSAMPLE_WGSL, WGSL } from "./submission-shaders";
 import {
   packPointShadowUniforms,
   shadowDrawCalls,
   shadowPlan,
 } from "./submission-shadow";
-import { AO_WGSL, UPSAMPLE_WGSL, WGSL } from "./submission-shaders";
 import {
   IDENTITY,
   modelDeterminantSign,

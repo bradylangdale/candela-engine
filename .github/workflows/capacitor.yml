@@ -13,7 +13,6 @@ on:
       - 'apps/mobile/**'
       - 'apps/web/demo.html'
       - 'apps/web/m4-demo.html'
-      - 'apps/web/shared.js'
       - 'scripts/capacitor-check.mjs'
       - 'scripts/stage-capacitor-dist.mjs'
       - 'scripts/build-m4-demo.py'

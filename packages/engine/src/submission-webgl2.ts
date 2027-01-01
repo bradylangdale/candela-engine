@@ -22,17 +22,17 @@ import type {
   SubmissionScene,
 } from "./submission";
 import {
-  packPointShadowUniforms,
-  shadowDrawCalls,
-  shadowPlan,
-} from "./submission-shadow";
-import {
   GLSL_FRAG,
   GLSL_VERT,
   GTAO_FRAG,
   GTAO_VERT,
   UPSAMPLE_FRAG,
 } from "./submission-shaders";
+import {
+  packPointShadowUniforms,
+  shadowDrawCalls,
+  shadowPlan,
+} from "./submission-shadow";
 import {
   IDENTITY,
   modelDeterminantSign,
