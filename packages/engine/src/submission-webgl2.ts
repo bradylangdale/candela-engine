@@ -841,6 +841,7 @@ void main() {
         gl.uniform1fv(loc("uCascadeBias"), c.subarray(120, 126));
         gl.uniform3fv(loc("uKeyPos"), c.subarray(128, 131));
         gl.uniform1f(loc("uTexel"), c[131]);
+        gl.uniform1f(loc("uNormalBias"), c[135]);
         gl.uniform3fv(loc("uKeyColor"), c.subarray(132, 135));
         gl.activeTexture(gl.TEXTURE0);
       }

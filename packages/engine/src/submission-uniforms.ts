@@ -272,6 +272,7 @@ export function packCSMUniforms(
   u.set(csm.keyPosition, 128);
   u[131] = csm.texel ?? 0;
   u.set(csm.keyColor, 132);
+  u[135] = csm.normalBias ?? 0.02; // was `pad` — normal bias (see SubmissionCSM)
   return u;
 }
 

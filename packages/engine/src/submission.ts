@@ -329,6 +329,14 @@ export interface SubmissionCSM {
   cascadeVPs: Float32Array[];
   /** Per-cascade depth bias (6). */
   cascadeBias: readonly number[];
+  /**
+   * Normal bias in world units: the receiver position is pushed
+   * along its normal before projecting into the shadow map, which
+   * keeps shadow edges attached to the caster's footprint (no
+   * peter-panning) without inflating depth bias. 0.02 when omitted —
+   * same default as the point-light shadow (#250).
+   */
+  normalBias?: number;
   /** Shadow map resolution; 512 when omitted. */
   resolution?: number;
   /** PCF texel step in UV; 1/1024 when omitted. */
