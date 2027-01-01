@@ -37,6 +37,10 @@ const geometry = {
 };
 
 const canvas = document.querySelector('#scene');
+// Raw sample buffers, published as __alphaSamples so scripts/alpha-check.mjs
+// can re-assert every count/ratio/boolean externally instead of trusting
+// this page's derived numbers (#373 leg 2).
+const samples = {};
 const report = { ok: false, lane: 'none', error: null, maskBright: 0, opaqueBright: 0, ratio: null, maskLeftClear: false,
   sweep: {}, sweepMonotonic: false, behindCulledBright: 0, behindDoubleSidedBright: 0, behindOk: false,
   shadow: null, shadowOk: false };
@@ -70,6 +74,8 @@ try {
   };
   const mask = await brightCount(baseScene('MASK', 0.5));
   const opaque = await brightCount(baseScene('OPAQUE'));
+  samples.mask = { px: mask.px, w: mask.w, h: mask.h };
+  samples.opaque = { px: opaque.px, w: opaque.w, h: opaque.h };
   report.maskBright = mask.bright;
   report.opaqueBright = opaque.bright;
   if (opaque.bright > 0) report.ratio = mask.bright / opaque.bright;
@@ -79,8 +85,11 @@ try {
   report.maskLeftClear = (mask.px[li] + mask.px[li + 1] + mask.px[li + 2]) <= 20;
   // Cutoff sweep: ramp alphas 0/0.33/0.67/1.0, so 0.25 keeps 3 texels,
   // 0.5 keeps 2, 0.75 keeps 1 — bright counts must fall monotonically.
+  samples.sweep = {};
   for (const cutoff of [0.25, 0.5, 0.75]) {
-    report.sweep[String(cutoff)] = (await brightCount(baseScene('MASK', cutoff))).bright;
+    const s = await brightCount(baseScene('MASK', cutoff));
+    report.sweep[String(cutoff)] = s.bright;
+    samples.sweep[String(cutoff)] = { px: s.px, w: s.w, h: s.h };
   }
   report.sweepMonotonic = report.sweep['0.25'] >= report.sweep['0.5']
     && report.sweep['0.5'] >= report.sweep['0.75']
@@ -88,8 +97,12 @@ try {
     && report.sweep['0.25'] > 0;
   // From behind: single-sided OPAQUE is culled, doubleSided draws.
   const behindEye = [0, 0, -3];
-  report.behindCulledBright = (await brightCount(baseScene('OPAQUE', undefined, { eye: behindEye }))).bright;
-  report.behindDoubleSidedBright = (await brightCount(baseScene('OPAQUE', undefined, { eye: behindEye, doubleSided: true }))).bright;
+  const behindCulled = await brightCount(baseScene('OPAQUE', undefined, { eye: behindEye }));
+  const behindDouble = await brightCount(baseScene('OPAQUE', undefined, { eye: behindEye, doubleSided: true }));
+  samples.behindCulled = { px: behindCulled.px, w: behindCulled.w, h: behindCulled.h };
+  samples.behindDouble = { px: behindDouble.px, w: behindDouble.w, h: behindDouble.h };
+  report.behindCulledBright = behindCulled.bright;
+  report.behindDoubleSidedBright = behindDouble.bright;
   report.behindOk = report.behindDoubleSidedBright > 0
     && report.behindCulledBright < report.behindDoubleSidedBright * 0.1;
   // Shadow leg (#261): a horizontal MASK caster above a floor under a
@@ -138,9 +151,10 @@ try {
   };
   // Project a world point through shadowVp to a sample luminance
   // (5x5 mean of (r+g+b)/3), or -1 when off-screen.
-  const floorLuminance = async (scene, world) => {
+  const floorLuminance = async (scene, world, key) => {
     for (let i = 0; i < 3; i++) renderer.render(scene);
     const sample = await renderer.sample();
+    if (key) samples.shadow ??= {}; samples.shadow[key] = { px: sample.px, w: sample.w, h: sample.h };
     const m = shadowVp;
     const x = m[0] * world[0] + m[4] * world[1] + m[8] * world[2] + m[12];
     const y = m[1] * world[0] + m[5] * world[1] + m[9] * world[2] + m[13];
@@ -161,12 +175,13 @@ try {
   // Lit sample x=-1.6 sits in MASK's discarded half and outside
   // OPAQUE's shadow start only for MASK; shadowed sample x=-0.9 is
   // inside both casters' kept coverage.
-  const shadowMask = { lit: await floorLuminance(shadowScene('MASK'), [-1.6, -1, -1.38]),
-    shadowed: await floorLuminance(shadowScene('MASK'), [-0.9, -1, -1.38]) };
-  const shadowOpaque = { lit: await floorLuminance(shadowScene('OPAQUE'), [-1.6, -1, -1.38]),
-    shadowed: await floorLuminance(shadowScene('OPAQUE'), [-0.9, -1, -1.38]) };
-  const shadowNone = { lit: await floorLuminance(shadowScene(null), [-1.6, -1, -1.38]),
-    shadowed: await floorLuminance(shadowScene(null), [-0.9, -1, -1.38]) };
+  const shadowMask = { lit: await floorLuminance(shadowScene('MASK'), [-1.6, -1, -1.38], 'maskLit'),
+    shadowed: await floorLuminance(shadowScene('MASK'), [-0.9, -1, -1.38], 'maskShadowed') };
+  const shadowOpaque = { lit: await floorLuminance(shadowScene('OPAQUE'), [-1.6, -1, -1.38], 'opaqueLit'),
+    shadowed: await floorLuminance(shadowScene('OPAQUE'), [-0.9, -1, -1.38], 'opaqueShadowed') };
+  const shadowNone = { lit: await floorLuminance(shadowScene(null), [-1.6, -1, -1.38], 'noneLit'),
+    shadowed: await floorLuminance(shadowScene(null), [-0.9, -1, -1.38], 'noneShadowed') };
+  samples.shadowVp = Array.from(shadowVp);
   report.shadow = { mask: shadowMask, opaque: shadowOpaque, none: shadowNone };
   report.shadowOk = shadowMask.lit > shadowMask.shadowed * 1.4 && shadowMask.lit - shadowMask.shadowed >= 8
     && shadowOpaque.lit < shadowMask.lit * 0.8 && shadowNone.lit >= shadowMask.lit * 0.8
@@ -178,6 +193,7 @@ try {
   report.error = String(e?.message ?? e);
   log('error', report.error);
 }
+window.__alphaSamples = samples;
 window.__alphaReport = report;
 out.textContent = `alpha report: ${JSON.stringify(report)}`;
 </script>
