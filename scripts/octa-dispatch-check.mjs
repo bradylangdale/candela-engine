@@ -12,9 +12,24 @@
 //                                      floor tinted by both walls
 //   leg "toggleOff" __candelaCornellSetOcta(false) then (true)
 //                                      flag flips, dispatch resumes
-//   leg "moving"    __candelaCornellSetLight(-1.5, 2.4, 0.6)
-//                                      dispatch continues and the
-//                                      floor sample changes
+//   leg "moving"    light=-1.5,2.4,0.6 (fresh page, centred-light
+//                                      baseline is the "on" leg)
+//                                      dispatch continues, floor sample
+//                                      changes, published lightPosition
+//                                      matches the pin
+//   leg "teleportRight" light=+1.5,2.4,0.6 (fresh page)
+//                                      symmetric teleport leg: same
+//                                      change bound vs "on", pin
+//                                      published — light-teleport
+//                                      sequence, both directions
+//   leak leg       floorCentre R-G on vs off, normalised by the
+//                                      near-wall on-vs-off deltas
+//                                      (ratio <= 0.1: centre picks up
+//                                      no one-sided wall bias)
+//   perf leg       "on" leg state published frameMs + dispatch
+//                                      counters, recorded with lane /
+//                                      resolution / SwiftShader
+//                                      (correctness only, never perf)
 //   leg "off"       ?octa=0            no dispatch, tint baseline
 //   leg "albedoZero" ?octa=1&octaAlbedo=0
 //                                      dispatch runs but the tint
@@ -65,6 +80,8 @@ const record = {
   urls: {},
   legs: {},
   deltas: {},
+  leakRatio: null,
+  perf: {},
   pageErrors: [],
 };
 const fail = (msg) => record.failures.push(msg);
@@ -193,6 +210,8 @@ const redTint = (sample) =>
   sample.points.floorNearRed[0] - sample.points.floorNearRed[1];
 const greenTint = (sample) =>
   sample.points.floorNearGreen[1] - sample.points.floorNearGreen[0];
+const centreTint = (sample) =>
+  sample.points.floorCentre[0] - sample.points.floorCentre[1];
 
 function checkDeadline(label) {
   const elapsed = Date.now() - startedAt;
@@ -247,8 +266,27 @@ try {
   };
 
   // Leg on: dispatch + cache shape asserted in assertState; the
-  // tint deltas are computed against the off leg below.
+  // tint deltas are computed against the off leg below. Record the
+  // perf leg from the same published state (frameMs is the demo's
+  // EMA, dispatch counters are frame-published): SwiftShader is
+  // correctness evidence only — never a perf claim.
   const on = await loadLeg('on', record.urls.on, true);
+  if (on.state?.ok === true) {
+    record.perf = {
+      lane: 'webgpu', resolution: '480x360',
+      hardware: 'SwiftShader (ANGLE, --use-webgpu-adapter=swiftshader)',
+      note: 'correctness only — frameMs is a SwiftShader EMA, not hardware perf',
+      frameMs: on.state.frameMs,
+      octaDispatches: on.state.octaDispatches,
+      octaProbes: on.state.octaProbes,
+      octaRays: on.state.octaRays,
+      octaWorkgroups: on.state.octaWorkgroups,
+      octaCacheBytes: on.state.octaCacheBytes,
+    };
+    assert(Number.isFinite(on.state.frameMs) && on.state.frameMs >= 0 &&
+      on.state.frameMs < 10000,
+      `perf: frameMs=${on.state.frameMs} not sane`);
+  }
 
   // Toggle off/on through the setter on the same page, then the
   // moving-light leg with octa back on.
@@ -289,6 +327,31 @@ try {
           `movingLight: floor sample change=${change} < ${MIN_MOVING_CHANGE} ` +
           `(before=${JSON.stringify(on.sample.points)} ` +
           `after=${JSON.stringify(after.sample.points)})`);
+        assert(JSON.stringify(after.state?.lightPosition) ===
+          JSON.stringify([-1.5, 2.4, 0.6]),
+          `movingLight: published lightPosition=${JSON.stringify(after.state?.lightPosition)} != [-1.5, 2.4, 0.6]`);
+      }
+      // Symmetric teleport to the green wall: fresh page, same
+      // change bound vs the centred "on" leg, pin published.
+      checkDeadline('teleportRight');
+      const rightUrl = record.urls.on.replace(
+        'light=0,2.55,0.6', 'light=1.5,2.4,0.6');
+      const right = await loadLeg('teleportRight', rightUrl, true);
+      if (right.sample && on.sample) {
+        let change = 0;
+        for (const name of Object.keys(POINTS))
+          for (let c = 0; c < 3; c++)
+            change += Math.abs(
+              right.sample.points[name][c] - on.sample.points[name][c]);
+        change = Math.round(change * 100) / 100;
+        record.legs.teleportRight.floorChange = change;
+        assert(change >= MIN_MOVING_CHANGE,
+          `teleportRight: floor sample change=${change} < ${MIN_MOVING_CHANGE} ` +
+          `(before=${JSON.stringify(on.sample.points)} ` +
+          `after=${JSON.stringify(right.sample.points)})`);
+        assert(JSON.stringify(right.state?.lightPosition) ===
+          JSON.stringify([1.5, 2.4, 0.6]),
+          `teleportRight: published lightPosition=${JSON.stringify(right.state?.lightPosition)} != [1.5, 2.4, 0.6]`);
       }
     }
   }
@@ -310,10 +373,20 @@ try {
       greenOnVsOff: greenTint(on.sample) - greenTint(off.sample),
       redAlbedoZeroVsOff: redTint(albedoZero.sample) - redTint(off.sample),
       greenAlbedoZeroVsOff: greenTint(albedoZero.sample) - greenTint(off.sample),
+      centreOnVsOff: centreTint(on.sample) - centreTint(off.sample),
     };
     for (const k of Object.keys(deltas))
       deltas[k] = Math.round(deltas[k] * 100) / 100;
     record.deltas = deltas;
+    // Leak leg: the centre must not pick up a one-sided wall
+    // bias when octa dispatch turns on — normalised by the
+    // near-wall on-vs-off deltas (<= 0.1 target, #416 leg 4).
+    const denom = Math.max(
+      Math.abs(deltas.redOnVsOff), Math.abs(deltas.greenOnVsOff), 1);
+    record.leakRatio = Math.round((Math.abs(deltas.centreOnVsOff) / denom) * 10000) / 10000;
+    assert(record.leakRatio <= 0.1,
+      `leak: centre R-G on-vs-off=${deltas.centreOnVsOff} ` +
+      `ratio=${record.leakRatio} > 0.1 (denom=${denom})`);
     assert(deltas.redOnVsOff >= MIN_TINT_DELTA,
       `floor near red: R-G delta on vs off=${deltas.redOnVsOff} < ${MIN_TINT_DELTA} ` +
       `(on=${on.sample.points.floorNearRed} off=${off.sample.points.floorNearRed})`);
