@@ -453,15 +453,28 @@ jobs:
           key: sponza-derivative-v1
           restore-keys: sponza-derivative-
       - run: pnpm install --frozen-lockfile
+      - run: npm install --no-save --no-package-lock puppeteer-core pngjs
+      - run: |
+          if command -v google-chrome-stable >/dev/null; then
+            google-chrome-stable --version
+          else
+            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -O /tmp/google-chrome-stable_current_amd64.deb
+            sudo dpkg -i /tmp/google-chrome-stable_current_amd64.deb || sudo apt-get install -y -qq -f
+            which google-chrome-stable && google-chrome-stable --version
+          fi
       - run: |
           node scripts/sponza-cluster-check.mjs --report sponza-cluster-check.json
           cat sponza-cluster-check.json
+          node scripts/sponza-cluster-crack-check.mjs --out sponza-cluster-crack-check.json --evidence sponza-cluster-crack-artifacts
+          cat sponza-cluster-crack-check.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: self-serve-cluster
           path: |
             sponza-cluster-check.json
+            sponza-cluster-crack-check.json
+            sponza-cluster-crack-artifacts/
           if-no-files-found: warn
           retention-days: 14
 

@@ -155,19 +155,20 @@ const proof = await mod.clusterToggleProof(positions, groups, frustum, {
 const proofMs = Math.round(performance.now() - t0);
 
 // Tier1 targets (#388 acceptance, ADR §6): <=400k drawn, <=64 draw
-// calls. Draw-calls gate `ok`; drawn target is reported, not gated.
-// clusterToggleProof now defaults to a bounded simplify (targetError
-// 0.25), so emitted roots carry real simplified ranges: on the default
-// hall camera drawn is 225,165 (51.02% drop, max emitted error 0.063
-// px) — the <=400k target is met. The unconstrained default left every
-// root at error 0 and drawn at 429,666.
+// calls — both gate `ok`. clusterToggleProof now defaults to a bounded
+// simplify (targetError 0.25), so emitted roots carry real simplified
+// ranges: on the default hall camera drawn is 225,165 (51.02% drop,
+// max emitted error 0.063 px) — the <=400k target is met. The
+// unconstrained default left every root at error 0 and drawn at
+// 429,666, which passed `ok` before the drawn gate landed.
 const report = {
   ok: proof.droppedFraction > 0 &&
     proof.on.webgl2.drawnTriangles === proof.on.webgpu.drawnTriangles &&
     proof.on.webgl2.drawnTriangles < proof.off.webgl2.drawnTriangles &&
     proof.coveredLeafCount === proof.leafCount &&
     proof.on.webgl2.drawCalls <= 64 &&
-    proof.on.webgpu.drawCalls <= 64,
+    proof.on.webgpu.drawCalls <= 64 &&
+    proof.on.webgl2.drawnTriangles <= 400000,
   tier1DrawnTarget: 400000,
   tier1DrawCallsTarget: 64,
   tier1DrawnMet: proof.on.webgl2.drawnTriangles <= 400000,
