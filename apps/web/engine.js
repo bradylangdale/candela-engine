@@ -8184,7 +8184,10 @@ export function cutIndexLists(nodes, cut, meshlets, groups) {
             append(meshlet.materialId, group.indices.slice(first, first + meshlet.triCount * 3));
         }
     }
-    return [...outByMaterial.entries()].map(([materialId, indices]) => ({ materialId, indices }));
+    return [...outByMaterial.entries()].map(([materialId, indices]) => ({
+        materialId,
+        indices,
+    }));
 }
 /**
  * Turn a `planDrawBatches` plan into lane submissions (#320 slice 5).
