@@ -525,3 +525,80 @@ describe("#318 GPU probe update (slice 6): packed ray results + reduction", () =
     ).toThrow(/duplicate/);
   });
 });
+
+describe("#362 octahedral hit-shading (first vertical slice)", () => {
+  const unitBox: SDFInstance = {
+    name: "unit",
+    box: { center: [0, 0, 0], halfExtents: [1, 1, 1] },
+    offset: [0, 0, 0],
+  };
+  const field = bakeSDF([unitBox], { min: [-4, -4, -4], max: [4, 4, 4] }, 16);
+  const sky = (dir: readonly [number, number, number]) =>
+    dir[2] > 0 ? ([0, 0.2, 1] as const) : ([0.3, 0.3, 0.3] as const);
+  // Red wall: hits store albedo * incoming + emissive; misses keep sky.
+  const redWall = (
+    _p: readonly [number, number, number],
+    _d: readonly [number, number, number],
+    _dist: number,
+  ) => ({ albedo: [1, 0.1, 0.1] as const, emissive: [0, 0, 0] as const });
+
+  it("same-direction hits store wall albedo, misses keep sky radiance", () => {
+    const plain = new OctahedralCache(1);
+    retraceOctahedralProbe(plain, 0, [3, 0, 0], field, sky, {
+      maxDist: 4,
+      rays: 128,
+    });
+    const shaded = new OctahedralCache(1);
+    retraceOctahedralProbe(shaded, 0, [3, 0, 0], field, sky, {
+      maxDist: 4,
+      rays: 128,
+      hitShading: redWall,
+    });
+    const hitPlain = plain.sample(0, [-1, 0, 0], 0.5);
+    const hitShaded = shaded.sample(0, [-1, 0, 0], 0.5);
+    // Toward the box the wall must desaturate the bin (albedo R=1 keeps R, G/B drop).
+    expect(hitShaded[0]).toBeCloseTo(hitPlain[0], 6);
+    expect(hitShaded[1]).toBeLessThan(hitPlain[1]);
+    expect(hitShaded[2]).toBeLessThan(hitPlain[2]);
+    // Away from the box (miss, sky) the hit callback must not fire.
+    expect(shaded.sample(0, [1, 0, 0], 0.5)).toEqual(
+      plain.sample(0, [1, 0, 0], 0.5),
+    );
+  });
+
+  it("packed ray results apply hit-shading only on hits", () => {
+    const plain = buildOctahedralRayResults([0], [[3, 0, 0]], field, sky, {
+      maxDist: 4,
+      rays: 128,
+    });
+    const shaded = buildOctahedralRayResults([0], [[3, 0, 0]], field, sky, {
+      maxDist: 4,
+      rays: 128,
+      hitShading: redWall,
+    });
+    let hitDiff = 0;
+    let missDiff = 0;
+    for (let i = 0; i < plain.length; i += OCTA_RAY_RESULT_FLOATS) {
+      const dist = plain[i + 3] ?? 0;
+      const d =
+        Math.abs((plain[i + 4] ?? 0) - (shaded[i + 4] ?? 0)) +
+        Math.abs((plain[i + 5] ?? 0) - (shaded[i + 5] ?? 0)) +
+        Math.abs((plain[i + 6] ?? 0) - (shaded[i + 6] ?? 0));
+      if (dist >= 0) hitDiff += d;
+      else missDiff += d;
+    }
+    expect(hitDiff).toBeGreaterThan(0);
+    expect(missDiff).toBe(0);
+  });
+
+  it("hit-shading validates finite albedo/emissive", () => {
+    const cache = new OctahedralCache(1);
+    expect(() =>
+      retraceOctahedralProbe(cache, 0, [3, 0, 0], field, sky, {
+        maxDist: 4,
+        rays: 128,
+        hitShading: () => ({ albedo: [Number.NaN, 0, 0] as const }),
+      }),
+    ).toThrow(/hitShading/);
+  });
+});
