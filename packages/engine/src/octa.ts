@@ -840,8 +840,8 @@ fn octahedralBin(dir: vec3<f32>) -> u32 {
     let py = n.y / d;
     // CPU parity: px < 0 ? -1 : 1 — sign() returns 0 at zero,
     // which would zero the axis fold (octahedralBin, octa.ts:203).
-    u = (1.0 - abs(py)) * (px < 0.0 ? -1.0 : 1.0);
-    v = (1.0 - abs(px)) * (py < 0.0 ? -1.0 : 1.0);
+    u = (1.0 - abs(py)) * select(1.0, -1.0, px < 0.0);
+    v = (1.0 - abs(px)) * select(1.0, -1.0, py < 0.0);
   }
   let gx = clamp(u32(floor((u + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
   let gy = clamp(u32(floor((v + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
@@ -886,6 +886,266 @@ fn octahedralProbeUpdateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     cache[base + b * 5u + 2u] = sumRad[b].z / n;
     cache[base + b * 5u + 3u] = mean;
     cache[base + b * 5u + 4u] = variance;
+  }
+}`;
+}
+
+/**
+ * GPU octahedral cache (#416, real dispatch): the ADR 8x8 form.
+ * The CPU cache above stays RES=4 F32 (8192 probes in budget);
+ * the GPU form stores the same 5 F32/bin at RES=8, so the probe
+ * cap drops to keep the cache inside the same 8 MiB budget:
+ * floor(8 MiB / (64 bins * 5 * 4 B)) = 6553 probes. This is the
+ * resolution deviation from #318 closed by construction, not by
+ * waiver: GPU bins are 8x8, CPU oracle bins remain 4x4.
+ */
+export const OCTA_GPU_RES = 8;
+/** Bins per probe in the GPU cache (8x8). */
+export const OCTA_GPU_BINS = OCTA_GPU_RES * OCTA_GPU_RES;
+/** Max probes in the GPU cache inside the 8 MiB ADR budget. */
+export const OCTA_GPU_MAX_PROBES = Math.floor(
+  OCTA_MAX_BYTES / (OCTA_GPU_BINS * OCTA_FLOATS_PER_BIN * 4),
+);
+
+/** Bytes the GPU cache occupies for `probeCount` probes. */
+export function octaGpuCacheBytes(probeCount: number): number {
+  if (!Number.isInteger(probeCount) || probeCount < 0)
+    throw new Error(
+      `octaGpuCacheBytes: probeCount must be a non-negative integer, got ${probeCount}`,
+    );
+  return probeCount * OCTA_GPU_BINS * OCTA_FLOATS_PER_BIN * 4;
+}
+
+/** Analytic box the GPU compute pass ray-traces (#416). */
+export interface OctaGpuBox {
+  min: readonly [number, number, number];
+  max: readonly [number, number, number];
+  albedo: readonly [number, number, number];
+  emissive?: readonly [number, number, number];
+}
+
+/** Floats per packed GPU box: min/max/albedo/emissive as vec4s. */
+export const OCTA_GPU_BOX_FLOATS = 16;
+
+/** Pack analytic boxes for the compute storage buffer. */
+export function packOctaGpuBoxes(boxes: readonly OctaGpuBox[]): Float32Array {
+  if (boxes.length < 1)
+    throw new Error("packOctaGpuBoxes: at least one box required");
+  const out = new Float32Array(boxes.length * OCTA_GPU_BOX_FLOATS);
+  boxes.forEach((box, i) => {
+    const o = i * OCTA_GPU_BOX_FLOATS;
+    const emis = box.emissive ?? [0, 0, 0];
+    const vals = [...box.min, 0, ...box.max, 0, ...box.albedo, 0, ...emis, 0];
+    if (!vals.every(Number.isFinite))
+      throw new Error(`packOctaGpuBoxes: box ${i} has non-finite values`);
+    for (let a = 0; a < 3; a++)
+      if (!(box.max[a]! > box.min[a]!))
+        throw new Error(`packOctaGpuBoxes: box ${i} max must exceed min`);
+    out.set(vals, o);
+  });
+  return out;
+}
+
+/** Parameters shared by the compute update and fragment sampling. */
+export interface OctaGpuParams {
+  origin: readonly [number, number, number];
+  spacing: readonly [number, number, number];
+  dims: readonly [number, number, number];
+  probeCount: number;
+  lightPosition: readonly [number, number, number];
+  lightColor: readonly [number, number, number];
+  lightIntensity: number;
+  sky: readonly [number, number, number];
+  intensity: number;
+  rays: number;
+  maxDist: number;
+  boxCount: number;
+}
+
+/** Floats in the shared octa uniform block (7 vec4 rows). */
+export const OCTA_GPU_PARAM_FLOATS = 28;
+
+/** Pack the shared octa uniform block (compute + fragment). */
+export function packOctaGpuParams(p: OctaGpuParams): Float32Array {
+  const out = new Float32Array(OCTA_GPU_PARAM_FLOATS);
+  out.set(p.origin, 0);
+  out[3] = p.intensity;
+  out.set(p.spacing, 4);
+  out[7] = p.probeCount;
+  out.set(p.dims, 8);
+  out[11] = p.rays;
+  out.set(p.lightPosition, 12);
+  out[15] = p.lightIntensity;
+  out.set(p.lightColor, 16);
+  out[19] = p.maxDist;
+  out.set(p.sky, 20);
+  out[23] = p.boxCount;
+  // misc row: intensity, rays, maxDist, boxCount duplicated for
+  // the compute entry's convenience (same values, one source).
+  out[24] = p.intensity;
+  out[25] = p.rays;
+  out[26] = p.maxDist;
+  out[27] = p.boxCount;
+  if (![...out].every(Number.isFinite))
+    throw new Error("packOctaGpuParams: non-finite parameter");
+  return out;
+}
+
+/**
+ * WGSL compute pass (#416): one invocation per probe casts
+ * `rays` Fibonacci directions against analytic boxes from a
+ * storage buffer, shades hits in-shader as
+ * `albedo * lightColor * intensity * NdotL / (1 + 0.12 d^2)
+ * + emissive` (colour bleed by construction — no CPU ray
+ * results cross the boundary), misses store sky radiance, and
+ * each ray aggregates into its RES=8 octahedral bin's RGB +
+ * depth mean/variance in the cache storage buffer
+ * (`probe * 64 * 5 + bin * 5`). Dispatched for real by the
+ * WebGPU submission lane before the main pass; the fragment
+ * shader samples the same buffer.
+ */
+export function octaGpuProbeUpdateWgsl(): string {
+  return `// Octahedral GPU probe update (#416) — real compute dispatch.
+struct OctaParams {
+  origin: vec4f, spacing: vec4f, dims: vec4f,
+  lightPos: vec4f, lightColor: vec4f, sky: vec4f, misc: vec4f,
+};
+struct OctaBox { min: vec4f, max: vec4f, albedo: vec4f, emissive: vec4f };
+@group(0) @binding(0) var<uniform> octa: OctaParams;
+@group(0) @binding(1) var<storage, read> probes: array<vec4f>;
+@group(0) @binding(2) var<storage, read> boxes: array<OctaBox>;
+@group(0) @binding(3) var<storage, read_write> cache: array<f32>;
+@group(0) @binding(4) var<storage, read_write> irr: array<f32>;
+const RES: u32 = ${OCTA_GPU_RES}u;
+const BINS: u32 = ${OCTA_GPU_BINS}u;
+fn octaBin8(dir: vec3f) -> u32 {
+  let n = normalize(dir);
+  let d = abs(n.x) + abs(n.y) + abs(n.z);
+  var u: f32; var v: f32;
+  if (n.z >= 0.0) { u = n.x / d; v = n.y / d; }
+  else {
+    let px = n.x / d; let py = n.y / d;
+    u = (1.0 - abs(py)) * select(1.0, -1.0, px < 0.0);
+    v = (1.0 - abs(px)) * select(1.0, -1.0, py < 0.0);
+  }
+  let gx = clamp(u32(floor((u + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
+  let gy = clamp(u32(floor((v + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
+  return gy * RES + gx;
+}
+fn octaBinDir(bin: u32) -> vec3f {
+  let gx = f32(bin % RES); let gy = f32(bin / RES);
+  let u = (gx + 0.5) / f32(RES) * 2.0 - 1.0;
+  let v = (gy + 0.5) / f32(RES) * 2.0 - 1.0;
+  var x = u; var y = v;
+  let z = 1.0 - abs(u) - abs(v);
+  if (z < 0.0) {
+    x = select(1.0, -1.0, u < 0.0) * (1.0 - abs(v));
+    y = select(1.0, -1.0, v < 0.0) * (1.0 - abs(u));
+  }
+  return normalize(vec3f(x, y, z));
+}
+fn fibDir(i: u32, n: u32) -> vec3f {
+  let y = 1.0 - (f32(i) + 0.5) * 2.0 / f32(n);
+  let r = sqrt(max(0.0, 1.0 - y * y));
+  let theta = f32(i) * 2.39996322972865;
+  return vec3f(cos(theta) * r, y, sin(theta) * r);
+}
+@compute @workgroup_size(${OCTA_WORKGROUP_PROBES})
+fn octaGpuProbeUpdateMain(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= u32(octa.spacing.w)) { return; }
+  let origin = probes[gid.x].xyz;
+  let rays = u32(octa.dims.w);
+  let maxDist = octa.lightColor.w;
+  var counts: array<u32, ${OCTA_GPU_BINS}>;
+  var sumDist: array<f32, ${OCTA_GPU_BINS}>;
+  var sumDistSq: array<f32, ${OCTA_GPU_BINS}>;
+  var sumRad: array<vec3f, ${OCTA_GPU_BINS}>;
+  for (var b: u32 = 0u; b < BINS; b++) {
+    counts[b] = 0u; sumDist[b] = 0.0; sumDistSq[b] = 0.0;
+    sumRad[b] = vec3f(0.0);
+  }
+  for (var r: u32 = 0u; r < rays; r++) {
+    let dir = fibDir(r, rays);
+    var bestT = maxDist;
+    var bestAlbedo = vec3f(0.0);
+    var bestEmissive = vec3f(0.0);
+    var bestNormal = vec3f(0.0, 1.0, 0.0);
+    var hit = false;
+    for (var bi: u32 = 0u; bi < u32(octa.sky.w); bi++) {
+      let box = boxes[bi];
+      var t0 = 0.0; var t1 = bestT;
+      var axis = 0; var sign = 1.0; var ok = true;
+      for (var a: i32 = 0; a < 3; a++) {
+        let o = origin[a]; let d = dir[a];
+        let lo = box.min[a]; let hi = box.max[a];
+        if (abs(d) < 1e-8) {
+          if (o < lo || o > hi) { ok = false; break; }
+        } else {
+          var ta = (lo - o) / d; var tb = (hi - o) / d;
+          var s = -1.0;
+          if (ta > tb) { let tmp = ta; ta = tb; tb = tmp; s = 1.0; }
+          if (ta > t0) { t0 = ta; axis = a; sign = s; }
+          t1 = min(t1, tb);
+          if (t0 > t1) { ok = false; break; }
+        }
+      }
+      if (ok && t0 > 0.001 && t0 < bestT) {
+        bestT = t0; hit = true;
+        bestAlbedo = box.albedo.xyz;
+        bestEmissive = box.emissive.xyz;
+        bestNormal = vec3f(0.0);
+        bestNormal[axis] = sign;
+      }
+    }
+    var rad = octa.sky.xyz;
+    var dist = maxDist;
+    if (hit) {
+      dist = bestT;
+      let hp = origin + dir * bestT;
+      let toLight = octa.lightPos.xyz - hp;
+      let ld = length(toLight);
+      let ndl = max(dot(bestNormal, toLight / max(ld, 0.0001)), 0.0);
+      let atten = octa.lightPos.w / (1.0 + 0.12 * ld * ld);
+      rad = bestAlbedo * octa.lightColor.xyz * ndl * atten + bestEmissive;
+    }
+    let bin = octaBin8(dir);
+    counts[bin] += 1u;
+    sumDist[bin] += dist;
+    sumDistSq[bin] += dist * dist;
+    sumRad[bin] += rad;
+  }
+  let base = gid.x * (BINS * 5u);
+  for (var b: u32 = 0u; b < BINS; b++) {
+    let o = base + b * 5u;
+    if (counts[b] == 0u) {
+      cache[o] = 0.0; cache[o + 1u] = 0.0; cache[o + 2u] = 0.0;
+      cache[o + 3u] = -1.0; cache[o + 4u] = 0.0;
+      continue;
+    }
+    let n = f32(counts[b]);
+    let mean = sumDist[b] / n;
+    cache[o] = sumRad[b].x / n;
+    cache[o + 1u] = sumRad[b].y / n;
+    cache[o + 2u] = sumRad[b].z / n;
+    cache[o + 3u] = mean;
+    cache[o + 4u] = max(0.0, sumDistSq[b] / n - mean * mean);
+  }
+  // Per-probe axis irradiance (6 dirs: -x,+x,-y,+y,-z,+z) so the
+  // fragment shader trilinearly blends probes instead of nearest
+  // (blocky) or re-integrating 64 bins per pixel.
+  for (var a: u32 = 0u; a < 6u; a++) {
+    var axis = vec3f(0.0);
+    axis[a / 2u] = select(-1.0, 1.0, a % 2u == 1u);
+    var sum = vec3f(0.0); var wsum = 0.0;
+    for (var b: u32 = 0u; b < BINS; b++) {
+      if (counts[b] == 0u) { continue; }
+      let w = max(dot(octaBinDir(b), axis), 0.0);
+      sum += w * (sumRad[b] / f32(counts[b]));
+      wsum += w;
+    }
+    let io = (gid.x * 6u + a) * 3u;
+    let v = select(vec3f(0.0), sum / max(wsum, 1e-6), wsum > 0.0);
+    irr[io] = v.x; irr[io + 1u] = v.y; irr[io + 2u] = v.z;
   }
 }`;
 }

@@ -2116,8 +2116,8 @@ fn octahedralBin(dir: vec3<f32>) -> u32 {
     let py = n.y / d;
     // CPU parity: px < 0 ? -1 : 1 — sign() returns 0 at zero,
     // which would zero the axis fold (octahedralBin, octa.ts:203).
-    u = (1.0 - abs(py)) * (px < 0.0 ? -1.0 : 1.0);
-    v = (1.0 - abs(px)) * (py < 0.0 ? -1.0 : 1.0);
+    u = (1.0 - abs(py)) * select(1.0, -1.0, px < 0.0);
+    v = (1.0 - abs(px)) * select(1.0, -1.0, py < 0.0);
   }
   let gx = clamp(u32(floor((u + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
   let gy = clamp(u32(floor((v + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
@@ -2162,6 +2162,231 @@ fn octahedralProbeUpdateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     cache[base + b * 5u + 2u] = sumRad[b].z / n;
     cache[base + b * 5u + 3u] = mean;
     cache[base + b * 5u + 4u] = variance;
+  }
+}`;
+}
+/**
+ * GPU octahedral cache (#416, real dispatch): the ADR 8x8 form.
+ * The CPU cache above stays RES=4 F32 (8192 probes in budget);
+ * the GPU form stores the same 5 F32/bin at RES=8, so the probe
+ * cap drops to keep the cache inside the same 8 MiB budget:
+ * floor(8 MiB / (64 bins * 5 * 4 B)) = 6553 probes. This is the
+ * resolution deviation from #318 closed by construction, not by
+ * waiver: GPU bins are 8x8, CPU oracle bins remain 4x4.
+ */
+export const OCTA_GPU_RES = 8;
+/** Bins per probe in the GPU cache (8x8). */
+export const OCTA_GPU_BINS = OCTA_GPU_RES * OCTA_GPU_RES;
+/** Max probes in the GPU cache inside the 8 MiB ADR budget. */
+export const OCTA_GPU_MAX_PROBES = Math.floor(OCTA_MAX_BYTES / (OCTA_GPU_BINS * OCTA_FLOATS_PER_BIN * 4));
+/** Bytes the GPU cache occupies for `probeCount` probes. */
+export function octaGpuCacheBytes(probeCount) {
+    if (!Number.isInteger(probeCount) || probeCount < 0)
+        throw new Error(`octaGpuCacheBytes: probeCount must be a non-negative integer, got ${probeCount}`);
+    return probeCount * OCTA_GPU_BINS * OCTA_FLOATS_PER_BIN * 4;
+}
+/** Floats per packed GPU box: min/max/albedo/emissive as vec4s. */
+export const OCTA_GPU_BOX_FLOATS = 16;
+/** Pack analytic boxes for the compute storage buffer. */
+export function packOctaGpuBoxes(boxes) {
+    if (boxes.length < 1)
+        throw new Error("packOctaGpuBoxes: at least one box required");
+    const out = new Float32Array(boxes.length * OCTA_GPU_BOX_FLOATS);
+    boxes.forEach((box, i) => {
+        const o = i * OCTA_GPU_BOX_FLOATS;
+        const emis = box.emissive ?? [0, 0, 0];
+        const vals = [...box.min, 0, ...box.max, 0, ...box.albedo, 0, ...emis, 0];
+        if (!vals.every(Number.isFinite))
+            throw new Error(`packOctaGpuBoxes: box ${i} has non-finite values`);
+        for (let a = 0; a < 3; a++)
+            if (!(box.max[a] > box.min[a]))
+                throw new Error(`packOctaGpuBoxes: box ${i} max must exceed min`);
+        out.set(vals, o);
+    });
+    return out;
+}
+/** Floats in the shared octa uniform block (7 vec4 rows). */
+export const OCTA_GPU_PARAM_FLOATS = 28;
+/** Pack the shared octa uniform block (compute + fragment). */
+export function packOctaGpuParams(p) {
+    const out = new Float32Array(OCTA_GPU_PARAM_FLOATS);
+    out.set(p.origin, 0);
+    out[3] = p.intensity;
+    out.set(p.spacing, 4);
+    out[7] = p.probeCount;
+    out.set(p.dims, 8);
+    out[11] = p.rays;
+    out.set(p.lightPosition, 12);
+    out[15] = p.lightIntensity;
+    out.set(p.lightColor, 16);
+    out[19] = p.maxDist;
+    out.set(p.sky, 20);
+    out[23] = p.boxCount;
+    // misc row: intensity, rays, maxDist, boxCount duplicated for
+    // the compute entry's convenience (same values, one source).
+    out[24] = p.intensity;
+    out[25] = p.rays;
+    out[26] = p.maxDist;
+    out[27] = p.boxCount;
+    if (![...out].every(Number.isFinite))
+        throw new Error("packOctaGpuParams: non-finite parameter");
+    return out;
+}
+/**
+ * WGSL compute pass (#416): one invocation per probe casts
+ * `rays` Fibonacci directions against analytic boxes from a
+ * storage buffer, shades hits in-shader as
+ * `albedo * lightColor * intensity * NdotL / (1 + 0.12 d^2)
+ * + emissive` (colour bleed by construction — no CPU ray
+ * results cross the boundary), misses store sky radiance, and
+ * each ray aggregates into its RES=8 octahedral bin's RGB +
+ * depth mean/variance in the cache storage buffer
+ * (`probe * 64 * 5 + bin * 5`). Dispatched for real by the
+ * WebGPU submission lane before the main pass; the fragment
+ * shader samples the same buffer.
+ */
+export function octaGpuProbeUpdateWgsl() {
+    return `// Octahedral GPU probe update (#416) — real compute dispatch.
+struct OctaParams {
+  origin: vec4f, spacing: vec4f, dims: vec4f,
+  lightPos: vec4f, lightColor: vec4f, sky: vec4f, misc: vec4f,
+};
+struct OctaBox { min: vec4f, max: vec4f, albedo: vec4f, emissive: vec4f };
+@group(0) @binding(0) var<uniform> octa: OctaParams;
+@group(0) @binding(1) var<storage, read> probes: array<vec4f>;
+@group(0) @binding(2) var<storage, read> boxes: array<OctaBox>;
+@group(0) @binding(3) var<storage, read_write> cache: array<f32>;
+@group(0) @binding(4) var<storage, read_write> irr: array<f32>;
+const RES: u32 = ${OCTA_GPU_RES}u;
+const BINS: u32 = ${OCTA_GPU_BINS}u;
+fn octaBin8(dir: vec3f) -> u32 {
+  let n = normalize(dir);
+  let d = abs(n.x) + abs(n.y) + abs(n.z);
+  var u: f32; var v: f32;
+  if (n.z >= 0.0) { u = n.x / d; v = n.y / d; }
+  else {
+    let px = n.x / d; let py = n.y / d;
+    u = (1.0 - abs(py)) * select(1.0, -1.0, px < 0.0);
+    v = (1.0 - abs(px)) * select(1.0, -1.0, py < 0.0);
+  }
+  let gx = clamp(u32(floor((u + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
+  let gy = clamp(u32(floor((v + 1.0) * 0.5 * f32(RES))), 0u, RES - 1u);
+  return gy * RES + gx;
+}
+fn octaBinDir(bin: u32) -> vec3f {
+  let gx = f32(bin % RES); let gy = f32(bin / RES);
+  let u = (gx + 0.5) / f32(RES) * 2.0 - 1.0;
+  let v = (gy + 0.5) / f32(RES) * 2.0 - 1.0;
+  var x = u; var y = v;
+  let z = 1.0 - abs(u) - abs(v);
+  if (z < 0.0) {
+    x = select(1.0, -1.0, u < 0.0) * (1.0 - abs(v));
+    y = select(1.0, -1.0, v < 0.0) * (1.0 - abs(u));
+  }
+  return normalize(vec3f(x, y, z));
+}
+fn fibDir(i: u32, n: u32) -> vec3f {
+  let y = 1.0 - (f32(i) + 0.5) * 2.0 / f32(n);
+  let r = sqrt(max(0.0, 1.0 - y * y));
+  let theta = f32(i) * 2.39996322972865;
+  return vec3f(cos(theta) * r, y, sin(theta) * r);
+}
+@compute @workgroup_size(${OCTA_WORKGROUP_PROBES})
+fn octaGpuProbeUpdateMain(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= u32(octa.spacing.w)) { return; }
+  let origin = probes[gid.x].xyz;
+  let rays = u32(octa.dims.w);
+  let maxDist = octa.lightColor.w;
+  var counts: array<u32, ${OCTA_GPU_BINS}>;
+  var sumDist: array<f32, ${OCTA_GPU_BINS}>;
+  var sumDistSq: array<f32, ${OCTA_GPU_BINS}>;
+  var sumRad: array<vec3f, ${OCTA_GPU_BINS}>;
+  for (var b: u32 = 0u; b < BINS; b++) {
+    counts[b] = 0u; sumDist[b] = 0.0; sumDistSq[b] = 0.0;
+    sumRad[b] = vec3f(0.0);
+  }
+  for (var r: u32 = 0u; r < rays; r++) {
+    let dir = fibDir(r, rays);
+    var bestT = maxDist;
+    var bestAlbedo = vec3f(0.0);
+    var bestEmissive = vec3f(0.0);
+    var bestNormal = vec3f(0.0, 1.0, 0.0);
+    var hit = false;
+    for (var bi: u32 = 0u; bi < u32(octa.sky.w); bi++) {
+      let box = boxes[bi];
+      var t0 = 0.0; var t1 = bestT;
+      var axis = 0; var sign = 1.0; var ok = true;
+      for (var a: i32 = 0; a < 3; a++) {
+        let o = origin[a]; let d = dir[a];
+        let lo = box.min[a]; let hi = box.max[a];
+        if (abs(d) < 1e-8) {
+          if (o < lo || o > hi) { ok = false; break; }
+        } else {
+          var ta = (lo - o) / d; var tb = (hi - o) / d;
+          var s = -1.0;
+          if (ta > tb) { let tmp = ta; ta = tb; tb = tmp; s = 1.0; }
+          if (ta > t0) { t0 = ta; axis = a; sign = s; }
+          t1 = min(t1, tb);
+          if (t0 > t1) { ok = false; break; }
+        }
+      }
+      if (ok && t0 > 0.001 && t0 < bestT) {
+        bestT = t0; hit = true;
+        bestAlbedo = box.albedo.xyz;
+        bestEmissive = box.emissive.xyz;
+        bestNormal = vec3f(0.0);
+        bestNormal[axis] = sign;
+      }
+    }
+    var rad = octa.sky.xyz;
+    var dist = maxDist;
+    if (hit) {
+      dist = bestT;
+      let hp = origin + dir * bestT;
+      let toLight = octa.lightPos.xyz - hp;
+      let ld = length(toLight);
+      let ndl = max(dot(bestNormal, toLight / max(ld, 0.0001)), 0.0);
+      let atten = octa.lightPos.w / (1.0 + 0.12 * ld * ld);
+      rad = bestAlbedo * octa.lightColor.xyz * ndl * atten + bestEmissive;
+    }
+    let bin = octaBin8(dir);
+    counts[bin] += 1u;
+    sumDist[bin] += dist;
+    sumDistSq[bin] += dist * dist;
+    sumRad[bin] += rad;
+  }
+  let base = gid.x * (BINS * 5u);
+  for (var b: u32 = 0u; b < BINS; b++) {
+    let o = base + b * 5u;
+    if (counts[b] == 0u) {
+      cache[o] = 0.0; cache[o + 1u] = 0.0; cache[o + 2u] = 0.0;
+      cache[o + 3u] = -1.0; cache[o + 4u] = 0.0;
+      continue;
+    }
+    let n = f32(counts[b]);
+    let mean = sumDist[b] / n;
+    cache[o] = sumRad[b].x / n;
+    cache[o + 1u] = sumRad[b].y / n;
+    cache[o + 2u] = sumRad[b].z / n;
+    cache[o + 3u] = mean;
+    cache[o + 4u] = max(0.0, sumDistSq[b] / n - mean * mean);
+  }
+  // Per-probe axis irradiance (6 dirs: -x,+x,-y,+y,-z,+z) so the
+  // fragment shader trilinearly blends probes instead of nearest
+  // (blocky) or re-integrating 64 bins per pixel.
+  for (var a: u32 = 0u; a < 6u; a++) {
+    var axis = vec3f(0.0);
+    axis[a / 2u] = select(-1.0, 1.0, a % 2u == 1u);
+    var sum = vec3f(0.0); var wsum = 0.0;
+    for (var b: u32 = 0u; b < BINS; b++) {
+      if (counts[b] == 0u) { continue; }
+      let w = max(dot(octaBinDir(b), axis), 0.0);
+      sum += w * (sumRad[b] / f32(counts[b]));
+      wsum += w;
+    }
+    let io = (gid.x * 6u + a) * 3u;
+    let v = select(vec3f(0.0), sum / max(wsum, 1e-6), wsum > 0.0);
+    irr[io] = v.x; irr[io + 1u] = v.y; irr[io + 2u] = v.z;
   }
 }`;
 }
@@ -2878,6 +3103,13 @@ struct PBRUniforms {
 }
 @group(0) @binding(6) var<uniform> pbr: PBRUniforms;
 @group(0) @binding(7) var giTex: texture_2d<f32>;
+struct OctaParams {
+  origin: vec4f, spacing: vec4f, dims: vec4f,
+  lightPos: vec4f, lightColor: vec4f, sky: vec4f, misc: vec4f,
+}
+@group(0) @binding(8) var<storage, read> octaCache: array<f32>;
+@group(0) @binding(9) var<uniform> octa: OctaParams;
+@group(0) @binding(10) var<storage, read> octaIrr: array<f32>;
 @group(0) @binding(3) var<uniform> csm: CSMUniforms;
 @group(0) @binding(4) var shadowTex: texture_depth_2d_array;
 @group(0) @binding(5) var shadowSamp: sampler;
@@ -3029,6 +3261,43 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     }
   }
   return max(irr, vec3f(0.0));
+}
+fn octaIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
+  // Trilinear probe blend of compute-precomputed axis irradiance
+  // (#416): axis weights |n| blend -x/+x/-y/+y/-z/+z per probe.
+  // origin.w = intensity (0 = off, exact-zero term).
+  if (octa.origin.w <= 0.0) { return vec3f(0.0); }
+  let g = clamp((worldPos - octa.origin.xyz) / octa.spacing.xyz,
+    vec3f(0.0), octa.dims.xyz - vec3f(1.0));
+  let base = min(floor(g), max(octa.dims.xyz - vec3f(2.0), vec3f(0.0)));
+  let frac = clamp(g - base, vec3f(0.0), vec3f(1.0));
+  let n = normalize(nIn);
+  let an = abs(n);
+  var sum = vec3f(0.0);
+  for (var cz = 0; cz < 2; cz = cz + 1) {
+    for (var cy = 0; cy < 2; cy = cy + 1) {
+      for (var cx = 0; cx < 2; cx = cx + 1) {
+        let tri = select(1.0 - frac.x, frac.x, cx == 1)
+          * select(1.0 - frac.y, frac.y, cy == 1)
+          * select(1.0 - frac.z, frac.z, cz == 1);
+        if (tri <= 0.0) { continue; }
+        let probe = u32(base.x) + u32(cx)
+          + u32(octa.dims.x) * (u32(base.y) + u32(cy)
+            + u32(octa.dims.y) * (u32(base.z) + u32(cz)));
+        var irr = vec3f(0.0);
+        for (var a: u32 = 0u; a < 3u; a++) {
+          let axisIdx = a * 2u + select(0u, 1u, n[a] > 0.0);
+          let io = (probe * 6u + axisIdx) * 3u;
+          if (io + 2u < arrayLength(&octaIrr)) {
+            irr += an[a] * vec3f(octaIrr[io], octaIrr[io + 1u],
+              octaIrr[io + 2u]);
+          }
+        }
+        sum += tri * irr;
+      }
+    }
+  }
+  return octa.origin.w * sum;
 }
 fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   // Cube shadow map (#250): six faces in the CSM depth array,
@@ -3306,6 +3575,9 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   } else if (u.mode > 1.5 && u.mode < 2.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
+  // Octahedral cache term (#416): albedo x irradiance from the
+  // compute-dispatched cache; exact zero when intensity is 0.
+  rgb += base * octaIrradiance(in.worldPos, in.normal);
   // Scene-level tonemap (#356): ACES + sRGB tail for modes without
   // their own baked tonemap (5 pbr / 7 merged already apply it
   // inline, so the flag is ignored there). Emissive stays additive
@@ -3881,6 +4153,8 @@ void main() {
   } else if (uMode > 1.5 && uMode < 2.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
+  // Octa cache (#416) is WebGPU-compute only; WebGL2 term is
+  // unavailable (no CPU fake), demos report it as such.
   // Scene-level tonemap (#356): ACES + sRGB tail for modes without
   // their own baked tonemap (5 pbr / 7 merged already apply it
   // inline, so the flag is ignored there). Emissive stays additive
@@ -4956,6 +5230,8 @@ void main() {
             mainDrawCalls: scene.meshes.length,
             mainTriangles: triangles,
             presented: true,
+            // #416: no compute lane on WebGL2 — octa unavailable, not faked.
+            octa: { dispatches: 0, workgroups: 0, probes: 0, rays: 0, cacheBytes: 0 },
         };
     }
     async sample() {
@@ -5022,6 +5298,7 @@ void main() {
 
 
 
+
 /** WebGPU lane renderer: pipelines, bind groups, shadow/probe textures, and submission for the submission layer. */
 export class WebGPURenderer {
     backend = "webgpu";
@@ -5081,6 +5358,14 @@ export class WebGPURenderer {
     giTextures = new WeakMap();
     giVersions = new WeakMap();
     dummyGi;
+    octaPipeline;
+    octaLayout;
+    octaResources = new WeakMap();
+    octaIds = new WeakMap();
+    octaNextId = 1;
+    dummyOctaCache;
+    dummyOctaParams;
+    dummyOctaIrr;
     lastScene = null;
     lastError = null;
     // Pauses render() while sample() copies/maps: Dawn on the
@@ -5221,6 +5506,22 @@ export class WebGPURenderer {
                     binding: 7,
                     visibility: 0x2, // FRAGMENT
                     texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
+                },
+                {
+                    // #416 octa cache (storage, read in fragment) + params.
+                    binding: 8,
+                    visibility: 0x2, // FRAGMENT
+                    buffer: { type: "read-only-storage" },
+                },
+                {
+                    binding: 9,
+                    visibility: 0x2, // FRAGMENT
+                    buffer: { type: "uniform" },
+                },
+                {
+                    binding: 10,
+                    visibility: 0x2, // FRAGMENT
+                    buffer: { type: "read-only-storage" },
                 },
             ],
         });
@@ -5471,6 +5772,26 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             format: "depth24plus",
             usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
         });
+        // #416 octa compute pipeline: real dispatch, one invocation
+        // per probe, analytic-box ray-trace + hit shading in-shader.
+        const octaModule = r.device.createShaderModule({
+            code: octaGpuProbeUpdateWgsl(),
+        });
+        r.octaLayout = r.device.createBindGroupLayout({
+            entries: [
+                { binding: 0, visibility: 0x4, buffer: { type: "uniform" } },
+                { binding: 1, visibility: 0x4, buffer: { type: "read-only-storage" } },
+                { binding: 2, visibility: 0x4, buffer: { type: "read-only-storage" } },
+                { binding: 3, visibility: 0x4, buffer: { type: "storage" } },
+                { binding: 4, visibility: 0x4, buffer: { type: "storage" } },
+            ],
+        });
+        r.octaPipeline = r.device.createComputePipeline({
+            layout: r.device.createPipelineLayout({
+                bindGroupLayouts: [r.octaLayout],
+            }),
+            compute: { module: octaModule, entryPoint: "octaGpuProbeUpdateMain" },
+        });
         return r;
     }
     bufferFor(geo, dynamic = false) {
@@ -5684,6 +6005,142 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         this.giVersions.set(gi, gi.version ?? 0);
         return tex;
     }
+    /** Octa cache buffers + compute bind group (#416), cached per
+     *  scene octa object; params (light) re-uploaded every frame so
+     *  a moving light re-lights. Dummy zero-intensity buffers when
+     *  octa is absent/off so the fragment term is exact zero. */
+    octaBuffers(octa) {
+        const zero = {
+            dispatches: 0,
+            workgroups: 0,
+            probes: 0,
+            rays: 0,
+            cacheBytes: 0,
+        };
+        if (!this.dummyOctaCache) {
+            this.dummyOctaCache = this.device.createBuffer({
+                size: OCTA_GPU_BINS * 5 * 4,
+                usage: 0x80 | 0x08, // STORAGE | COPY_DST
+            });
+            this.dummyOctaParams = this.device.createBuffer({
+                size: 28 * 4,
+                usage: 0x40 | 0x08, // UNIFORM | COPY_DST
+            });
+            this.device.queue.writeBuffer(this.dummyOctaParams, 0, new Float32Array(28));
+            this.dummyOctaIrr = this.device.createBuffer({
+                size: 18 * 4,
+                usage: 0x80 | 0x08,
+            });
+        }
+        if (!octa || (octa.intensity ?? 1) <= 0)
+            return {
+                cache: this.dummyOctaCache,
+                params: this.dummyOctaParams,
+                irr: this.dummyOctaIrr,
+                stats: zero,
+                key: "octa-off",
+                computeBindGroup: null,
+            };
+        const probeCount = octa.dims[0] * octa.dims[1] * octa.dims[2];
+        if (!Number.isInteger(probeCount) ||
+            probeCount < 1 ||
+            probeCount > OCTA_GPU_MAX_PROBES)
+            throw new Error(`octa: probeCount ${probeCount} outside [1, ${OCTA_GPU_MAX_PROBES}] (RES 8 cache budget)`);
+        const rays = octa.rays ?? 128;
+        if (!Number.isInteger(rays) || rays < 2)
+            throw new Error(`octa: rays must be an integer >= 2, got ${rays}`);
+        let id = this.octaIds.get(octa);
+        if (!id) {
+            id = this.octaNextId++;
+            this.octaIds.set(octa, id);
+        }
+        let res = this.octaResources.get(octa);
+        const version = octa.version ?? 0;
+        if (!res ||
+            res.version !== version ||
+            res.probeCount !== probeCount ||
+            res.boxCount !== octa.boxes.length) {
+            const probes = new Float32Array(probeCount * 4);
+            let i = 0;
+            for (let z = 0; z < octa.dims[2]; z++)
+                for (let y = 0; y < octa.dims[1]; y++)
+                    for (let x = 0; x < octa.dims[0]; x++) {
+                        probes[i++] = octa.origin[0] + x * octa.spacing[0];
+                        probes[i++] = octa.origin[1] + y * octa.spacing[1];
+                        probes[i++] = octa.origin[2] + z * octa.spacing[2];
+                        probes[i++] = 1;
+                    }
+            const mk = (data, usage) => {
+                const buf = this.device.createBuffer({
+                    size: Math.max(16, data.byteLength),
+                    usage,
+                });
+                this.device.queue.writeBuffer(buf, 0, data);
+                return buf;
+            };
+            const params = this.device.createBuffer({
+                size: 28 * 4,
+                usage: 0x40 | 0x08,
+            });
+            const cache = this.device.createBuffer({
+                size: octaGpuCacheBytes(probeCount),
+                usage: 0x80 | 0x08,
+            });
+            const irr = this.device.createBuffer({
+                size: probeCount * 18 * 4,
+                usage: 0x80 | 0x08,
+            });
+            const probeBuf = mk(probes, 0x80 | 0x08);
+            const boxBuf = mk(packOctaGpuBoxes(octa.boxes), 0x80 | 0x08);
+            res = {
+                version,
+                probeCount,
+                boxCount: octa.boxes.length,
+                cache,
+                params,
+                irr,
+                computeBindGroup: this.device.createBindGroup({
+                    layout: this.octaLayout,
+                    entries: [
+                        { binding: 0, resource: { buffer: params } },
+                        { binding: 1, resource: { buffer: probeBuf } },
+                        { binding: 2, resource: { buffer: boxBuf } },
+                        { binding: 3, resource: { buffer: cache } },
+                        { binding: 4, resource: { buffer: irr } },
+                    ],
+                }),
+            };
+            this.octaResources.set(octa, res);
+        }
+        this.device.queue.writeBuffer(res.params, 0, packOctaGpuParams({
+            origin: octa.origin,
+            spacing: octa.spacing,
+            dims: octa.dims,
+            probeCount,
+            lightPosition: octa.light.position,
+            lightColor: octa.light.color,
+            lightIntensity: octa.light.intensity,
+            sky: octa.sky ?? [0.02, 0.03, 0.05],
+            intensity: octa.intensity ?? 1,
+            rays,
+            maxDist: octa.maxDist ?? 32,
+            boxCount: octa.boxes.length,
+        }));
+        return {
+            cache: res.cache,
+            params: res.params,
+            irr: res.irr,
+            computeBindGroup: res.computeBindGroup,
+            key: `octa:${id}:${version}`,
+            stats: {
+                dispatches: 1,
+                workgroups: Math.ceil(probeCount / OCTA_WORKGROUP_PROBES),
+                probes: probeCount,
+                rays: probeCount * rays,
+                cacheBytes: octaGpuCacheBytes(probeCount),
+            },
+        };
+    }
     draw(scene, target) {
         this.frameAllocations = 0;
         const allocBuf = (size) => {
@@ -5701,6 +6158,16 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         };
         const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
         const encoder = this.device.createCommandEncoder();
+        // #416: octa compute dispatch before the main pass samples
+        // the cache. One invocation per probe.
+        const octaRes = this.octaBuffers(scene.octa);
+        if (octaRes.stats.dispatches > 0) {
+            const computePass = encoder.beginComputePass();
+            computePass.setPipeline(this.octaPipeline);
+            computePass.setBindGroup(0, octaRes.computeBindGroup);
+            computePass.dispatchWorkgroups(octaRes.stats.workgroups);
+            computePass.end();
+        }
         let shadowTriangles = 0;
         const plan = shadowPlan(scene, true);
         if (plan) {
@@ -5853,7 +6320,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         for (const mesh of orderedMeshes) {
             const uniforms = packSubmissionUniforms(scene, mesh);
             const mainHash = hashFloats(uniforms);
-            const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|${this.shadowTexGen}`;
+            const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|${this.shadowTexGen}|${octaRes.key}`;
             let bindGroup = this.bindGroupPool.get(bindKey);
             if (!bindGroup) {
                 let uniformBuffer = this.uniformPool.get(`main:${mainHash}`);
@@ -5877,6 +6344,9 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                         binding: 6,
                         resource: { buffer: sharedPbrBuffer },
                     },
+                    { binding: 8, resource: { buffer: octaRes.cache } },
+                    { binding: 9, resource: { buffer: octaRes.params } },
+                    { binding: 10, resource: { buffer: octaRes.irr } },
                 ]);
                 this.bindGroupPool.set(bindKey, bindGroup);
             }
@@ -6025,7 +6495,12 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 triangles += 2;
             }
         }
-        return { encoder, triangles: triangles + shadowTriangles, plan };
+        return {
+            encoder,
+            triangles: triangles + shadowTriangles,
+            plan,
+            octa: octaRes.stats,
+        };
     }
     render(scene) {
         this.lastScene = scene;
@@ -6089,7 +6564,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                 this.lastError = String(e instanceof Error ? e.message : e);
             }
         }
-        const { encoder, triangles, plan } = this.draw(scene, presentTarget ?? this.frameTex);
+        const { encoder, triangles, plan, octa } = this.draw(scene, presentTarget ?? this.frameTex);
         // Capture validation errors without overlapping scopes: push/pop
         // are fire-and-forget, and a second push while a previous pop is
         // still pending makes Dawn report "Instance dropped in
@@ -6130,6 +6605,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                     ? plan.casters.reduce((a, m) => a + m.geometry.indices.length / 3, 0) * 6
                     : 0),
             presented: presentTarget !== null,
+            octa,
         };
     }
     async sample() {

@@ -1030,6 +1030,8 @@ void main() {
       mainDrawCalls: scene.meshes.length,
       mainTriangles: triangles,
       presented: true,
+      // #416: no compute lane on WebGL2 — octa unavailable, not faked.
+      octa: { dispatches: 0, workgroups: 0, probes: 0, rays: 0, cacheBytes: 0 },
     };
   }
 

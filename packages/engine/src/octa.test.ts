@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildOctahedralRayResults,
   OCTA_BINS,
+  OCTA_GPU_BINS,
+  OCTA_GPU_MAX_PROBES,
+  OCTA_GPU_RES,
+  OCTA_MAX_BYTES,
   OCTA_MAX_PROBES,
   OCTA_RAY_RESULT_FLOATS,
   OCTA_RAYS_PER_PROBE,
@@ -11,11 +15,15 @@ import {
   OctahedralUpdatePlanner,
   octaCacheBytes,
   octaChebyshevWeight,
+  octaGpuCacheBytes,
+  octaGpuProbeUpdateWgsl,
   octahedralBin,
   octahedralBudgetReport,
   octahedralComputeDispatch,
   octahedralProbeUpdateWgsl,
   octaWithinBudget,
+  packOctaGpuBoxes,
+  packOctaGpuParams,
   reduceOctahedralRayResults,
   retraceOctahedralProbe,
   updateOctahedralBatch,
@@ -417,8 +425,8 @@ describe("#318 GPU compute probe update (slice 5)", () => {
     expect(src).toContain("let idx = gid.x * params.raysPerProbe + r;");
     expect(src).not.toContain("let probe = gid.x;");
     // CPU fold parity: px<0?-1:1, not sign() (0 at zero).
-    expect(src).toContain("u = (1.0 - abs(py)) * (px < 0.0 ? -1.0 : 1.0);");
-    expect(src).toContain("v = (1.0 - abs(px)) * (py < 0.0 ? -1.0 : 1.0);");
+    expect(src).toContain("u = (1.0 - abs(py)) * select(1.0, -1.0, px < 0.0);");
+    expect(src).toContain("v = (1.0 - abs(px)) * select(1.0, -1.0, py < 0.0);");
     expect(src).not.toContain("sign(px)");
     expect(src).not.toContain("sign(py)");
   });
@@ -600,5 +608,64 @@ describe("#362 octahedral hit-shading (first vertical slice)", () => {
         hitShading: () => ({ albedo: [Number.NaN, 0, 0] as const }),
       }),
     ).toThrow(/hitShading/);
+  });
+});
+
+describe("#416 octa GPU dispatch (RES 8, analytic boxes, hit shading)", () => {
+  it("GPU form is RES 8 and probe cap keeps cache in 8 MiB", () => {
+    expect(OCTA_GPU_RES).toBe(8);
+    expect(OCTA_GPU_BINS).toBe(64);
+    expect(octaGpuCacheBytes(OCTA_GPU_MAX_PROBES)).toBeLessThanOrEqual(
+      OCTA_MAX_BYTES,
+    );
+    expect(octaGpuCacheBytes(OCTA_GPU_MAX_PROBES + 1)).toBeGreaterThan(
+      OCTA_MAX_BYTES,
+    );
+    expect(octaGpuCacheBytes(384)).toBe(384 * 64 * 5 * 4);
+  });
+
+  it("packs boxes and params in the shader layout", () => {
+    const boxes = packOctaGpuBoxes([
+      { min: [-2, 0, -2], max: [-1.9, 3, 2], albedo: [0.75, 0.06, 0.06] },
+    ]);
+    expect(boxes.length).toBe(16);
+    expect([...boxes.slice(0, 3)]).toEqual([-2, 0, -2]);
+    expect([...boxes.slice(8, 11)]).toEqual([
+      expect.closeTo(0.75),
+      expect.closeTo(0.06),
+      expect.closeTo(0.06),
+    ]);
+    expect(() =>
+      packOctaGpuBoxes([{ min: [0, 0, 0], max: [0, 1, 1], albedo: [1, 1, 1] }]),
+    ).toThrow(/max must exceed min/);
+    const params = packOctaGpuParams({
+      origin: [-1.75, 0.25, -1.75],
+      spacing: [0.5, 0.5, 0.5],
+      dims: [8, 6, 8],
+      probeCount: 384,
+      lightPosition: [0, 2.55, 0.6],
+      lightColor: [1, 1, 1],
+      lightIntensity: 1.05,
+      sky: [0.02, 0.03, 0.05],
+      intensity: 1.4,
+      rays: 128,
+      maxDist: 12,
+      boxCount: 8,
+    });
+    expect(params.length).toBe(28);
+    expect(params[3]).toBeCloseTo(1.4); // origin.w intensity
+    expect(params[7]).toBe(384); // spacing.w probeCount
+    expect(params[11]).toBe(128); // dims.w rays
+    expect(params[23]).toBe(8); // sky.w boxCount
+  });
+
+  it("WGSL traces boxes and shades hits by albedo in-shader", () => {
+    const src = octaGpuProbeUpdateWgsl();
+    expect(src).toContain("@compute");
+    expect(src).toContain("fn octaGpuProbeUpdateMain");
+    expect(src).toContain("boxes[bi]");
+    expect(src).toContain("bestAlbedo * octa.lightColor.xyz");
+    expect(src).toContain("array<u32, 64>");
+    expect(src).not.toContain("RayResult");
   });
 });

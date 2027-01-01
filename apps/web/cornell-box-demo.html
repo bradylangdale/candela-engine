@@ -22,6 +22,10 @@
      pixels, __candelaCornellSetLight(x,y,z) pins the light and
      __candelaCornellSetAnimate(bool) toggles the orbit for the
      headless check.
+     Octa cache (#416): ?octa=1 / toggle dispatches the WebGPU
+     compute probe update (RES 8, analytic boxes, hit shading);
+     WebGL2 reports it unavailable. Proof:
+     scripts/octa-dispatch-check.mjs.
      Headless proof: scripts/cornell-box-check.mjs -->
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -56,6 +60,7 @@ used to leak through (#250). Drag the scene to orbit the camera.</p>
 <div class="controls">
 <button id="gi-toggle" type="button" aria-pressed="true">GI on</button>
 <button id="shadow-toggle" type="button" aria-pressed="true">Shadows on</button>
+<button id="octa-toggle" type="button" aria-pressed="false">Octa cache off</button>
 <button id="animate-toggle" type="button" aria-pressed="true">Light orbiting</button>
 </div>
 <div class="controls" id="color-presets" aria-label="Light colour">
@@ -86,6 +91,8 @@ const out = document.querySelector('#out');
 const readoutEl = document.querySelector('#readout');
 const canvas = document.querySelector('#scene');
 const params = new URLSearchParams(location.search);
+if (params.has('w')) canvas.width = Math.max(64, Number(params.get('w')) || 960);
+if (params.has('h')) canvas.height = Math.max(64, Number(params.get('h')) || 720);
 const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
 
 // Scene definition shared by the GI capture (boxes) and the render
@@ -105,7 +112,8 @@ const BOXES = [
     emissive: [1.6, 1.6, 1.6] },
 ];
 const settings = {
-  giOn: true, shadowsOn: params.get('shadows') !== '0',
+  giOn: params.get('gi') !== '0', shadowsOn: params.get('shadows') !== '0',
+  octaOn: params.get('octa') === '1',
   giIntensity: 1, lightIntensity: 1.05,
   animate: params.get('animate') !== '0',
   lightColor: [1, 1, 1],
@@ -137,6 +145,26 @@ const giSubmission = {
   origin: grid.origin, spacing: grid.spacing, dims: grid.dims,
   coefficients: grid.coefficients, visibility: grid.visibility,
   version: grid.version, intensity: 1,
+};
+
+// Octahedral cache (#416): same probe grid, analytic BOXES,
+// compute-dispatched on WebGPU; unavailable on WebGL2 (stated in
+// readout, never CPU-faked). ?octaAlbedo=0 zeroes hit albedo for
+// the negative-control leg (bleed must collapse).
+const octaBoxes = BOXES.map((b) => ({
+  min: b.min, max: b.max,
+  albedo: params.get('octaAlbedo') === '0' ? [0, 0, 0] : b.albedo,
+  emissive: b.emissive ?? [0, 0, 0],
+}));
+const octaSubmission = {
+  // Coarser than the SH2 grid: nearest-probe sampling, 48 probes
+  // x 128 rays dispatched per frame.
+  origin: [-1.5, 0.5, -1.5], spacing: [1, 1, 1], dims: [4, 3, 4],
+  boxes: octaBoxes,
+  light: { position: settings.lightPosition,
+    color: settings.lightColor, intensity: settings.lightIntensity },
+  sky: [0.02, 0.03, 0.05], intensity: 0, rays: 128, maxDist: 12,
+  version: 1,
 };
 
 // White vertex colours so mesh colour = albedo exactly.
@@ -199,9 +227,18 @@ function floorTint(x) {
     .map((v) => +v.toFixed(3));
 }
 let frameMs = 0;
+let octaDispatchTotal = 0;
+let frameCount = 0;
 function publish(renderer, stats) {
   const state = {
     lane: renderer.backend, giOn: settings.giOn,
+    octaOn: settings.octaOn,
+    octaAvailable: renderer.backend === 'webgpu',
+    octaDispatches: octaDispatchTotal,
+    octaWorkgroups: stats?.octa?.workgroups ?? 0,
+    octaProbes: stats?.octa?.probes ?? 0,
+    octaRays: stats?.octa?.rays ?? 0,
+    octaCacheBytes: stats?.octa?.cacheBytes ?? 0,
     shadowsOn: settings.shadowsOn,
     giIntensity: settings.giIntensity,
     lightIntensity: settings.lightIntensity,
@@ -214,7 +251,7 @@ function publish(renderer, stats) {
     frameMs: +frameMs.toFixed(2),
     probesUpdated: gi.stats.probesUpdated,
     probeCount: gi.stats.probeCount, bounces: grid.bounces,
-    version: grid.version,
+    version: grid.version, frames: frameCount,
     floorNearRed: floorTint(-1.7), floorCentre: floorTint(0),
     floorNearGreen: floorTint(1.7),
     drawCalls: stats?.drawCalls ?? null,
@@ -231,6 +268,12 @@ function publish(renderer, stats) {
     `frame ${state.frameMs} ms · GI relight ${state.giUpdateMs} ms ` +
     `(${state.probesUpdated}/${state.probeCount} probes, capture ` +
     `${state.captureMs} ms once)\n` +
+    `octa ${state.octaAvailable
+      ? (settings.octaOn
+        ? `on (dispatch ${state.octaDispatches}, ${state.octaProbes} probes, ` +
+          `${state.octaRays} rays, ${state.octaCacheBytes} B cache)`
+        : 'off')
+      : 'unavailable on WebGL2 (WebGPU compute only)'}\n` +
     `floor irradiance near red ${JSON.stringify(state.floorNearRed)}` +
     ` centre ${JSON.stringify(state.floorCentre)}` +
     ` near green ${JSON.stringify(state.floorNearGreen)}`;
@@ -260,6 +303,12 @@ try {
     const t = document.querySelector('#shadow-toggle');
     t.setAttribute('aria-pressed', String(settings.shadowsOn));
     t.textContent = settings.shadowsOn ? 'Shadows on' : 'Shadows off';
+  };
+  window.__candelaCornellSetOcta = (on) => {
+    settings.octaOn = !!on;
+    const t = document.querySelector('#octa-toggle');
+    t.setAttribute('aria-pressed', String(settings.octaOn));
+    t.textContent = settings.octaOn ? 'Octa cache on' : 'Octa cache off';
   };
   window.__candelaCornellSetAnimate = (on) => {
     settings.animate = !!on;
@@ -306,9 +355,14 @@ try {
         settings.lightPosition[1].toFixed(2);
     }
     // Relight GI under the current light: no debounce, no re-bake.
-    gi.setLights([{ position: settings.lightPosition,
-      color: settings.lightColor, intensity: settings.lightIntensity }]);
-    gi.update(dt);
+    if (settings.giOn) {
+      gi.setLights([{ position: settings.lightPosition,
+        color: settings.lightColor, intensity: settings.lightIntensity }]);
+      gi.update(dt);
+    }
+    octaSubmission.light = { position: settings.lightPosition,
+      color: settings.lightColor, intensity: settings.lightIntensity };
+    octaSubmission.intensity = settings.octaOn ? 1.4 : 0;
     giSubmission.version = grid.version;
     giSubmission.intensity = settings.giOn ? settings.giIntensity : 0;
     lightMarker.model = multiply(
@@ -327,7 +381,10 @@ try {
               near: 0.05, far: 12 }
           : false },
       gi: giSubmission,
+      octa: octaSubmission,
     });
+    octaDispatchTotal += stats.octa?.dispatches ?? 0;
+    frameCount++;
     frameMs = frameMs * 0.9 + (performance.now() - frameStart) * 0.1;
     publish(renderer, stats);
     requestAnimationFrame(render);
@@ -338,6 +395,15 @@ try {
   if (!settings.shadowsOn) window.__candelaCornellSetShadows(false);
   shadowToggle.addEventListener('click', () =>
     window.__candelaCornellSetShadows(!settings.shadowsOn));
+  const octaToggle = document.querySelector('#octa-toggle');
+  if (settings.octaOn) window.__candelaCornellSetOcta(true);
+  if (!settings.giOn) {
+    const gt = document.querySelector('#gi-toggle');
+    gt.setAttribute('aria-pressed', 'false');
+    gt.textContent = 'GI off';
+  }
+  octaToggle.addEventListener('click', () =>
+    window.__candelaCornellSetOcta(!settings.octaOn));
   const toggle = document.querySelector('#gi-toggle');
   toggle.addEventListener('click', () => {
     settings.giOn = !settings.giOn;
