@@ -10,6 +10,7 @@ import {
   buildDag,
   buildDagSimplified,
   buildPagedAsset,
+  buildPagedAssetFromGltf,
   cutLeaves,
   type DagNode,
   dagRoots,
@@ -29,7 +30,6 @@ import {
   selectCut,
   simplifyMeshlet,
   validateDag,
-  buildPagedAssetFromGltf,
 } from "./meshlets";
 
 /** Flat XY grid of quads (two tris each), normals +Z. */
@@ -1103,12 +1103,8 @@ function quadGltf(): string {
     return buf;
   };
   const quadVerts: Float32Array[] = [
-    new Float32Array([
-      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
-    ]),
-    new Float32Array([
-      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
-    ]),
+    new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
+    new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
   ];
   const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
   // Layout: [posA 48B][idxA 12B][posB 48B][idxB 12B]
@@ -1123,20 +1119,13 @@ function quadGltf(): string {
     asset: { version: "2.0" },
     scene: 0,
     scenes: [{ nodes: [0, 1] }],
-    nodes: [
-      { mesh: 0 },
-      { mesh: 1, translation: [10, 0, 0] },
-    ],
+    nodes: [{ mesh: 0 }, { mesh: 1, translation: [10, 0, 0] }],
     meshes: [
       {
-        primitives: [
-          { attributes: { POSITION: 0 }, indices: 1, material: 0 },
-        ],
+        primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: 0 }],
       },
       {
-        primitives: [
-          { attributes: { POSITION: 2 }, indices: 3 },
-        ],
+        primitives: [{ attributes: { POSITION: 2 }, indices: 3 }],
       },
     ],
     materials: [{ name: "brick" }],
@@ -1176,9 +1165,7 @@ describe("buildPagedAssetFromGltf", () => {
     ]);
     // World bake: the translated primitive's decoded meshlet bounds
     // sit at x in [10, 11] (quantization error <= step/2).
-    const translated = asset.meshlets.find(
-      (m) => m.materialId === "mat:1:0",
-    )!;
+    const translated = asset.meshlets.find((m) => m.materialId === "mat:1:0")!;
     const decoded = decodeQuantizedAabb(
       translated.bounds,
       asset.header.origin,

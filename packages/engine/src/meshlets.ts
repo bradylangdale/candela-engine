@@ -23,13 +23,8 @@ import {
   type Frustum,
   frustumIntersectsSphere,
 } from "./bounds";
-import {
-  type Vec3,
-  transformPoint,
-  vec3Length,
-  vec3Normalize,
-} from "./math";
 import { importGltfScene } from "./gltf";
+import { transformPoint, type Vec3, vec3Length, vec3Normalize } from "./math";
 
 /** One triangle's worth of geometry, indexed into shared positions. */
 export interface TriangleGroup {
@@ -1587,8 +1582,7 @@ export function buildPagedAssetFromGltf(
       distribution: {
         minTriangles: Math.min(...counts),
         maxTriangles: Math.max(...counts),
-        meanTriangles:
-          counts.reduce((a, b) => a + b, 0) / counts.length,
+        meanTriangles: counts.reduce((a, b) => a + b, 0) / counts.length,
         atCap: counts.filter((c) => c === cap).length,
       },
       perMaterialTriangles,
