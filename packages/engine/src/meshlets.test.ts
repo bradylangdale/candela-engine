@@ -1439,17 +1439,23 @@ describe("cutIndexLists", () => {
     const meshlets = partitionMeshlets(positions, groups, { maxTriangles: 4 });
     const nodes = buildDag(meshlets);
     const cut = selectCut(nodes, frustumFor(10), {
-      cameraPosition: [0, 0, 10], fovY, viewportHeight: 480, errorThresholdPx: 0,
+      cameraPosition: [0, 0, 10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 0,
     });
     const lists = cutIndexLists(nodes, cut, meshlets, groups);
     expect(lists).toHaveLength(1);
     expect(lists[0]!.materialId).toBe("flat");
     expect(lists[0]!.indices.length).toBe(indices.length);
-    expect([...lists[0]!.indices].sort((a, b) => a - b)).toEqual([...indices].sort((a, b) => a - b));
+    expect([...lists[0]!.indices].sort((a, b) => a - b)).toEqual(
+      [...indices].sort((a, b) => a - b),
+    );
   });
 
   it("uses simplifiedIndices for internal cut nodes; proof onIndexLists match plan drawn", async () => {
-    const nx = 6, ny = 6;
+    const nx = 6,
+      ny = 6;
     const positions: [number, number, number][] = [];
     for (let y = 0; y <= ny; y++)
       for (let x = 0; x <= nx; x++)
@@ -1463,12 +1469,17 @@ describe("cutIndexLists", () => {
       }
     const groups = [{ materialId: "flat", indices }];
     const proof = await clusterToggleProof(positions, groups, frustumFor(10), {
-      cameraPosition: [0, 0, 10], fovY, viewportHeight: 480,
-      errorThresholdPx: 1e9, maxTriangles: 4,
+      cameraPosition: [0, 0, 10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+      maxTriangles: 4,
       simplify: { targetRatio: 0.5, targetError: 0.1 },
     });
     expect(proof.onIndexLists).toHaveLength(1);
-    expect(proof.onIndexLists[0]!.indices.length / 3).toBe(proof.on.webgl2.drawnTriangles);
+    expect(proof.onIndexLists[0]!.indices.length / 3).toBe(
+      proof.on.webgl2.drawnTriangles,
+    );
     expect(proof.onIndexLists[0]!.indices.length).toBeLessThan(indices.length);
     // Every index is a valid position index and every triple is a real
     // simplified subset (no index invented outside the source buffer).
@@ -1481,8 +1492,20 @@ describe("cutIndexLists", () => {
     const groups = [{ materialId: "flat", indices }];
     const meshlets = partitionMeshlets(positions, groups, { maxTriangles: 4 });
     const nodes = buildDag(meshlets);
-    const bogus: DagNode = { id: "nope", materialId: "flat", children: [], meshletId: null, bounds: { min: [0, 0, 0], max: [0, 0, 0] }, sphere: { center: [0, 0, 0], radius: 0 }, error: 0 };
-    expect(() => cutIndexLists(nodes, [bogus], meshlets, groups)).toThrow(/cut node/);
-    expect(() => cutIndexLists(nodes, [], meshlets, [groups[0]!, groups[0]!])).toThrow(/duplicate materialId/);
+    const bogus: DagNode = {
+      id: "nope",
+      materialId: "flat",
+      children: [],
+      meshletId: null,
+      bounds: { min: [0, 0, 0], max: [0, 0, 0] },
+      sphere: { center: [0, 0, 0], radius: 0 },
+      error: 0,
+    };
+    expect(() => cutIndexLists(nodes, [bogus], meshlets, groups)).toThrow(
+      /cut node/,
+    );
+    expect(() =>
+      cutIndexLists(nodes, [], meshlets, [groups[0]!, groups[0]!]),
+    ).toThrow(/duplicate materialId/);
   });
 });

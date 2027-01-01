@@ -604,7 +604,9 @@ export function cutIndexLists(
       for (const childId of node.children) {
         const child = byId.get(childId);
         if (!child)
-          throw new Error(`cutIndexLists: child ${childId} of node ${node.id} not in nodes`);
+          throw new Error(
+            `cutIndexLists: child ${childId} of node ${node.id} not in nodes`,
+          );
         leafIds.push(...collect(child));
       }
       return leafIds;
@@ -635,15 +637,25 @@ export function cutIndexLists(
       seenLeaves.add(leafId);
       const meshlet = meshletById.get(leafId);
       if (!meshlet)
-        throw new Error(`cutIndexLists: leaf meshlet ${leafId} not in meshlets`);
+        throw new Error(
+          `cutIndexLists: leaf meshlet ${leafId} not in meshlets`,
+        );
       const group = groupByMaterial.get(meshlet.materialId);
       if (!group)
-        throw new Error(`cutIndexLists: group ${meshlet.materialId} not in groups`);
+        throw new Error(
+          `cutIndexLists: group ${meshlet.materialId} not in groups`,
+        );
       const first = meshlet.triStart * 3;
-      append(meshlet.materialId, group.indices.slice(first, first + meshlet.triCount * 3));
+      append(
+        meshlet.materialId,
+        group.indices.slice(first, first + meshlet.triCount * 3),
+      );
     }
   }
-  return [...outByMaterial.entries()].map(([materialId, indices]) => ({ materialId, indices }));
+  return [...outByMaterial.entries()].map(([materialId, indices]) => ({
+    materialId,
+    indices,
+  }));
 }
 
 /** One drawable index range: `count` indices starting at index offset `first`. */
