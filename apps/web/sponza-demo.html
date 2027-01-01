@@ -322,7 +322,7 @@ async function main() {
       cutDrawn += list.indices.length / 3;
     }
     clusterCutMeshes = cutMeshes;
-    window.__sponzaClusterCut = { meshes: cutMeshes.length, drawnTriangles: cutDrawn, sourceTriangles: cutProof.sourceTriangles, onDrawn: cutProof.onDrawn, tangentsPerVertex: worldTangents.length / Math.max(positions.length, 1), cutMeshesWithTangents: cutMeshes.filter((m) => m.geometry.tangents?.length === positions.length * 4).length };
+    window.__sponzaClusterCut = { meshes: cutMeshes.length, drawnTriangles: cutDrawn, sourceTriangles: cutProof.sourceTriangles, onDrawn: cutProof.onDrawn, tangentsPerVertex: worldTangents.length / Math.max(positions.length, 1), cutMeshesWithTangents: cutMeshes.filter((m) => m.geometry.tangents?.length === positions.length * 4).length, uvPerVertex: worldUvs.length / Math.max(positions.length, 1), cutMeshesWithUvs: cutMeshes.filter((m) => m.geometry.uvs?.length === positions.length * 2).length };
     log(`CLUSTER_SUBMISSION: ${JSON.stringify(window.__sponzaClusterCut)}`);
     };
     await applyClusterCut(proof);

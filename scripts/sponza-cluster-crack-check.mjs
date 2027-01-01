@@ -12,8 +12,9 @@
 // attributable to the cut.
 //   node scripts/sponza-cluster-crack-check.mjs [--profile webgl2|webgpu-vulkan]
 //       [--out crack.json] [--evidence evidence/sponza-cluster-crack]
-//   Exit 0 iff both views diff below the gate, the control holds, and
-//   the camera-move re-cut changed the drawn count.
+//   Exit 0 iff both views diff below the gate, the control holds, the
+//   camera-move re-cut changed the drawn count, and the cut carries
+//   vec4 tangents + uv per vertex on every cut mesh (#428/#433).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -143,7 +144,15 @@ try {
   // triangles within the 2px error bound — shading diffs, not holes);
   // OFF control below 0.5% proves the diff is the cut, not animation;
   // the doorway re-cut must have changed the drawn count (#404).
+  // #428/#433: the cut must carry vec4 tangents and uv per vertex —
+  // every cut mesh, not just the first — so normal mapping on the cut
+  // path uses real TBN and UVs survive the cut (previously published
+  // in __sponzaClusterCut but asserted by no check).
   record.ok = errors.length === 0 && record.cut?.meshes > 0 && record.recut?.changed === true &&
+    Math.abs((record.cut?.tangentsPerVertex ?? -1) - 4) < 1e-9 &&
+    record.cut?.cutMeshesWithTangents > 0 && record.cut?.cutMeshesWithTangents === record.cut?.meshes &&
+    Math.abs((record.cut?.uvPerVertex ?? -1) - 2) < 1e-9 &&
+    record.cut?.cutMeshesWithUvs > 0 && record.cut?.cutMeshesWithUvs === record.cut?.meshes &&
     views.default.onVsOff < 0.02 && views.door.onVsOff < 0.02 &&
     views.default.offControl < 0.005;
 } catch (e) {
