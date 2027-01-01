@@ -38,7 +38,6 @@ export const ALLOWLIST = {
   sdf: { parent: '#316', reason: '#362 island: mesh SDF bake/query, no triangle-bake/bundle consumer yet' },
   shaders: { parent: '#41', reason: 'PBR shader pair consumed by renderer (allowlisted) and tests' },
   'smoke-demo': { parent: '#46', reason: 'M1-8 smoke scene consumed only via index re-export/tests' },
-  ssgi: { parent: '#315', reason: '#362 island: SSGI detail layer, no SubmissionScene/bundle consumer on m7-dev yet' },
 };
 
 export function discoverModules(srcDir = join(root, 'packages', 'engine', 'src')) {
