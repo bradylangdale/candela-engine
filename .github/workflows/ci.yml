@@ -23,7 +23,7 @@ jobs:
       # the manual MIGRATED list. #253: all three unit files in one
       # step (whichever of #245/#247 landed second was to add both —
       # verified, not assumed).
-      - run: node --test scripts/harness.test.mjs scripts/demo-engine-gate.test.mjs scripts/static-demo-check.test.mjs scripts/build-engine-web.test.mjs
+      - run: node --test scripts/harness.test.mjs scripts/demo-engine-gate.test.mjs scripts/island-gate.test.mjs scripts/static-demo-check.test.mjs scripts/build-engine-web.test.mjs
       # #253: report-only coverage, no threshold — coverage never gates.
       - run: pnpm coverage
       # #204: generated engine artifact must stay in sync with
@@ -39,6 +39,7 @@ jobs:
       - run: python3 scripts/build-m5-demo.py --check
       - run: node scripts/build-vendor.mjs --check
       - run: node scripts/demo-engine-gate.mjs
+      - run: node scripts/island-gate.mjs
 
   harness:
     runs-on: ubuntu-latest
