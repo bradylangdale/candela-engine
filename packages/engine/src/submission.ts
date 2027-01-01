@@ -575,9 +575,7 @@ export function shadowPlan(
 /** Shadow depth draw calls for a plan: every caster is drawn once
  *  per cube face / cascade layer (6). #364: the stats used to add
  *  a flat 6 regardless of caster count, undercounting by ~7x. */
-export function shadowDrawCalls(
-  plan: ReturnType<typeof shadowPlan>,
-): number {
+export function shadowDrawCalls(plan: ReturnType<typeof shadowPlan>): number {
   return plan ? plan.casters.length * 6 : 0;
 }
 
