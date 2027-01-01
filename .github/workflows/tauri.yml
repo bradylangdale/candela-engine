@@ -10,7 +10,6 @@ on:
       - 'apps/desktop/**'
       - 'apps/web/demo.html'
       - 'apps/web/m4-demo.html'
-      - 'apps/web/shared.js'
       - 'scripts/tauri-check.mjs'
       - 'scripts/harness.mjs'
       - 'scripts/stage-tauri-dist.mjs'
