@@ -182,6 +182,17 @@ async function main() {
     skyRadiance: { horizon: [2.0, 2.2, 2.4], zenith: [1.2, 1.4, 1.6] },
   });
   const captureMs = Math.round(performance.now() - tCap);
+  // Stable submission object (#368, Cornell pattern): the renderer
+  // caches the GI texture by object identity (WeakMap keyed on the
+  // gi object, re-uploaded when `version` changes). Recreating the
+  // object per buildScene() defeated the cache and allocated a new
+  // rgba32float texture per frame. Reference the grid arrays directly
+  // and update version/intensity in place.
+  const giSubmission = {
+    origin: gi.grid.origin, spacing: gi.grid.spacing, dims: gi.grid.dims,
+    coefficients: gi.grid.coefficients, visibility: gi.grid.visibility,
+    version: gi.grid.version, intensity: 1.5,
+  };
   stage('renderer init', 85);
   const renderer = await createEngineRenderer(canvas, { api: api === 'auto' ? undefined : api, deferPresentUntilSample: true });
   laneEl.textContent = `Lane: ${renderer.backend} — merged shading, GI ${document.querySelector('#giToggle').checked ? 'on' : 'off'}`;
@@ -287,9 +298,10 @@ async function main() {
     gi.setLights([{ position: [lightState.x, lightState.y, lightState.z], color: lightState.color, intensity: lightState.intensity }]);
     const giStats = gi.update(1 / 60);
     lastGiMs = giStats?.updateMs ?? null;
-    const giSub = { origin: gi.grid.origin, spacing: gi.grid.spacing, dims: gi.grid.dims,
-                    coefficients: gi.grid.coefficients, visibility: gi.grid.visibility,
-                    version: gi.grid.version, intensity: giOn ? 1.5 : 0 };
+    // Stable giSubmission: version/intensity in place only (#368);
+    // identity is the cache key, so never reallocate this object.
+    giSubmission.version = gi.grid.version;
+    giSubmission.intensity = giOn ? 1.5 : 0;
     const dynamic = [];
     for (const id of crates) {
       const st = world.getBodyState(id);
@@ -317,7 +329,7 @@ async function main() {
             radius: GTAO_RADIUS, bias: GTAO_BIAS, intensity: GTAO_INTENSITY,
             multiBounce: params.get('bounce') === '1',
             halfRes: params.get('halfres') === '1' } } : {}),
-      gi: giSub,
+      gi: giSubmission,
       _giStats: giStats,
     };
   }
