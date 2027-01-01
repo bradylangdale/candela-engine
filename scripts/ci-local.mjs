@@ -197,6 +197,42 @@ const GROUPS = [
     ],
   },
   {
+    name: 'self-serve-merged',
+    workflow: 'ci.yml',
+    browser: true,
+    steps: [
+      ['node', ['scripts/merged-check.mjs', '--out', 'ci-local-out/merged-check.json']],
+      [
+        'node',
+        [
+          'scripts/merged-check.mjs',
+          '--profile',
+          'webgpu-vulkan',
+          '--out',
+          'ci-local-out/merged-check-webgpu.json',
+        ],
+      ],
+    ],
+  },
+  {
+    name: 'self-serve-texture',
+    workflow: 'ci.yml',
+    browser: true,
+    steps: [
+      ['node', ['scripts/texture-check.mjs', '--out', 'ci-local-out/texture-check.json']],
+      [
+        'node',
+        [
+          'scripts/texture-check.mjs',
+          '--profile',
+          'webgpu-vulkan',
+          '--out',
+          'ci-local-out/texture-check-webgpu.json',
+        ],
+      ],
+    ],
+  },
+  {
     name: 'self-serve-cornell',
     workflow: 'ci.yml',
     browser: true,
