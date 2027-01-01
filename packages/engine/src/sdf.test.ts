@@ -287,6 +287,27 @@ describe("thin-geometry leak", () => {
     expect(report.rows[2]!.traceDistance).toBeLessThan(1.6);
   });
 
+  it("reports the smallest half-extent as thickness for an x-thin plate", () => {
+    const plate: SDFInstance = {
+      name: "x-thin-plate",
+      box: { center: [0, 0, 0], halfExtents: [0.04, 1, 1] },
+      offset: [0, 0, 0],
+    };
+    const xRay = {
+      origin: [1.5, 0, 0] as const,
+      direction: [-1, 0, 0] as const,
+      maxDist: 4,
+    };
+    const report = measureThinGeometryLeak(plate, bounds2, [32, 64], xRay);
+    for (const row of report.rows) {
+      expect(row.thickness).toBeCloseTo(0.08, 10);
+    }
+    expect(report.rows.map((r) => r.detected)).toEqual([false, true]);
+    expect(report.rows[0]!.traceDistance).toBe(-1);
+    expect(report.rows[1]!.traceDistance).toBeGreaterThan(1.3);
+    expect(report.rows[1]!.traceDistance).toBeLessThan(1.6); // true surface at x=0.04 -> distance 1.46
+  });
+
   it("rejects empty and degenerate resolution lists", () => {
     const plate: SDFInstance = {
       name: "plate",

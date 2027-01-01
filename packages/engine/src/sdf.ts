@@ -724,7 +724,7 @@ export function measureThinGeometryLeak(
     rows.push({
       resolution,
       voxelSize: extent / resolution,
-      thickness: 2 * plate.box.halfExtents[1],
+      thickness: 2 * Math.min(...plate.box.halfExtents),
       detected: centreSample < 0,
       centreSample,
       traceDistance: trace.distance,
