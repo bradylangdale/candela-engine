@@ -8917,6 +8917,69 @@ export function meshletReport(meshlets, cap) {
         atCap,
     };
 }
+/**
+ * Streaming page counters (#401 slice (b)): chunk `meshlets` in build
+ * order into pages of at most `maxMeshletsPerPage` (the same chunking
+ * `buildPagedAsset` applies) and report, per page, how many of its
+ * meshlets a drawn set covers and how many triangles those cover.
+ * The counters are the day-one streaming evidence: a culled cut must
+ * touch fewer pages and draw fewer triangles than the full set, and
+ * every page is accounted for (untouched pages report zero, never
+ * omitted). Throws on an empty meshlet set, a duplicate or unknown
+ * covered id, or a non-positive-integer page size.
+ */
+export function pageDrawCounters(meshlets, coveredLeafIds, maxMeshletsPerPage = 32) {
+    if (meshlets.length === 0)
+        throw new Error("pageDrawCounters: need at least one meshlet");
+    if (!Number.isInteger(maxMeshletsPerPage) || maxMeshletsPerPage <= 0)
+        throw new RangeError(`pageDrawCounters: maxMeshletsPerPage must be a positive integer, got ${maxMeshletsPerPage}`);
+    const byId = new Map(meshlets.map((m) => [m.id, m]));
+    const covered = new Set();
+    for (const id of coveredLeafIds) {
+        if (covered.has(id))
+            throw new Error(`pageDrawCounters: duplicate covered meshlet ${id}`);
+        if (!byId.has(id))
+            throw new Error(`pageDrawCounters: covered meshlet ${id} not in meshlets`);
+        covered.add(id);
+    }
+    const pages = [];
+    let drawnMeshlets = 0;
+    let drawnTriangles = 0;
+    let sourceTriangles = 0;
+    for (let start = 0; start < meshlets.length; start += maxMeshletsPerPage) {
+        const slice = meshlets.slice(start, start + maxMeshletsPerPage);
+        let pageDrawnMeshlets = 0;
+        let pageDrawnTriangles = 0;
+        let pageTotal = 0;
+        for (const m of slice) {
+            pageTotal += m.triCount;
+            if (covered.has(m.id)) {
+                pageDrawnMeshlets += 1;
+                pageDrawnTriangles += m.triCount;
+            }
+        }
+        pages.push({
+            index: pages.length,
+            meshletCount: slice.length,
+            drawnMeshlets: pageDrawnMeshlets,
+            drawnTriangles: pageDrawnTriangles,
+            triangleTotal: pageTotal,
+            touched: pageDrawnMeshlets > 0,
+        });
+        drawnMeshlets += pageDrawnMeshlets;
+        drawnTriangles += pageDrawnTriangles;
+        sourceTriangles += pageTotal;
+    }
+    return {
+        pages,
+        pageCount: pages.length,
+        touchedPages: pages.filter((p) => p.touched).length,
+        drawnMeshlets,
+        drawnTriangles,
+        sourceTriangles,
+        meshletCount: meshlets.length,
+    };
+}
 function quantizeVec(v, origin, step) {
     return {
         x: Math.round((v[0] - origin[0]) / step),
@@ -9258,7 +9321,7 @@ export async function buildDagSimplified(positions, groups, meshlets, options = 
     }
     return out;
 }
-function laneProof(lane, plan, meshlets) {
+function laneProof(lane, plan, meshlets, multiDraw = false) {
     if (plan.batches.length === 0) {
         return {
             lane,
@@ -9269,7 +9332,9 @@ function laneProof(lane, plan, meshlets) {
             perMaterial: [],
         };
     }
-    const submissions = planDrawSubmissions(plan, meshlets, lane);
+    const submissions = planDrawSubmissions(plan, meshlets, lane, {
+        multiDraw: lane === "webgl2" && multiDraw,
+    });
     const report = drawSubmissionReport(submissions, plan);
     // drawnTriangles is plan-level: `planDrawSubmissions` still expands
     // leaf ranges for every batch (simplified index ranges have no
@@ -9309,7 +9374,7 @@ export async function clusterToggleProof(positions, groups, frustum, options) {
     const offPlan = planDrawBatches(nodes, leafNodes, meshlets);
     const cut = selectCut(nodes, frustum, options);
     const onPlan = planDrawBatches(nodes, cut, meshlets);
-    const onWebgl2 = laneProof("webgl2", onPlan, meshlets);
+    const onWebgl2 = laneProof("webgl2", onPlan, meshlets, options.multiDraw);
     const onWebgpu = laneProof("webgpu", onPlan, meshlets);
     if (onWebgl2.drawnTriangles !== onWebgpu.drawnTriangles)
         throw new Error(`clusterToggleProof: lane drawn mismatch ${onWebgl2.drawnTriangles} vs ${onWebgpu.drawnTriangles}`);
@@ -9319,7 +9384,7 @@ export async function clusterToggleProof(positions, groups, frustum, options) {
         sourceTriangles,
         leafCount: meshlets.length,
         off: {
-            webgl2: laneProof("webgl2", offPlan, meshlets),
+            webgl2: laneProof("webgl2", offPlan, meshlets, options.multiDraw),
             webgpu: laneProof("webgpu", offPlan, meshlets),
         },
         on: { webgl2: onWebgl2, webgpu: onWebgpu },
@@ -9328,6 +9393,8 @@ export async function clusterToggleProof(positions, groups, frustum, options) {
         emittedNodeCount: cut.length,
         maxEmittedError: cut.reduce((m, n) => Math.max(m, n.error), 0),
         coveredLeafCount: onPlan.coveredLeafCount,
+        onPageCounters: pageDrawCounters(meshlets, onPlan.batches.flatMap((b) => b.meshletIds), options.maxMeshletsPerPage),
+        offPageCounters: pageDrawCounters(meshlets, meshlets.map((m) => m.id), options.maxMeshletsPerPage),
         onIndexLists: cutIndexLists(nodes, cut, meshlets, groups),
     };
 }

@@ -26,6 +26,7 @@ import {
   GL_UNSIGNED_SHORT,
   meshletReport,
   parsePagedAsset,
+  pageDrawCounters,
   partitionMeshlets,
   planDrawBatches,
   planDrawSubmissions,
@@ -1507,5 +1508,149 @@ describe("cutIndexLists", () => {
     expect(() =>
       cutIndexLists(nodes, [], meshlets, [groups[0]!, groups[0]!]),
     ).toThrow(/duplicate materialId/);
+  });
+});
+
+describe("pageDrawCounters (#401 slice (b))", () => {
+  it("chunks meshlets into pages and counts only covered leaves", () => {
+    const { positions, indices } = gridMesh(6, 6); // 72 tris
+    const meshlets = partitionMeshlets(
+      positions,
+      [{ materialId: "flat", indices }],
+      { maxTriangles: 8 }, // 9 meshlets of 8 tris
+    );
+    expect(meshlets).toHaveLength(9);
+    const covered = [meshlets[0]!.id, meshlets[4]!.id]; // pages 0 and 1
+    const counters = pageDrawCounters(meshlets, covered, 4);
+    expect(counters.pageCount).toBe(3); // 4 + 4 + 1
+    expect(counters.meshletCount).toBe(9);
+    expect(counters.sourceTriangles).toBe(72);
+    expect(counters.drawnMeshlets).toBe(2);
+    expect(counters.drawnTriangles).toBe(16);
+    expect(counters.touchedPages).toBe(2);
+    expect(counters.pages[0]).toMatchObject({
+      index: 0,
+      meshletCount: 4,
+      drawnMeshlets: 1,
+      drawnTriangles: 8,
+      triangleTotal: 32,
+      touched: true,
+    });
+    expect(counters.pages[1]).toMatchObject({
+      index: 1,
+      meshletCount: 4,
+      drawnMeshlets: 1,
+      drawnTriangles: 8,
+      triangleTotal: 32,
+      touched: true,
+    });
+    expect(counters.pages[2]).toMatchObject({
+      index: 2,
+      meshletCount: 1,
+      drawnMeshlets: 0,
+      drawnTriangles: 0,
+      triangleTotal: 8,
+      touched: false,
+    });
+    // Default page size (32) puts the whole set on one page.
+    const all = pageDrawCounters(
+      meshlets,
+      meshlets.map((m) => m.id),
+    );
+    expect(all.pageCount).toBe(1);
+    expect(all.touchedPages).toBe(1);
+    expect(all.drawnTriangles).toBe(72);
+  });
+
+  it("rejects empty sets, duplicates, unknown ids, and bad page sizes", () => {
+    const { positions, indices } = gridMesh(2, 2);
+    const meshlets = partitionMeshlets(positions, [
+      { materialId: "flat", indices },
+    ]);
+    expect(() => pageDrawCounters([], [])).toThrow(/at least one meshlet/);
+    expect(() =>
+      pageDrawCounters(meshlets, [meshlets[0]!.id, meshlets[0]!.id]),
+    ).toThrow(/duplicate/);
+    expect(() => pageDrawCounters(meshlets, ["m-ghost"])).toThrow(/not in/);
+    expect(() => pageDrawCounters(meshlets, [], 0)).toThrow(RangeError);
+    expect(() => pageDrawCounters(meshlets, [], 1.5)).toThrow(RangeError);
+  });
+});
+
+describe("clusterToggleProof page counters + multi-draw (#401 slice (b))", () => {
+  const fovY = Math.PI / 3;
+  function frustumFor(cameraZ: number) {
+    const view = mat4Translation([0, 0, -cameraZ]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    return frustumFromMatrix(mat4Multiply(proj, view));
+  }
+  function bumpyGrid() {
+    const nx = 6,
+      ny = 6;
+    const positions: [number, number, number][] = [];
+    for (let y = 0; y <= ny; y++)
+      for (let x = 0; x <= nx; x++)
+        positions.push([x, y, 0.4 * Math.sin(x * 1.7) * Math.cos(y * 1.3)]);
+    const indices: number[] = [];
+    const idx = (x: number, y: number) => y * (nx + 1) + x;
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+        indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+      }
+    return { positions, groups: [{ materialId: "flat", indices }] };
+  }
+
+  it("reports off touching every page and on drawing fewer triangles", async () => {
+    const { positions, groups } = bumpyGrid();
+    const proof = await clusterToggleProof(positions, groups, frustumFor(10), {
+      cameraPosition: [0, 0, 10],
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 1e9,
+      maxTriangles: 4,
+      simplify: { targetRatio: 0.5, targetError: 0.1 },
+      maxMeshletsPerPage: 4,
+    });
+    expect(proof.offPageCounters.drawnTriangles).toBe(72);
+    expect(proof.offPageCounters.touchedPages).toBe(
+      proof.offPageCounters.pageCount,
+    );
+    expect(proof.offPageCounters.sourceTriangles).toBe(72);
+    // Counters measure leaf coverage, not simplified triangle counts:
+    // this coarse cut covers every leaf (72 leaf tris), while the lane
+    // drawn count drops via simplified ranges.
+    expect(proof.onPageCounters.drawnMeshlets).toBe(proof.leafCount);
+    expect(proof.onPageCounters.drawnTriangles).toBe(72);
+    expect(proof.on.webgl2.drawnTriangles).toBeLessThan(72);
+    expect(proof.onPageCounters.pages.length).toBe(
+      proof.offPageCounters.pageCount,
+    );
+  });
+
+  it("multiDraw collapses WebGL2 ranges without changing drawn", async () => {
+    const { positions, groups } = bumpyGrid();
+    const opts = {
+      cameraPosition: [0, 0, 10] as Vec3,
+      fovY,
+      viewportHeight: 480,
+      errorThresholdPx: 0, // fine cut: leaf ranges, gaps collapse counts
+      maxTriangles: 4,
+    };
+    const plain = await clusterToggleProof(positions, groups, frustumFor(10), opts);
+    const multi = await clusterToggleProof(positions, groups, frustumFor(10), {
+      ...opts,
+      multiDraw: true,
+    });
+    expect(multi.on.webgl2.drawnTriangles).toBe(plain.on.webgl2.drawnTriangles);
+    expect(multi.off.webgl2.drawnTriangles).toBe(plain.off.webgl2.drawnTriangles);
+    // Multi-draw: one call per batch (per-material), never more ranges
+    // than calls; without it each range is its own call.
+    expect(multi.on.webgl2.drawCalls).toBeLessThanOrEqual(
+      plain.on.webgl2.drawCalls,
+    );
+    expect(multi.on.webgl2.drawCalls).toBeGreaterThan(0);
+    // WebGPU is untouched by the WebGL2-only flag.
+    expect(multi.on.webgpu.drawCalls).toBe(plain.on.webgpu.drawCalls);
   });
 });
