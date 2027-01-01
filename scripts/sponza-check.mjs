@@ -46,14 +46,31 @@ const browser = await puppeteer.launch(launchOptions(profile, exe));
 try {
   const page = await browser.newPage();
   const errors = collectPageErrors(page);
-  await page.goto(`${base}/apps/web/sponza-demo.html?api=${profile === "webgpu-vulkan" ? "webgpu" : "webgl2"}`, {
-    waitUntil: "domcontentloaded", timeout: 30000,
+  const consoleErrors = [];
+  page.on("console", (m) => {
+    if (m.type() === "error") consoleErrors.push(m.text());
   });
+  const url = `${base}/apps/web/sponza-demo.html?api=${profile === "webgpu-vulkan" ? "webgpu" : "webgl2"}`;
   // CI (Chrome 159 / SwiftShader Vulkan) cold-start exceeds 180s twice
   // on both heads of #400; locally the report lands in ~100ms. 300s
-  // gives the runner headroom without changing any assertion.
-  await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 300000 });
-  const report = await page.evaluate(() => window.__sponzaReport ?? null);
+  // gives the runner headroom without changing any assertion. On a
+  // timeout the instance may have died before the report landed
+  // (WebGPU 142926f: "Waiting failed", pageerror empty) — reload
+  // once and wait again, same assertions, before giving up. The
+  // second timeout surfaces console errors so a hang is diagnosed
+  // instead of blind.
+  let report = null;
+  for (let attempt = 1; attempt <= 2 && report == null; attempt++) {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    try {
+      await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 300000 });
+      report = await page.evaluate(() => window.__sponzaReport ?? null);
+    } catch (e) {
+      record.errors.push(`attempt ${attempt}: ${String(e?.message ?? e)}`);
+      if (attempt === 2) record.errors.push(...consoleErrors);
+    }
+  }
+  if (report == null) throw new Error("no __sponzaReport after 2 attempts");
   record.report = report;
   record.errors.push(...errors);
   record.ok = report?.ok === true && report.lane !== "none" && errors.length === 0
