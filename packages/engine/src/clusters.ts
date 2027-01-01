@@ -542,3 +542,164 @@ export function clusterDemoLights(): PointLight[] {
   ];
   return ring.map((position) => ({ position, radius: 2.5 }));
 }
+
+/**
+ * Deterministic many-light scene for #418 scaling (16/64/256): view-space
+ * point lights spread across the frustum at depths 4–20, radii 1.5–3.
+ * Seeded LCG — same seed, same scene, every run. Light positions stay
+ * inside the DEFAULT_CLUSTER_GRID frustum wedge (near 0.1, far 100), so
+ * every light hits at least one cluster.
+ */
+export function manyLightScene(count: number, seed = 418): PointLight[] {
+  if (!Number.isInteger(count) || count <= 0) {
+    throw new RangeError(`count must be a positive integer, got ${count}`);
+  }
+  let state = seed >>> 0 || 1;
+  const next = (): number => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  const out: PointLight[] = [];
+  for (let i = 0; i < count; i++) {
+    out.push({
+      position: [
+        (next() * 2 - 1) * 4,
+        (next() * 2 - 1) * 3,
+        -(4 + next() * 16),
+      ],
+      radius: 1.5 + next() * 1.5,
+    });
+  }
+  return out;
+}
+
+/** Result of one cluster-assignment dispatch: the buffer set the WGSL
+ * passes write, plus the CPU-reference extras (`dropped`, `total`). */
+export interface ClusterDispatchResult {
+  grid: ClusterGrid;
+  /** Full-capacity indices buffer (clusterCount x cap), zero past `total`. */
+  indices: Uint32Array;
+  offsets: Uint32Array;
+  counts: Uint32Array;
+  /** Raw candidate counts before the per-cluster cap. */
+  rawCounts: Uint32Array;
+  /** Per-cluster number of lights dropped by the cap (never silent). */
+  dropped: Uint32Array;
+  /** Total indices written. */
+  total: number;
+}
+
+export interface ClusterDispatchOptions {
+  /** When false, no pass runs: buffers stay zeroed (negative control). */
+  dispatch?: boolean;
+}
+
+/**
+ * Execute the cluster-assignment dispatch in three passes over typed
+ * arrays sized by `clusterBufferSizes` — the JS mirror of the three
+ * WGSL entry points in `clusterAssignmentWgsl`, usable headless and
+ * as the CPU-side execution of the same buffer contract the WebGPU
+ * dispatch writes:
+ *
+ * 1. count — raw candidate count per cluster (sphere vs cluster AABB)
+ * 2. prefix — sequential prefix-sum of capped counts into offsets/counts
+ * 3. fill — nearest-first insertion into `indices[offsets[c] + slot]`,
+ *    strict `>` shift so ties keep the earlier light index (same order
+ *    as `assignLights`)
+ *
+ * Parity with `assignLights` (offsets/counts/indices/dropped) is
+ * asserted in tests; this function is the dispatch executor, not a
+ * second assignment algorithm.
+ */
+export function executeClusterAssignment(
+  lights: readonly PointLight[],
+  grid: ClusterGrid,
+  options: ClusterDispatchOptions = {},
+): ClusterDispatchResult {
+  validateClusterGrid(grid);
+  for (const [i, light] of lights.entries()) {
+    if (!Number.isFinite(light.radius) || light.radius < 0) {
+      throw new RangeError(`light ${i} radius must be finite and >= 0`);
+    }
+  }
+  const sizes = clusterBufferSizes(grid);
+  const indices = new Uint32Array(sizes.indices);
+  const offsets = new Uint32Array(sizes.offsets);
+  const counts = new Uint32Array(sizes.counts);
+  const rawCounts = new Uint32Array(sizes.rawCounts);
+  const dropped = new Uint32Array(sizes.offsets);
+  if (options.dispatch === false) {
+    return { grid, indices, offsets, counts, rawCounts, dropped, total: 0 };
+  }
+  const n = clusterCount(grid);
+  const boxes: { min: [number, number, number]; max: [number, number, number] }[] =
+    [];
+  for (let slice = 0; slice < grid.depthSlices; slice++) {
+    for (let y = 0; y < grid.clusterY; y++) {
+      for (let x = 0; x < grid.clusterX; x++) {
+        boxes.push(clusterAabb(grid, x, y, slice));
+      }
+    }
+  }
+  // Pass 1: count.
+  for (let c = 0; c < n; c++) {
+    const box = boxes[c]!;
+    let raw = 0;
+    for (const light of lights) {
+      if (sphereIntersectsAabb([light.position[0], light.position[1], light.position[2]], light.radius, box)) raw++;
+    }
+    rawCounts[c] = raw;
+  }
+  // Pass 2: prefix-sum of capped counts.
+  let running = 0;
+  for (let c = 0; c < n; c++) {
+    const capped = Math.min(rawCounts[c]!, grid.maxLightsPerCluster);
+    offsets[c] = running;
+    counts[c] = capped;
+    dropped[c] = rawCounts[c]! - capped;
+    running += capped;
+  }
+  // Pass 3: fill, nearest-first insertion per cluster.
+  for (let c = 0; c < n; c++) {
+    const box = boxes[c]!;
+    const centre: [number, number, number] = [
+      (box.min[0] + box.max[0]) / 2,
+      (box.min[1] + box.max[1]) / 2,
+      (box.min[2] + box.max[2]) / 2,
+    ];
+    const keptIdx: number[] = [];
+    const keptDist: number[] = [];
+    for (const [li, light] of lights.entries()) {
+      if (!sphereIntersectsAabb([light.position[0], light.position[1], light.position[2]], light.radius, box)) continue;
+      const dist = Math.hypot(
+        light.position[0] - centre[0],
+        light.position[1] - centre[1],
+        light.position[2] - centre[2],
+      );
+      if (keptIdx.length < grid.maxLightsPerCluster) {
+        let pos = keptIdx.length;
+        while (pos > 0 && keptDist[pos - 1]! > dist) {
+          keptDist[pos] = keptDist[pos - 1]!;
+          keptIdx[pos] = keptIdx[pos - 1]!;
+          pos -= 1;
+        }
+        keptDist[pos] = dist;
+        keptIdx[pos] = li;
+      } else if (dist < keptDist[keptIdx.length - 1]!) {
+        let pos = keptIdx.length - 1;
+        while (pos > 0 && keptDist[pos - 1]! > dist) {
+          keptDist[pos] = keptDist[pos - 1]!;
+          keptIdx[pos] = keptIdx[pos - 1]!;
+          pos -= 1;
+        }
+        keptDist[pos] = dist;
+        keptIdx[pos] = li;
+      }
+    }
+    const start = offsets[c]!;
+    for (const [slot, lightIndex] of keptIdx.entries()) {
+      indices[start + slot] = lightIndex;
+    }
+  }
+  return { grid, indices, offsets, counts, rawCounts, dropped, total: running };
+}
