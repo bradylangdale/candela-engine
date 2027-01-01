@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findResidualImports, findUnlistedImports } from './build-engine-web-lib.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const requireFromEngine = createRequire(join(root, 'packages/engine/package.json'));
@@ -33,6 +34,14 @@ const parts = [
 ];
 for (const rel of SOURCES) {
   const source = readFileSync(join(root, rel), 'utf8');
+  // #365 item 6: a bundled file importing a sibling not in SOURCES
+  // would survive the strip below and break the import-free artifact
+  // while --check still passed. Fail here, in both modes.
+  const unlisted = findUnlistedImports(source, SOURCES);
+  if (unlisted.length) {
+    console.error(`build-engine-web: ${rel} imports unlisted sibling(s): ${unlisted.join(', ')} — add to SOURCES or drop the import`);
+    process.exit(1);
+  }
   const { outputText, diagnostics } = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
     fileName: rel,
@@ -89,6 +98,16 @@ for (const rel of SOURCES) {
 // identical.
 const generated = parts.join('\n').replace(/\r\n/g, '\n');
 const target = join(root, 'apps/web/engine.js');
+
+// #365 item 6: the strip regex is double-quote-only; a surviving
+// import means a quote-style or unlisted sibling slipped through.
+// --check alone would pass against a committed file with the same
+// bad import, so gate the generated text itself, in both modes.
+const residual = findResidualImports(generated);
+if (residual.length) {
+  console.error(`build-engine-web: generated engine.js has residual import(s):\n${residual.join('\n')}`);
+  process.exit(1);
+}
 
 if (process.argv.includes('--check')) {
   const current = existsSync(target) ? readFileSync(target, 'utf8').replace(/\r\n/g, '\n') : '';
