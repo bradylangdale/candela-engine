@@ -299,49 +299,6 @@ if (!hasFlag('webgpu-presented-only')) {
     await page.click('#shadow-toggle');
     await waitFrames(2);
 
-    // Leg 6 (#414): SSGI fragment pass. Baseline SSGI off, then
-    // steps=0 (march disabled — negative control: tint must stay
-    // at baseline), then SSGI on: red/green floor tint must rise
-    // by a bounded amount (lower bound = bleed exists, upper
-    // bound = no gain inflation / halo), draw calls +2 (half-res
-    // march + composite). Measured 2027-01-01 WebGL2: red tint
-    // 20 -> 26, green 18 -> 25, mean +4.4/255 at full convergence.
-    await page.evaluate(() => window.__candelaCornellSetSSGI(false));
-    await waitFrames(3);
-    const ssgiOffPx = await samplePoints(POINTS);
-    const ssgiOffState = await page.evaluate(() => window.__candelaCornell);
-    await page.evaluate(() => window.__candelaCornellSetSSGI(true, 0));
-    await waitFrames(3);
-    const ssgiZeroPx = await samplePoints(POINTS);
-    await page.evaluate(() => window.__candelaCornellSetSSGI(true, 12));
-    await waitFrames(6);
-    const ssgiOnPx = await samplePoints(POINTS);
-    const ssgiOnState = await page.evaluate(() => window.__candelaCornell);
-    record.legs.ssgi = {
-      off: ssgiOffPx, zeroSteps: ssgiZeroPx, on: ssgiOnPx,
-      drawCallsOff: ssgiOffState.drawCalls,
-      drawCallsOn: ssgiOnState.drawCalls,
-      frameMsOn: ssgiOnState.frameMs,
-    };
-    const tintR = (v) => v.floorNearRed[0] - v.floorNearRed[1];
-    const tintG = (v) => v.floorNearGreen[1] - v.floorNearGreen[0];
-    if (ssgiOffState.ssgiOn !== false || ssgiOnState.ssgiOn !== true)
-      fail(`ssgi toggle state off=${ssgiOffState.ssgiOn} on=${ssgiOnState.ssgiOn}`);
-    if (ssgiOnState.drawCalls !== ssgiOffState.drawCalls + 2)
-      fail(`ssgi draw calls on=${ssgiOnState.drawCalls} off=${ssgiOffState.drawCalls} (want +2: march + composite)`);
-    if (!(Math.abs(tintR(ssgiZeroPx) - tintR(ssgiOffPx)) <= 2 &&
-          Math.abs(tintG(ssgiZeroPx) - tintG(ssgiOffPx)) <= 2))
-      fail(`ssgi steps=0 tint moved: zero R=${tintR(ssgiZeroPx)} G=${tintG(ssgiZeroPx)} vs off R=${tintR(ssgiOffPx)} G=${tintG(ssgiOffPx)} (negative control)`);
-    if (!(tintR(ssgiOnPx) >= tintR(ssgiOffPx) + 2))
-      fail(`ssgi on red tint ${tintR(ssgiOnPx)} < off ${tintR(ssgiOffPx)} + 2 (no red bleed)`);
-    if (!(tintG(ssgiOnPx) >= tintG(ssgiOffPx) + 2))
-      fail(`ssgi on green tint ${tintG(ssgiOnPx)} < off ${tintG(ssgiOffPx)} + 2 (no green bleed)`);
-    if (!(tintR(ssgiOnPx) <= tintR(ssgiOffPx) + 20 &&
-          tintG(ssgiOnPx) <= tintG(ssgiOffPx) + 20))
-      fail(`ssgi tint over-strength: on R=${tintR(ssgiOnPx)} G=${tintG(ssgiOnPx)} vs off R=${tintR(ssgiOffPx)} G=${tintG(ssgiOffPx)}`);
-    await page.evaluate(() => window.__candelaCornellSetSSGI(false));
-    await waitFrames(2);
-
     if (pageErrors.length) fail(`page errors: ${pageErrors.join('; ')}`);
   } finally {
     await browser.close();

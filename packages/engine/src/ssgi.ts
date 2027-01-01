@@ -3,12 +3,9 @@
  * probe GI base term (ADR-009 §10: SSGI is detail, never foundation).
  *
  * No SSGI existed in the engine before this slice (only the ADR's
- * screen-space-only caveat). Since #414 the feature is the
- * fragment pass in submission (`SSGI_WGSL`/`SSGI_FRAG` in
- * submission-shaders.ts, both lanes, Cornell + Sponza toggles);
- * this module is demoted to test oracle — the CPU reference the
- * shaders mirror, following the `gtao.ts` pattern. Demos must
- * not present this CPU march as the feature:
+ * screen-space-only caveat). This module is the CPU reference the
+ * WGSL/GLSL passes and the demo slice will mirror, following the
+ * `gtao.ts` pattern:
  *   - `ssgiHemisphereDirections()` — deterministic Fibonacci
  *     hemisphere (golden-angle, no RNG), y >= 0 in the local frame
  *     whose up axis is the surface normal
@@ -25,9 +22,11 @@
  *   - `ssgiCompute()` — per-pixel orchestration over the half-res
  *     buffers: march, bounce-sample the feedback buffer, blend
  *
- * Tier gate, stated not silent: both submission lanes run the
- * fragment pass (#414); there is no CPU fallback in the render
- * path. Probes remain the base term in every tier.
+ * Tier gate, stated not silent: this is the shared Tier 1/2 math.
+ * Tier 2 runs it on compute; Tier 1 on the CPU reference here;
+ * Tier 0 (fragment fallback) is slice 2 — no silent degradation:
+ * callers that cannot run this math must say so on the demo page.
+ * Probes remain the base term in every tier.
  *
  * Self-contained except the `Vec3` type from `./math` (type-only),
  * matching `gtao.ts`, so `scripts/build-engine-web.mjs` can
@@ -54,12 +53,6 @@ export const SSGI_EDGE_FADE_PX = 8;
 export const SSGI_DISOCCLUSION_DEPTH = 0.25;
 /** Default previous-frame feedback blend weight (1 = pure history). */
 export const SSGI_FEEDBACK_BLEND = 0.85;
-/** Hemisphere rays per half-res pixel in the fragment pass (#414).
- *  Half the CPU oracle's 16: temporal history accumulates the
- *  rest, and 8x12 depth+colour taps is the half-res budget. */
-export const SSGI_FRAGMENT_RAYS = 8;
-/** Default SSGI detail gain in demos (contribution clamp). */
-export const SSGI_FRAGMENT_INTENSITY = 0.7;
 
 /** Tunable SSGI parameters; omitted fields fall back to slice-1 defaults. */
 export interface SSGIOptions {
