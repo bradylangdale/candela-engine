@@ -550,7 +550,11 @@ async function main() {
   const giEl = document.querySelector('#giToggle'); const wasGi = giEl.checked;
   const shadowEl = document.querySelector('#shadowToggle'); const wasShadow = shadowEl.checked;
   const aoEl = document.querySelector('#aoToggle'); const wasAo = aoEl.checked;
-  try {
+  // ?skipProof=1: evidence captures only — proof legs are the CI gate
+  // (sponza-check never sets it); skipping avoids 14 min of SwiftShader
+  // proof renders before the interactive frame presents.
+  if (params.get('skipProof') === '1') renderer.releasePresentGate();
+  else try {
     // GI relight at demo probe settings: one update() after setLights,
     // timed via the grid's own updateMs (probes relit, shadow rays).
     const tRelight = performance.now();
