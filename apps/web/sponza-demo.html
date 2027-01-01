@@ -22,6 +22,7 @@
   <label>GTAO <input id="aoToggle" type="checkbox" checked></label>
   <label>Light colour <input id="lightColor" type="color" value="#ffffff"></label>
   <label>Proxy debug <input id="debugToggle" type="checkbox"></label>
+  <label>Cluster LOD (DAG cut) <input id="clusterToggle" type="checkbox"></label>
   <label>Light X <input id="lightX" type="range" min="-8" max="8" step="0.5" value="0"></label>
   <label>Light Y <input id="lightY" type="range" min="1" max="5" step="0.25" value="3.2"></label>
   <label>Light Z <input id="lightZ" type="range" min="-6" max="6" step="0.5" value="0"></label>
@@ -34,6 +35,7 @@
   <button id="viewTop">View: top</button>
 </div>
 <pre id="perf">perf: —</pre>
+<pre id="cluster">cluster: —</pre>
 <pre id="out">running…</pre>
 <p>Attribution: Intel Sponza (2022), Intel Corporation, CC BY 4.0 — commissioned by Frank Meinl, sponsored by Anton Kaplanyan. Derivative produced by scripts/sponza-pipeline.py (#263); Khronos Sponza is never loaded.</p>
 <style>
@@ -45,7 +47,7 @@ label{display:flex;gap:.4rem;align-items:center}
 @media (max-width:700px){#controls{flex-direction:column;align-items:flex-start}}
 </style>
 <script type="module">
-import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_RADIUS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS } from './engine.js';
+import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_RADIUS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS, clusterToggleProof, frustumFromMatrix, transformPoint } from './engine.js';
 import { PhysicsWorld } from './physics.js';
 
 const out = document.querySelector('#out');
@@ -168,6 +170,58 @@ async function main() {
     return meshes;
   };
   const meshes = await meshBuild();
+  // #388 leg 2 — cluster toggle proof: publish plan numbers (not a
+  // recompute) from clusterToggleProof on the default hall camera.
+  // Off = whole-primitive draw, on = DAG cut; both lanes planned
+  // identically. The render loop still submits per-primitive today,
+  // so the toggle switches the published plan state (and the
+  // __sponzaClusterMode flag), not a submission path yet.
+  const clusterEl = document.querySelector('#cluster');
+  const renderClusterCounters = (proof, on) => {
+    const lane = on ? proof.on : proof.off;
+    clusterEl.textContent =
+      `cluster: ${on ? 'on (DAG cut)' : 'off (whole-primitive)'} — source ${proof.sourceTriangles} tris, drawn ${lane.webgl2.drawnTriangles} (webgl2) / ${lane.webgpu.drawnTriangles} (webgpu), drop ${proof.drawnDrop} (${(proof.droppedFraction * 100).toFixed(2)}%), draw calls ${lane.webgl2.drawCalls} (webgl2) / ${lane.webgpu.drawCalls} (webgpu), leaves ${proof.leafCount}, emitted ${proof.emittedNodeCount}, covered ${proof.coveredLeafCount}`;
+    window.__sponzaClusterProof = proof;
+    window.__sponzaClusterMode = on ? 'on' : 'off';
+  };
+  const clusterProof = (async () => {
+    const positions = [];
+    const groupByMaterial = new Map();
+    for (const prim of scene.meshes) {
+      const materialId = prim.material.name
+        ? `mat:${prim.material.name}`
+        : `mat:${prim.meshIndex}:${prim.primitiveIndex}`;
+      const offset = positions.length;
+      const { positions: local, indices } = prim.geometry;
+      for (let v = 0; v < local.length; v += 3) {
+        const world = transformPoint(prim.worldMatrix, [local[v], local[v + 1], local[v + 2]]);
+        positions.push([world[0], world[1], world[2]]);
+      }
+      const remapped = indices.map((idx) => offset + idx);
+      const existing = groupByMaterial.get(materialId);
+      groupByMaterial.set(materialId, existing
+        ? { materialId, indices: [...existing.indices, ...remapped] }
+        : { materialId, indices: remapped });
+    }
+    const az0 = 0.6, polar0 = 1.1, dist0 = 26, target0 = [0, 2.5, 0];
+    const eye0 = [target0[0] + dist0 * Math.sin(polar0) * Math.cos(az0),
+                  target0[1] + dist0 * Math.cos(polar0),
+                  target0[2] + dist0 * Math.sin(polar0) * Math.sin(az0)];
+    const vp0 = multiply(perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 200),
+                         lookAt(eye0, target0, [0, 1, 0]));
+    const proof = await clusterToggleProof(positions, [...groupByMaterial.values()],
+      frustumFromMatrix(vp0),
+      { cameraPosition: eye0, fovY: Math.PI / 3, viewportHeight: canvas.height, errorThresholdPx: 2 });
+    renderClusterCounters(proof, document.querySelector('#clusterToggle').checked);
+    document.querySelector('#clusterToggle').addEventListener('change', (e) => {
+      renderClusterCounters(proof, e.target.checked);
+    });
+    log('CLUSTER_JSON: ' + JSON.stringify({ sourceTriangles: proof.sourceTriangles, leafCount: proof.leafCount,
+      drawnDrop: proof.drawnDrop, droppedFraction: proof.droppedFraction, emittedNodeCount: proof.emittedNodeCount,
+      coveredLeafCount: proof.coveredLeafCount,
+      off: { webgl2: proof.off.webgl2.drawnTriangles, webgpu: proof.off.webgpu.drawnTriangles },
+      on: { webgl2: proof.on.webgl2.drawnTriangles, webgpu: proof.on.webgpu.drawnTriangles } }));
+  })().catch((e) => { clusterEl.textContent = `cluster: proof failed — ${String(e?.message ?? e)}`; });
   if (textureFailures) document.querySelector('#degraded').textContent = `Warning: ${textureFailures} texture(s) failed to decode — untextured fallback (not silent).`;
   stage('GI capture', 70);
   const tCap = performance.now();
