@@ -176,6 +176,10 @@ async function main() {
     light: { position: [0, 3.2, 0], color: [1, 1, 1], intensity: 1.2 },
     origin: [-10, 0, -8], spacing: [1.5, 1.5, 1.5], dims: [14, 4, 11],
     bounces: 2, samples: 128, probesPerFrame: 384,
+    // #319 atrium proof: probe rays that miss sample the sky gradient
+    // (horizon->zenith) instead of black, so open atrium surfaces are
+    // sky-lit in the same merged mode as shadows + tonemap.
+    skyRadiance: { horizon: [2.0, 2.2, 2.4], zenith: [1.2, 1.4, 1.6] },
   });
   const captureMs = Math.round(performance.now() - tCap);
   stage('renderer init', 85);
@@ -366,6 +370,29 @@ async function main() {
       const c = document.createElement('canvas'); c.width = canvas.width; c.height = canvas.height;
       return createEngineRenderer(c, { api: api === 'auto' ? undefined : api, deferPresentUntilSample: true });
     };
+    // #319 atrium sky leg: GI + shadows held on, sky gradient only.
+    // Both legs on fresh renderers (the first-context `on` sample
+    // reads systematically darker than fresh renderers, so a single
+    // fresh-vs-first comparison measures renderer offset, not sky).
+    // Dropping the sky (setSky(undefined) -> flat env black) must
+    // darken the open hall; restoring it re-bakes miss radiance
+    // in place, no capture refresh.
+    const SKY = { horizon: [2.0, 2.2, 2.4], zenith: [1.2, 1.4, 1.6] };
+    const skyOnRenderer = await freshRenderer();
+    try { skyOnRenderer.render(buildScene()); } catch (e) { log('sky-on render:', String(e?.message ?? e)); throw e; }
+    let skyOnFresh;
+    try { skyOnFresh = await skyOnRenderer.sample(); } catch (e) { log('sky-on sample:', String(e?.message ?? e)); throw e; }
+    gi.setSky(undefined);
+    // Hysteresis blend (0.85) moves coefficients only ~23% per update
+    // and probesPerFrame (384) < grid (616): settle with several
+    // full-grid passes, not one update, or the leg measures blend lag.
+    for (let i = 0; i < 4; i++) gi.update(1 / 60);
+    const skyOffRenderer = await freshRenderer();
+    try { skyOffRenderer.render(buildScene()); } catch (e) { log('sky-off render:', String(e?.message ?? e)); throw e; }
+    let skyOff;
+    try { skyOff = await skyOffRenderer.sample(); } catch (e) { log('sky-off sample:', String(e?.message ?? e)); throw e; }
+    gi.setSky(SKY);
+    for (let i = 0; i < 4; i++) gi.update(1 / 60);
     // #314 AO before/after: GI+shadows held on, AO toggled off only.
     // Isolates the GTAO pass (mean luminance must drop with AO on).
     aoEl.checked = false;
@@ -419,6 +446,18 @@ async function main() {
     const medianLumGiOff = median(giOffSamples.map(lum));
     const giDelta = Math.round((lum(on) - medianLumGiOff) * 100) / 100;
     const aoDelta = Math.round((lum(aoOff) - lum(on)) * 100) / 100;
+    // #319: sky-lit GI — same GI+shadow pair on fresh renderers,
+    // sky gradient on vs off. Luminance is NOT the lever here
+    // (measured sky-on dimmer by 8.6/255: GI intensity 1.5 pushes
+    // the open hall into the ACES shoulder, compressing the miss
+    // term); the acceptance test is the tint: the blue-dominant
+    // sky gradient must shift mean B-R upward when the sky is on.
+    const chanMean = (s, c) => { let sum = 0; for (let i = 0; i < s.px.length; i += 4) sum += s.px[i + c]; return sum / (s.px.length / 4); };
+    const skyChan = {
+      on: [chanMean(skyOnFresh, 0), chanMean(skyOnFresh, 1), chanMean(skyOnFresh, 2)],
+      off: [chanMean(skyOff, 0), chanMean(skyOff, 1), chanMean(skyOff, 2)],
+    };
+    const skyTintDelta = Math.round(((skyChan.on[2] - skyChan.on[0]) - (skyChan.off[2] - skyChan.off[0])) * 100) / 100;
     // Pixel-level AO contact check: mean luminance alone is swamped by
     // GI brightness on the open hall (measured 0.01 with AO on). Count
     // pixels whose colour moves >10/255 between AO on and off.
@@ -463,9 +502,9 @@ async function main() {
     const spread = rots[0].map((_, k) => Math.max(...rots.map(r => r[k])) - Math.min(...rots.map(r => r[k])));
     const jointRange = Math.round(Math.max(...spread) * 1000) / 1000;
     window.__sponzaReport = {
-      ok: scene.meshes.length === 405 && giDelta > 0.5 && shadowDelta > 0.25 && aoCloseDelta > 0 && aoClosePixDelta > 0.01 && settle.finalSpeed < 0.5 && settle.initialSpeed > 0.5 && jointRange > 0.01,
+      ok: scene.meshes.length === 405 && giDelta > 0.5 && shadowDelta > 0.25 && skyTintDelta > 2 && aoCloseDelta > 0 && aoClosePixDelta > 0.01 && settle.finalSpeed < 0.5 && settle.initialSpeed > 0.5 && jointRange > 0.01,
       lane: renderer.backend, primitives: scene.meshes.length,
-      captureMs, giDelta, shadowDelta, aoDelta, aoPixDelta, aoCloseDelta, aoClosePixDelta, settle, jointRange,
+      captureMs, giDelta, shadowDelta, skyTintDelta, skyChan, aoDelta, aoPixDelta, aoCloseDelta, aoClosePixDelta, settle, jointRange,
       drawCalls: firstStats?.drawCalls ?? null, triangles: firstStats?.triangles ?? null, frameMs: proofFrameMs,
       relightMs, probesRelit: relightStats?.probesUpdated ?? null, meshBounds, alignment, coverage,
       error: null,
