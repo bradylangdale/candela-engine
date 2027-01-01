@@ -421,12 +421,12 @@ def theme_demos(out):
                 src_fixture = ROOT / "packages/engine/fixtures" / fixture_name
                 if src_fixture.exists():
                     shutil.copyfile(src_fixture, dpath.parent / fixture_name)
-        # Generic sibling rule (#190): any demo importing './shared.js'
-        # gets apps/web/shared.js copied next to the themed copy —
+        # Generic sibling rule (#190): any demo importing './engine.js' or
+        # './physics.js' gets that file copied next to the themed copy —
         # plain static hosting resolves nothing, so per-demo special
         # cases silently 404'd the smoke demo (#46) the same way
         # #187 did for physics. Import presence drives the copy.
-        for sibling in ("shared.js", "engine.js", "physics.js"):
+        for sibling in ("engine.js", "physics.js"):
             if re.search(rf"""['"]\./{re.escape(sibling)}['"]""", text):
                 asset = ROOT / "apps/web" / sibling
                 if asset.exists():

@@ -56,8 +56,9 @@ large engine-owned artifact; its size is dominated by `submission.ts`
    against the typed originals. Build concatenates math/probes/ssao
    before scene-helpers and renames typed originals to avoid duplicate
    `export` declarations.
-3. `shared.js` retirement: only if a demo still imports it (none do —
-   `demo-engine-gate` forbids it); keep as the M2 historical helper.
+3. `shared.js` retirement: DONE — no demo imports it (`demo-engine-gate`
+   forbids it); file, build-docs sibling rule, and workflow triggers
+   removed in #365 item 7.
 4. `m2-bake.json` `--check` mode: DONE — generator gained `--check`
    (byte compare, exit 1 on drift) + `ci.yml` check-lane step; verified
    clean exit 0 / mutated exit 1 / restored exit 0, regen diff empty.

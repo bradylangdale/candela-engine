@@ -51,10 +51,8 @@ class TestBuildDocs(unittest.TestCase):
                 self.assertIn(marker, index_text)
             self.assertEqual(bd.validate_site(Path(d)), [])
 
-    def test_shared_js_sibling_and_error_handler(self):
-        # #190: every built demo whose source imports './shared.js' gets
-        # a sibling shared.js (plain static hosting resolves nothing),
-        # and every built demo gets a non-module error handler so a
+    def test_error_handler(self):
+        # Every built demo gets a non-module error handler so a
         # module-load failure surfaces in #out instead of "running…".
         import re
 
@@ -67,11 +65,6 @@ class TestBuildDocs(unittest.TestCase):
                 built = Path(d) / dest
                 self.assertTrue(built.exists(), f"missing built demo {dest}")
                 text = built.read_text()
-                if re.search(r"""from\s+['"]\./shared\.js['"]""", (bd.ROOT / src).read_text()):
-                    self.assertTrue(
-                        (built.parent / "shared.js").exists(),
-                        f"{dest} imports ./shared.js but no sibling copy",
-                    )
                 self.assertIn("window.__candelaInitError", text, f"{dest} lacks error handler")
 
 
