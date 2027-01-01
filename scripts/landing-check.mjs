@@ -30,7 +30,7 @@ const out = opt('out', 'landing-check.json');
 const only = new Set((opt('only', '') || '').split(',')
   .map((s) => s.trim()).filter(Boolean));
 const KNOWN_SECTIONS = new Set(
-  ['hero', 'audit', 'python', 'typescript', 'atrium', 'order']);
+  ['hero', 'audit', 'python', 'typescript', 'atrium', 'order', 'webgpu']);
 const unknownOnly = [...only].filter((s) => !KNOWN_SECTIONS.has(s));
 if (unknownOnly.length > 0) {
   console.error(
@@ -486,6 +486,49 @@ try {
   });
   check('python example before typescript', order);
   }
+  if (runSection('webgpu')) {
+  // WebGPU lane (#395): the embeds default to WebGL2 on the landing
+  // page; load the same page with ?api=webgpu in a SwiftShader
+  // WebGPU browser and prove hero + atrium actually render on the
+  // WebGPU backend (lane is renderer.backend, not a self-report).
+  const gpuBrowser = await puppeteer.launch(
+    launchOptions('webgpu', null, '1280,900'));
+  const gpuPage = await gpuBrowser.newPage();
+  try {
+    await gpuPage.goto(`${base}/lumen-engine/?api=webgpu`,
+      { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await gpuPage.evaluate(() => {
+      document.querySelector('[data-candela-hero]')
+        .scrollIntoView({ block: 'center' });
+    });
+    await gpuPage.waitForFunction(
+      () => window.__candelaLanding?.hero?.ok &&
+        window.__candelaLanding.hero.frame > 5,
+      { timeout: 60000 });
+    const gpuHero = await gpuPage.evaluate(
+      () => window.__candelaLanding.hero);
+    check('landing hero on WebGPU lane', gpuHero.lane === 'webgpu',
+      `lane ${gpuHero.lane}, ${gpuHero.probeCount} probes`);
+    await gpuPage.evaluate(() => {
+      document.querySelector('[data-candela-atrium]')
+        .scrollIntoView({ block: 'center' });
+    });
+    await gpuPage.waitForFunction(
+      () => window.__candelaLanding?.atrium?.ok &&
+        window.__candelaLanding.atrium.frame > 5,
+      { timeout: 60000 });
+    const gpuAtrium = await gpuPage.evaluate(
+      () => window.__candelaLanding.atrium);
+    check('landing atrium on WebGPU lane',
+      gpuAtrium.lane === 'webgpu' && gpuAtrium.probeCount > 0,
+      `lane ${gpuAtrium.lane}, ${gpuAtrium.probeCount} probes`);
+  } catch (e) {
+    check('landing WebGPU lane', false, e.message);
+  } finally {
+    await gpuBrowser.close();
+  }
+  }
+
 } catch (e) {
   check('landing-check completed', false, e.message);
 }

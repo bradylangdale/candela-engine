@@ -587,7 +587,7 @@ jobs:
           name: self-serve-build-docs
           path: _site
       - run: |
-          node scripts/landing-check.mjs --site _site --only hero,audit,order --out landing-hero-check.json --screenshot landing-hero.png
+          node scripts/landing-check.mjs --site _site --only hero,audit,order,webgpu --out landing-hero-check.json --screenshot landing-hero.png
           cat landing-hero-check.json
       - uses: actions/upload-artifact@v4
         if: always()
