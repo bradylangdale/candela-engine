@@ -14,13 +14,21 @@
  * keeping the generated artifact import-free.
  */
 
+import {
+  OCTA_BINS,
+  OCTA_FLOATS_PER_BIN,
+  OCTA_RAY_RESULT_FLOATS,
+  OCTA_RAYS_PER_PROBE,
+  octahedralComputeDispatch,
+  octahedralProbeUpdateWgsl,
+} from "./octa";
 import type {
   EngineRenderer,
   SubmissionBackend,
   SubmissionGeometry,
   SubmissionGI,
-  SubmissionOcta,
   SubmissionMesh,
+  SubmissionOcta,
   SubmissionSample,
   SubmissionScene,
 } from "./submission";
@@ -44,14 +52,6 @@ import {
   resolveTexture,
   type SubmissionTexture,
 } from "./textures";
-import {
-  OCTA_BINS,
-  OCTA_FLOATS_PER_BIN,
-  OCTA_RAYS_PER_PROBE,
-  OCTA_RAY_RESULT_FLOATS,
-  octahedralComputeDispatch,
-  octahedralProbeUpdateWgsl,
-} from "./octa";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
 
 /**
@@ -65,18 +65,29 @@ import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
  * `WebGPURenderer.readOctaCache()`. Throws on any size/plan
  * mismatch instead of silently dispatching a wrong-shaped batch.
  */
-export function dispatchOctahedralCompute(device: any, encoder: any, octa: SubmissionOcta) {
+export function dispatchOctahedralCompute(
+  device: any,
+  encoder: any,
+  octa: SubmissionOcta,
+) {
   const raysPerProbe = octa.raysPerProbe ?? OCTA_RAYS_PER_PROBE;
   const maxDist = octa.maxDist ?? 32;
   if (!Number.isInteger(raysPerProbe) || raysPerProbe < 2)
-    throw new Error(`dispatchOctahedralCompute: raysPerProbe must be an integer >= 2, got ${raysPerProbe}`);
+    throw new Error(
+      `dispatchOctahedralCompute: raysPerProbe must be an integer >= 2, got ${raysPerProbe}`,
+    );
   if (!Number.isFinite(maxDist) || !(maxDist > 0))
-    throw new Error(`dispatchOctahedralCompute: maxDist must be finite and positive, got ${maxDist}`);
+    throw new Error(
+      `dispatchOctahedralCompute: maxDist must be finite and positive, got ${maxDist}`,
+    );
   if (octa.cache.length !== octa.probeCount * OCTA_BINS * OCTA_FLOATS_PER_BIN)
     throw new Error(
       `dispatchOctahedralCompute: cache length ${octa.cache.length} != probeCount(${octa.probeCount}) * OCTA_BINS(${OCTA_BINS}) * OCTA_FLOATS_PER_BIN(${OCTA_FLOATS_PER_BIN})`,
     );
-  if (octa.rays.length !== octa.batch.length * raysPerProbe * OCTA_RAY_RESULT_FLOATS)
+  if (
+    octa.rays.length !==
+    octa.batch.length * raysPerProbe * OCTA_RAY_RESULT_FLOATS
+  )
     throw new Error(
       `dispatchOctahedralCompute: rays length ${octa.rays.length} != batch(${octa.batch.length}) * raysPerProbe(${raysPerProbe}) * OCTA_RAY_RESULT_FLOATS(${OCTA_RAY_RESULT_FLOATS})`,
     );
@@ -102,7 +113,9 @@ export function dispatchOctahedralCompute(device: any, encoder: any, octa: Submi
       { binding: 3, visibility: 0x4, buffer: { type: "storage" } },
     ],
   });
-  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+  const pipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [layout],
+  });
   const pipeline = device.createComputePipeline({
     layout: pipelineLayout,
     compute: {
@@ -112,15 +125,18 @@ export function dispatchOctahedralCompute(device: any, encoder: any, octa: Submi
   });
   const pass = encoder.beginComputePass();
   pass.setPipeline(pipeline);
-  pass.setBindGroup(0, device.createBindGroup({
-    layout,
-    entries: [
-      { binding: 0, resource: { buffer: paramsBuf } },
-      { binding: 1, resource: { buffer: raysBuf } },
-      { binding: 2, resource: { buffer: cacheBuffer } },
-      { binding: 3, resource: { buffer: batchBuf } },
-    ],
-  }));
+  pass.setBindGroup(
+    0,
+    device.createBindGroup({
+      layout,
+      entries: [
+        { binding: 0, resource: { buffer: paramsBuf } },
+        { binding: 1, resource: { buffer: raysBuf } },
+        { binding: 2, resource: { buffer: cacheBuffer } },
+        { binding: 3, resource: { buffer: batchBuf } },
+      ],
+    }),
+  );
   pass.dispatchWorkgroups(plan.workgroupCount, 1, 1);
   pass.end();
   return { workgroupCount: plan.workgroupCount, cacheBuffer };
@@ -876,7 +892,11 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     // pass, on the same encoder, so the frame's shader reads a
     // cache this frame's dispatch just updated.
     if (scene.octa) {
-      const { cacheBuffer } = dispatchOctahedralCompute(this.device, encoder, scene.octa);
+      const { cacheBuffer } = dispatchOctahedralCompute(
+        this.device,
+        encoder,
+        scene.octa,
+      );
       this.lastOctaCacheBuffer = cacheBuffer;
       this.octaDispatches++;
     }
@@ -1378,9 +1398,16 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
    * run yet. Call after `render()` submitted the dispatch.
    */
   async readOctaCache(): Promise<Float32Array> {
-    if (!this.lastOctaCacheBuffer) throw new Error("readOctaCache before octa dispatch");
-    await this.lastOctaCacheBuffer.mapAsync(0x01, 0, this.lastOctaCacheBuffer.size); // MAP_READ
-    const out = new Float32Array(this.lastOctaCacheBuffer.getMappedRange().slice(0));
+    if (!this.lastOctaCacheBuffer)
+      throw new Error("readOctaCache before octa dispatch");
+    await this.lastOctaCacheBuffer.mapAsync(
+      0x01,
+      0,
+      this.lastOctaCacheBuffer.size,
+    ); // MAP_READ
+    const out = new Float32Array(
+      this.lastOctaCacheBuffer.getMappedRange().slice(0),
+    );
     this.lastOctaCacheBuffer.unmap();
     return out;
   }

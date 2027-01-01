@@ -5043,7 +5043,8 @@ export function dispatchOctahedralCompute(device, encoder, octa) {
         throw new Error(`dispatchOctahedralCompute: maxDist must be finite and positive, got ${maxDist}`);
     if (octa.cache.length !== octa.probeCount * OCTA_BINS * OCTA_FLOATS_PER_BIN)
         throw new Error(`dispatchOctahedralCompute: cache length ${octa.cache.length} != probeCount(${octa.probeCount}) * OCTA_BINS(${OCTA_BINS}) * OCTA_FLOATS_PER_BIN(${OCTA_FLOATS_PER_BIN})`);
-    if (octa.rays.length !== octa.batch.length * raysPerProbe * OCTA_RAY_RESULT_FLOATS)
+    if (octa.rays.length !==
+        octa.batch.length * raysPerProbe * OCTA_RAY_RESULT_FLOATS)
         throw new Error(`dispatchOctahedralCompute: rays length ${octa.rays.length} != batch(${octa.batch.length}) * raysPerProbe(${raysPerProbe}) * OCTA_RAY_RESULT_FLOATS(${OCTA_RAY_RESULT_FLOATS})`);
     const plan = octahedralComputeDispatch(octa.batch, { rays: raysPerProbe });
     const params = new ArrayBuffer(8);
@@ -5067,7 +5068,9 @@ export function dispatchOctahedralCompute(device, encoder, octa) {
             { binding: 3, visibility: 0x4, buffer: { type: "storage" } },
         ],
     });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const pipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [layout],
+    });
     const pipeline = device.createComputePipeline({
         layout: pipelineLayout,
         compute: {

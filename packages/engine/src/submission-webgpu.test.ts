@@ -5,7 +5,10 @@ import { dispatchOctahedralCompute } from "./submission-webgpu";
 function fakeDevice() {
   const calls: any = { buffers: [], writes: [], passes: [] };
   const device: any = {
-    queue: { writeBuffer: (buf: any, offset: number, data: any) => calls.writes.push({ buf, offset, data }) },
+    queue: {
+      writeBuffer: (buf: any, offset: number, data: any) =>
+        calls.writes.push({ buf, offset, data }),
+    },
     createBuffer: (desc: any) => {
       const buf = { desc, size: desc.size, id: calls.buffers.length };
       calls.buffers.push(buf);
@@ -14,7 +17,10 @@ function fakeDevice() {
     createShaderModule: (desc: any) => ({ code: desc.code }),
     createBindGroupLayout: (desc: any) => ({ desc }),
     createPipelineLayout: (desc: any) => ({ desc }),
-    createComputePipeline: (desc: any) => ({ desc, entryPoint: desc.compute.entryPoint }),
+    createComputePipeline: (desc: any) => ({
+      desc,
+      entryPoint: desc.compute.entryPoint,
+    }),
     createBindGroup: (desc: any) => ({ desc }),
   };
   const encoder: any = {
@@ -22,7 +28,8 @@ function fakeDevice() {
       const pass: any = {
         setPipeline: (p: any) => (pass.pipeline = p),
         setBindGroup: (i: number, g: any) => (pass.bindGroup = g),
-        dispatchWorkgroups: (x: number, y: number, z: number) => calls.passes.push({ x, y, z }),
+        dispatchWorkgroups: (x: number, y: number, z: number) =>
+          calls.passes.push({ x, y, z }),
         end: () => {},
       };
       return pass;
@@ -44,13 +51,20 @@ describe("#416 octa compute dispatch in submission", () => {
       raysPerProbe,
       maxDist: 32,
     };
-    const { workgroupCount, cacheBuffer } = dispatchOctahedralCompute(device, encoder, octa);
+    const { workgroupCount, cacheBuffer } = dispatchOctahedralCompute(
+      device,
+      encoder,
+      octa,
+    );
     expect(workgroupCount).toBe(1);
     expect(calls.passes).toEqual([{ x: 1, y: 1, z: 1 }]);
     expect(calls.buffers).toHaveLength(4);
     expect(calls.writes).toHaveLength(4);
     // params buffer: u32 raysPerProbe, f32 maxDist
-    const params = new DataView(calls.writes[0].data.buffer, calls.writes[0].data.byteOffset);
+    const params = new DataView(
+      calls.writes[0].data.buffer,
+      calls.writes[0].data.byteOffset,
+    );
     expect(params.getUint32(0, true)).toBe(2);
     expect(params.getFloat32(4, true)).toBe(32);
     expect(cacheBuffer.size).toBe(octa.cache.byteLength);
@@ -66,7 +80,9 @@ describe("#416 octa compute dispatch in submission", () => {
       probeCount: 128,
       raysPerProbe: 2,
     };
-    expect(dispatchOctahedralCompute(device, encoder, octa).workgroupCount).toBe(2);
+    expect(
+      dispatchOctahedralCompute(device, encoder, octa).workgroupCount,
+    ).toBe(2);
     expect(calls.passes[0].x).toBe(2);
   });
 
@@ -79,9 +95,23 @@ describe("#416 octa compute dispatch in submission", () => {
       probeCount: 1,
       raysPerProbe: 2,
     };
-    expect(() => dispatchOctahedralCompute(device, encoder, { ...base, cache: new Float32Array(4) })).toThrow(/cache length/);
-    expect(() => dispatchOctahedralCompute(device, encoder, { ...base, rays: new Float32Array(3) })).toThrow(/rays length/);
-    expect(() => dispatchOctahedralCompute(device, encoder, { ...base, raysPerProbe: 1 })).toThrow(/raysPerProbe/);
-    expect(() => dispatchOctahedralCompute(device, encoder, { ...base, maxDist: 0 })).toThrow(/maxDist/);
+    expect(() =>
+      dispatchOctahedralCompute(device, encoder, {
+        ...base,
+        cache: new Float32Array(4),
+      }),
+    ).toThrow(/cache length/);
+    expect(() =>
+      dispatchOctahedralCompute(device, encoder, {
+        ...base,
+        rays: new Float32Array(3),
+      }),
+    ).toThrow(/rays length/);
+    expect(() =>
+      dispatchOctahedralCompute(device, encoder, { ...base, raysPerProbe: 1 }),
+    ).toThrow(/raysPerProbe/);
+    expect(() =>
+      dispatchOctahedralCompute(device, encoder, { ...base, maxDist: 0 }),
+    ).toThrow(/maxDist/);
   });
 });
