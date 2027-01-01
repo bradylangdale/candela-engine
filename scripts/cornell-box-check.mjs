@@ -151,16 +151,28 @@ if (!hasFlag('webgpu-presented-only')) {
     const redTint = on.floorNearRed[0] - on.floorNearRed[1];
     const greenTint = on.floorNearGreen[1] - on.floorNearGreen[0];
     const centreTint = Math.abs(on.floorCentre[0] - on.floorCentre[1]);
+    // #373 leg 3: two-sided GI-strength bounds (floor-only >=12 let a
+    // 3x-exaggerated GI pass). Calibrated 2026-12-31 from measured
+    // redTint=19, greenTint=20 (upper = 2x headroom; 3x exaggeration
+    // ~57-60 fails). Negative control: upper 18 fails on measured 19/20.
     if (!(redTint >= 12))
       fail(`floor near red wall tint R-G=${redTint} < 12 (${on.floorNearRed})`);
+    if (!(redTint <= 40))
+      fail(`floor near red wall tint R-G=${redTint} > 40 (GI over-strength) (${on.floorNearRed})`);
     if (!(greenTint >= 12))
       fail(`floor near green wall tint G-R=${greenTint} < 12 (${on.floorNearGreen})`);
+    if (!(greenTint <= 40))
+      fail(`floor near green wall tint G-R=${greenTint} > 40 (GI over-strength) (${on.floorNearGreen})`);
     if (!(centreTint <= Math.min(redTint, greenTint) / 2))
       fail(`floor centre tint ${centreTint} not near-neutral vs edges ${redTint}/${greenTint}`);
     if (!(on.backNearRed[0] - on.backNearRed[1] >= 8))
       fail(`back wall near red tint=${on.backNearRed}`);
+    if (!(on.backNearRed[0] - on.backNearRed[1] <= 32))
+      fail(`back wall near red tint > 32 (GI over-strength) ${on.backNearRed}`);
     if (!(on.backNearGreen[1] - on.backNearGreen[0] >= 8))
       fail(`back wall near green tint=${on.backNearGreen}`);
+    if (!(on.backNearGreen[1] - on.backNearGreen[0] <= 32))
+      fail(`back wall near green tint > 32 (GI over-strength) ${on.backNearGreen}`);
     if (!(on.uniqueColors >= 200))
       fail(`unique colors=${on.uniqueColors} < 200 (banding?)`);
 
