@@ -23,7 +23,13 @@ import {
   type Frustum,
   frustumIntersectsSphere,
 } from "./bounds";
-import { type Vec3, vec3Length, vec3Normalize } from "./math";
+import {
+  type Vec3,
+  transformPoint,
+  vec3Length,
+  vec3Normalize,
+} from "./math";
+import { importGltfScene } from "./gltf";
 
 /** One triangle's worth of geometry, indexed into shared positions. */
 export interface TriangleGroup {
@@ -1465,4 +1471,128 @@ export async function buildDagSimplified(
     out.push({ ...node, error: replaced });
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// glTF -> paged cluster asset (builder tool, issue #320 acceptance leg 1).
+//
+// `buildPagedAssetFromGltf` is the offline builder: import a glTF scene
+// (embedded base64 buffers or caller-supplied external buffers), bake
+// every primitive into world space, merge primitives into per-material
+// triangle groups, and emit the paged cluster asset via `buildPagedAsset`
+// — meshlets with bounds + normal cone, a per-material DAG with monotone
+// error, quantized pools, and a bytes/tri + cluster-distribution report.
+// Determinism is inherited from `importGltfScene` (scene order) and
+// `buildPagedAsset` (byte-identical JSON on re-run).
+// ---------------------------------------------------------------------------
+
+/** Report returned alongside a `buildPagedAssetFromGltf` asset. */
+export interface ClusterBuilderReport {
+  /** Primitives imported from the scene. */
+  primitives: number;
+  /** Material ids, first-seen order. */
+  materials: string[];
+  /** Triangles across all primitives. */
+  triangleTotal: number;
+  /** Meshlets in the asset. */
+  meshletCount: number;
+  /** Pages in the asset. */
+  pageCount: number;
+  /** Serialized bytes per triangle (header value). */
+  bytesPerTriangle: number;
+  /** Serialized asset byte length (header value). */
+  serializedBytes: number;
+  /** Cluster distribution over the asset's meshlets. */
+  distribution: {
+    minTriangles: number;
+    maxTriangles: number;
+    meanTriangles: number;
+    atCap: number;
+  };
+  /** Triangles per material id, first-seen order. */
+  perMaterialTriangles: Record<string, number>;
+  /** Warnings from the glTF import (flat normals, skipped features). */
+  warnings: string[];
+}
+
+/**
+ * Build a paged cluster asset from a glTF document.
+ *
+ * Material identity: a named material groups every primitive that
+ * references it (`mat:<name>`); an unnamed material is keyed by
+ * mesh + primitive index (`mat:<meshIndex>:<primitiveIndex>`), so
+ * unnamed primitives never merge across meshes. World transforms are
+ * baked into the positions before partitioning — the asset is in
+ * world space, matching `worldBounds` from the import.
+ */
+export function buildPagedAssetFromGltf(
+  jsonText: string,
+  externalBuffers: Record<number, ArrayBuffer> = {},
+  options: PagedAssetOptions = {},
+): { asset: PagedClusterAsset; report: ClusterBuilderReport } {
+  const scene = importGltfScene(jsonText, externalBuffers);
+  if (scene.meshes.length === 0)
+    throw new Error("buildPagedAssetFromGltf: scene has no primitives");
+
+  const positions: Vec3[] = [];
+  const groupByMaterial = new Map<string, TriangleGroup>();
+  for (const primitive of scene.meshes) {
+    const materialId = primitive.material.name
+      ? `mat:${primitive.material.name}`
+      : `mat:${primitive.meshIndex}:${primitive.primitiveIndex}`;
+    const offset = positions.length;
+    const { positions: local, indices } = primitive.geometry;
+    for (let v = 0; v < local.length; v += 3) {
+      const world = transformPoint(primitive.worldMatrix, [
+        local[v]!,
+        local[v + 1]!,
+        local[v + 2]!,
+      ]);
+      positions.push([world[0], world[1], world[2]]);
+    }
+    const existing = groupByMaterial.get(materialId);
+    const remapped: number[] = [];
+    for (const idx of indices) remapped.push(offset + idx);
+    if (existing) {
+      // Merge into the existing group (same material, later primitive).
+      const merged: TriangleGroup = {
+        materialId,
+        indices: [...existing.indices, ...remapped],
+      };
+      groupByMaterial.set(materialId, merged);
+    } else {
+      groupByMaterial.set(materialId, { materialId, indices: remapped });
+    }
+  }
+  const groups = [...groupByMaterial.values()];
+  const asset = buildPagedAsset(positions, groups, options);
+
+  const cap = asset.header.maxTriangles;
+  const counts = asset.meshlets.map((m) => m.triCount);
+  const perMaterialTriangles: Record<string, number> = {};
+  for (const g of groups) {
+    perMaterialTriangles[g.materialId] =
+      (perMaterialTriangles[g.materialId] ?? 0) + g.indices.length / 3;
+  }
+  return {
+    asset,
+    report: {
+      primitives: scene.meshes.length,
+      materials: groups.map((g) => g.materialId),
+      triangleTotal: asset.header.triangleTotal,
+      meshletCount: asset.header.meshletCount,
+      pageCount: asset.header.pageCount,
+      bytesPerTriangle: asset.header.bytesPerTriangle,
+      serializedBytes: asset.header.serializedBytes,
+      distribution: {
+        minTriangles: Math.min(...counts),
+        maxTriangles: Math.max(...counts),
+        meanTriangles:
+          counts.reduce((a, b) => a + b, 0) / counts.length,
+        atCap: counts.filter((c) => c === cap).length,
+      },
+      perMaterialTriangles,
+      warnings: scene.warnings,
+    },
+  };
 }
