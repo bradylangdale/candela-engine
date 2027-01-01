@@ -154,17 +154,13 @@ async function capture(browser, api, lane) {
     // between Windows and Ubuntu CI. Both phone lanes and WebGPU
     // therefore capture via the __candelaSample readback — the pure
     // drawing buffer at ?canvas=390x844, distinct from desktop.
-    // WebGL2 readPixels is bottom-up, so flip rows for that lane.
+    // __candelaSample already returns top-down rows on both APIs:
+    // WebGL2 sample() flips readPixels rows in engine.js, and the
+    // WebGPU frameTex readback is top-down. A second flip here made
+    // the WebGL2 phone capture upside down (golden inherited it).
     if (api === 'webgpu' || lane === 'phone') {
       const rb = await page.evaluate(() => window.__candelaSample());
-      let px = Buffer.from(rb.px);
-      if (api === 'webgl2') {
-        const flipped = Buffer.alloc(px.length);
-        const rowBytes = rb.w * 4;
-        for (let y = 0; y < rb.h; y++)
-          px.copy(flipped, y * rowBytes, (rb.h - 1 - y) * rowBytes, (rb.h - y) * rowBytes);
-        px = flipped;
-      }
+      const px = Buffer.from(rb.px);
       const rbPng = new PNG({ width: rb.w, height: rb.h });
       rbPng.data = px;
       entry.png = PNG.sync.write(rbPng);
