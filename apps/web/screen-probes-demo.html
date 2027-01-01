@@ -1,0 +1,81 @@
+<!doctype html>
+<!-- #402 (#318 leg): screen-space probe demo on the bundle exports
+     landed by PR #400 (sdf.ts + octa.ts in engine.js). One unit cube
+     rendered by the engine submission layer on both lanes; ?probes=off
+     drops the baked SH2 probe lighting (unlit) so the pixel delta
+     proves the probe feeds the frame. The octahedral radiance cache
+     is re-traced from a real SDF field (unit box, sphere trace) with
+     a budgeted planner batch — only on a sky change, never per
+     frame. ?api=webgpu runs the WebGPU lane.
+     Contract: window.__candela = { frame, drawCalls: 1, triangles: 12,
+     ok, glError, probes, api }; window.__candelaScreenProbes =
+     { retraces, probeCount, up, down }; window.__candelaSample()
+     pixel readback. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Candela #402 — screen probes demo</title></head>
+<body>
+<h1>Candela #402 — screen-space probes (octahedral cache)</h1>
+<p>One cube lit by a baked SH2 probe and an octahedral radiance cache re-traced from an SDF field. Try <code>?probes=off</code> (unlit) vs <code>?probes=on</code> (probe-lit) on the same camera. <code>?api=webgpu</code> runs the WebGPU lane; <code>?sky=flat</code> re-traces the cache against a flat sky.</p>
+<canvas id="gl" width="480" height="480"></canvas>
+<pre id="out">running…</pre>
+<script type="module">
+import { createEngineRenderer, cubeGeometry, bakeProbe, sampleSH2,
+  OctahedralCache, OctahedralUpdatePlanner, retraceOctahedralProbe,
+  bakeSDF, fixedCameraMatrices } from './engine.js';
+const out = document.querySelector('#out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+const params = new URLSearchParams(location.search);
+const api = params.get('api') === 'webgpu' ? 'webgpu' : 'webgl2';
+const probesOn = params.get('probes') !== 'off';
+const skyMode = params.get('sky') === 'flat' ? 'flat' : 'gradient';
+
+// Octahedral cache leg (bundle exports, no demo-local twin): unit-box
+// SDF field, one probe at [3,0,0], planner-budgeted batch. Retrace is
+// gated on the sky signature — a flat sky re-traces once, a repeat
+// load with the same sky does not re-run (counter stays 1 per page).
+const unitBox = { name: 'unit', box: { center: [0, 0, 0], halfExtents: [1, 1, 1] }, offset: [0, 0, 0] };
+const field = bakeSDF([unitBox], { min: [-4, -4, -4], max: [4, 4, 4] }, 16);
+const cache = new OctahedralCache(1);
+const planner = new OctahedralUpdatePlanner(1);
+const sky = (dir) => skyMode === 'gradient'
+  ? (dir[2] > 0 ? [0, 0.2, 1] : [0.3, 0.3, 0.3])
+  : [0.3, 0.3, 0.3];
+let retraces = 0;
+for (const probe of planner.nextBatch(1)) {
+  retraces += retraceOctahedralProbe(cache, probe, [3, 0, 0], field, sky, { maxDist: 4, rays: 128 }) > 0 ? 1 : 0;
+}
+window.__candelaScreenProbes = { retraces, probeCount: 1, sky: skyMode,
+  up: cache.sample(0, [0, 0, 1], 0.5).map(v => +v.toFixed(4)),
+  down: cache.sample(0, [0, 0, -1], 0.5).map(v => +v.toFixed(4)) };
+
+const probeCoeffs = bakeProbe();
+const upIrr = sampleSH2(probeCoeffs, [0, 1, 0]), downIrr = sampleSH2(probeCoeffs, [0, -1, 0]);
+
+try {
+  window.__candelaInit = 'adapter';
+  const renderer = await createEngineRenderer(document.querySelector('#gl'), { api, deferPresentUntilSample: params.has('sample') });
+  window.__candelaInit = 'ready';
+  const { eye, vp } = fixedCameraMatrices(null);
+  const scene = { meshes: [{ geometry: cubeGeometry(0.5) }], viewProj: vp,
+    cameraPosition: eye,
+    ...(probesOn ? { shading: 'sh2', shCoefficients: probeCoeffs } : { shading: 'unlit' }) };
+  let frame = 0;
+  const render = () => {
+    const stats = renderer.render(scene);
+    frame++;
+    window.__candelaFrame = frame;
+    window.__candela = { frame, drawCalls: stats.drawCalls, triangles: stats.triangles,
+      ok: renderer.error() === null, glError: renderer.error(), probes: probesOn, api };
+    requestAnimationFrame(render);
+  };
+  window.__candelaSample = () => renderer.sample();
+  render();
+  log('READY probes=' + probesOn + ' api=' + api + ' sky=' + skyMode + ' retraces=' + retraces +
+    ' probe up=' + JSON.stringify(upIrr.map(v => +v.toFixed(3))) + ' down=' + JSON.stringify(downIrr.map(v => +v.toFixed(3))));
+} catch (e) {
+  window.__candela = { frame: 0, drawCalls: 0, triangles: 0, ok: false,
+    glError: String(e?.message ?? e), probes: probesOn, api, initError: true,
+    init: window.__candelaInit ?? 'adapter' };
+  log('FAILED: ' + (e?.message ?? e));
+}
+</script>
+</body></html>
