@@ -40,8 +40,12 @@ and Tier 0 fragment fallback are not run here. Probes remain the
 base term — SSGI is detail only, and SSGI off is exactly the
 probe/direct term (verified by the probe-base leg in the report
 below). Perf is the half-res compute time measured in-browser
-(<code>computeMs</code> in the report); headless/SwiftShader is
-correctness evidence only, not a named-GPU claim.</p>
+(<code>computeMs</code> in the report, with the running platform
+named as <code>hardware</code>); headless/SwiftShader is
+correctness evidence only, not a named-GPU claim. The moving
+source + camera-turn sequence and N-frame temporal leg are
+reported under <code>sequence</code>/<code>cameraTurn</code>/
+<code>temporal</code>.</p>
 <canvas id="scene" width="192" height="108"></canvas>
 <div class="controls">
 <button id="toggle" type="button">SSGI: ON — click to turn off</button>
@@ -64,16 +68,42 @@ const depth = new Float32Array(pixels).fill(1.0);
 const origins = new Float32Array(pixels * 3);
 const normals = new Float32Array(pixels * 3);
 for (let i = 0; i < pixels; i++) normals[i * 3 + 1] = 1;
-// Previous-frame feedback: red emissive panel over the top half.
-const prevFeedback = new Float32Array(pixels * 3);
-for (let y = 0; y < Math.floor(HH / 2); y++) {
-  for (let x = 0; x < HW; x++) prevFeedback[(y * HW + x) * 3] = 3;
+// Per-pixel origins on the view-space floor plane at depth 1:
+// pixel-centre NDC -> view coords, so each pixel marches from
+// its own surface point and the bounce depends on pixel position
+// (zero origins made every pixel identical — no moving source).
+{
+  const tanHalf = Math.tan(Math.PI / 6), aspect = HW / HH;
+  for (let py = 0; py < HH; py++) {
+    for (let px = 0; px < HW; px++) {
+      const idx = py * HW + px;
+      const xNdc = ((px + 0.5) * 2 / HW) - 1;
+      const yNdc = 1 - ((py + 0.5) * 2 / HH);
+      origins[idx * 3] = xNdc * tanHalf * aspect;
+      origins[idx * 3 + 1] = yNdc * tanHalf;
+      origins[idx * 3 + 2] = -1;
+    }
+  }
 }
+// Previous-frame feedback: a red emissive panel over the top half
+// whose x-position is the moving source. Panel width is a quarter
+// of the half-res width; positions move the bounce across the
+// frame (see the sequence leg below).
+const PANEL_W = Math.max(4, Math.floor(HW / 4));
+function feedbackFor(x0) {
+  const fb = new Float32Array(pixels * 3);
+  for (let y = 0; y < Math.floor(HH / 2); y++) {
+    for (let x = Math.max(0, x0); x < Math.min(HW, x0 + PANEL_W); x++) {
+      fb[(y * HW + x) * 3] = 3;
+    }
+  }
+  return fb;
+}
+const prevFeedback = feedbackFor(Math.floor(HW * 0.125));
 // Real perspective projector (ssgi.ts slice 2): camera at the view
 // origin looking down -z, 60° vertical FOV, aspect from the half-res
-// buffer. Origins stay at the view origin (zero origins); the march
-// samples the feedback buffer through projected pixel coords, so
-// hits land in the top-half panel only for rays that project there.
+// buffer. Origins are per-pixel on the depth-1 floor plane (above),
+// so hits land in the panel only for rays that project there.
 const projector = ssgiPerspectiveProjector(HW, HH, Math.PI / 3);
 
 const t0 = performance.now();
@@ -107,12 +137,49 @@ const meanR = (buf) => {
   let s = 0; for (let i = 0; i < buf.length; i += 3) s += buf[i];
   return s / (buf.length / 3);
 };
+// Moving-source + camera-turn sequence (#315 acceptance 2/3): the
+// same ssgiCompute/composite path, panel at three on-screen x
+// positions then fully off-screen (camera turned, source leaves).
+// Bounce centroid must track the panel; off-screen must return to
+// the probe/direct term (not black). Temporal leg: same input
+// repeated with prevComposite feedback must stay finite and
+// converge (successive max diff strictly decreasing).
+function computeFrame(x0, prevComposite) {
+  const res = ssgiCompute({ width: HW, height: HH, depth, prevFeedback: feedbackFor(x0), origins, normals, projector, options: { rays: 16, steps: 12, maxDist: 6 } });
+  const opts = prevComposite ? { prevComposite, feedbackBlend: 0.85 } : {};
+  const comp = ssgiComposite(res.indirect, HW, HH, direct, FULL_W, FULL_H, opts);
+  let wsum = 0, cx = 0;
+  for (let idx = 0; idx < pixels; idx++) {
+    const w = Math.max(0, res.indirect[idx * 3] || 0);
+    wsum += w; cx += w * (idx % HW);
+  }
+  return { x0, deltaMean: comp.deltaMean, deltaMax: comp.deltaMax, meanR: meanR(comp.composite), centroidX: wsum > 0 ? cx / wsum : -1, hits: res.hits, composite: comp.composite, finite: comp.composite.every(Number.isFinite) };
+}
+const seqPositions = [Math.floor(HW * 0.125), Math.floor(HW * 0.375), Math.floor(HW * 0.625)];
+const sequence = seqPositions.map((x0) => computeFrame(x0));
+const offFrame = computeFrame(-PANEL_W);
+const centroidSteps = sequence.every((f, i) => i === 0 || f.centroidX > sequence[i - 1].centroidX + 4);
+const movingOk = sequence.every((f) => f.deltaMean > 0 && f.hits > 0 && f.finite) && centroidSteps && offFrame.deltaMean === 0 && offFrame.meanR === meanR(off.composite);
+// Camera-turn fade: off-screen frame fed the previous on-screen
+// composite must land between off and previous (blend, not pop),
+// and a repeat must move closer still.
+const turn1 = computeFrame(-PANEL_W, sequence[sequence.length - 1].composite);
+const turn2 = computeFrame(-PANEL_W, turn1.composite);
+const fadeOk = turn1.meanR > meanR(off.composite) && turn1.meanR < sequence[sequence.length - 1].meanR && turn2.meanR < turn1.meanR && turn1.finite && turn2.finite;
+const maxDiff = (a, b) => { let m = 0; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
+let temporalFrames = [], prevComp = null, prevOut = null, diffs = [];
+for (const pos of [Math.floor(HW * 0.375), Math.floor(HW * 0.625), Math.floor(HW * 0.625), Math.floor(HW * 0.625)]) {
+  const f = computeFrame(pos, prevComp);
+  temporalFrames.push(f); if (prevOut) diffs.push(maxDiff(f.composite, prevOut)); prevComp = f.composite; prevOut = f.composite;
+}
+const temporalOk = temporalFrames.every((f) => f.finite) && diffs.length === 3 && diffs.every((d, i) => i === 0 || d < diffs[i - 1]) && diffs[diffs.length - 1] < diffs[0];
+const hardware = `${navigator.platform || 'unknown'} / ${navigator.userAgent} — Tier 1 CPU reference timed in-browser; SwiftShader correctness only`;
 const centre = Math.floor(HH / 2) * HW + Math.floor(HW / 2);
 const report = {
   ok: on.deltaMean > 0 && on.deltaMax > 0 && result.hits > 0 &&
       result.confidence[0] === 0 && result.confidence[centre] === 1 &&
       off.deltaMean === 0 && meanR(on.composite) > meanR(off.composite) + 0.01 &&
-      probeMaxDiff < 1e-6,
+      probeMaxDiff < 1e-6 && movingOk && fadeOk && temporalOk,
   lane: 'cpu', tier: 'Tier 1 CPU reference (Tier 2 compute / Tier 0 fragment fallback not run on this page — no silent degradation)',
   halfRes: [HW, HH], fullRes: [FULL_W, FULL_H],
   deltaMean: on.deltaMean, deltaMax: on.deltaMax,
@@ -122,6 +189,12 @@ const report = {
   centreConfidence: result.confidence[centre],
   probeBaseOk: probeMaxDiff < 1e-6, probeMaxDiff,
   computeMs,
+  hardware,
+  sequence: sequence.map(({ x0, deltaMean, deltaMax, meanR: m, centroidX, hits, finite }) => ({ x0, deltaMean, deltaMax, meanR: m, centroidX, hits, finite })),
+  offFrame: { deltaMean: offFrame.deltaMean, meanR: offFrame.meanR, hits: offFrame.hits, finite: offFrame.finite },
+  movingOk, fadeOk, temporalOk,
+  cameraTurn: { turnMeanR: turn1.meanR, turn2MeanR: turn2.meanR, offMeanR: meanR(off.composite), lastOnMeanR: sequence[sequence.length - 1].meanR },
+  temporal: { frames: temporalFrames.length, allFinite: temporalFrames.every((f) => f.finite), diffs },
 };
 
 const canvas = document.getElementById('scene');

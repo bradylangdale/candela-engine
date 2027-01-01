@@ -42,6 +42,22 @@ try {
   if (!report.probeBaseOk) fail(`probeBaseOk=false probeMaxDiff=${report.probeMaxDiff} — probe term not returned exactly`);
   if (!Number.isFinite(report.computeMs) || report.computeMs < 0)
     fail(`computeMs=${report.computeMs} — half-res compute not timed`);
+  if (typeof report.hardware !== 'string' || !report.hardware.length)
+    fail(`hardware=${report.hardware} — perf hardware not named`);
+  if (!Array.isArray(report.sequence) || report.sequence.length < 3)
+    fail(`sequence=${JSON.stringify(report.sequence)} — moving-source leg missing`);
+  else {
+    const seq = report.sequence;
+    if (!seq.every((f) => f.deltaMean > 0 && f.hits > 0 && f.finite))
+      fail(`sequence frame not bouncing: ${JSON.stringify(seq)}`);
+    if (!seq.every((f, i) => i === 0 || f.centroidX > seq[i - 1].centroidX + 4))
+      fail(`bounce centroid does not track moving source: ${JSON.stringify(seq.map((f) => f.centroidX))}`);
+  }
+  if (!report.movingOk) fail('movingOk=false — moving-source/off-frame leg failed');
+  if (!report.fadeOk) fail(`fadeOk=false cameraTurn=${JSON.stringify(report.cameraTurn)} — camera-turn fade failed`);
+  if (!report.temporalOk) fail(`temporalOk=false temporal=${JSON.stringify(report.temporal)} — N-frame ghosting leg failed`);
+  if (!report.temporal || report.temporal.frames < 4 || !report.temporal.allFinite)
+    fail(`temporal=${JSON.stringify(report.temporal)} — need >=4 finite frames`);
 
   // Toggle leg: the page must actually flip between the two frames.
   const toggled = await page.evaluate(() => window.__ssgiToggle());
