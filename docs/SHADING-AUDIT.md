@@ -50,11 +50,14 @@ Shared tail (all modes): IGN dither ±0.5/255 and emissive add
 2. **GI term is unshadowed in `gi`/`merged`** by design (probes already
    integrate occlusion/bounce) — stated in shader comments; audit
    confirms this is intentional, not a missing shadow pass.
-3. **Tonemap only in `pbr`/`merged`.** `lit`, `gi`, `combined`, `ibl`,
-   `sh2` output linear radiance directly; no mode carries a `tonemap`
-   scene flag. Owner: worker — decide whether ACES is a mode property
-   or a scene-level flag before the next GI slice. Filed as #356
-   (tonemap-flag decision).
+3. **Tonemap only in `pbr`/`merged` (resolved #356).** Decided:
+   scene-level flag, not a mode property — `SubmissionScene.tonemap`
+   (default false) packs at slot 107 (`u.tonemap` WGSL / `uTonemap`
+   GLSL) and both lanes apply the same ACES + sRGB tail after the
+   mode switch for every mode except `pbr` (5) / `merged` (7), which
+   keep their baked ACES. Emissive stays additive after the tail.
+   `lit`, `gi`, `combined`, `ibl`, `sh2`, `unlit` now gain ACES
+   on demand without changing the shading mode.
 4. **Sky-on-miss / directional in GI** (#319 acceptance) is present in
    the probe re-trace path (#350 dispatch/WGSL, #348/#344 planner),
    not in any shading mode yet — the GI shader samples baked probe
