@@ -105,6 +105,14 @@ DEMOS = [
      "Sponza: dynamic GI + physics",
      "Intel Sponza CC-BY derivative rendered by the engine submission layer: dynamic GI from the shared proxy set, physics crates + joint contraption, staged loading (#265). Asset staged from the pinned sponza-derivative-v1 release at build time (#302).",
      "#265"),
+    ("apps/web/merged-demo.html", "demos/merged/index.html",
+     "Merged shading proof",
+     "8-cell toggle matrix (GI x shadow/key x albedo) on both lanes, asserted by scripts/merged-check.mjs (#262).",
+     "#262"),
+    ("apps/web/texture-demo.html", "demos/texture/index.html",
+     "Texture submission proof",
+     "Checker baseColor reads differently on opposite squares plus a spread of presented colours on both lanes, asserted by scripts/texture-check.mjs (#260).",
+     "#260"),
 ]
 
 EXPORT_RE = re.compile(
