@@ -23,6 +23,11 @@ import { collectPageErrors, launchOptions, opt, serveRepo } from './harness.mjs'
 const out = opt('out', 'm2-ground-profile-check.json');
 const minFrames = 30, timeoutMs = 30000, webgpuTimeoutMs = 120000;
 const SMOOTHNESS_MAX = 15, AO_EFFECT_MAX = 5, AO_CONFIRM_DELTA = 10;
+//  - Cross-lane lit-ground parity: z >= -1.75 (outside the legit
+//    shadow edge at z=-2) WebGPU lum within 5/255 of WebGL2 per
+//    point — the CSM acne dip (210 vs 229 at z=-1.5, bias 1.3x)
+//    passes the 15 second-max gate but fails parity.
+const LIT_GROUND_MAX_DIFF = 5;
 const served = await serveRepo();
 const base = served.base;
 
@@ -127,6 +132,17 @@ if (on.profile && off.profile && !on.profile.some((r) => r.lum === null) && !off
   record.verdict = confirm >= AO_CONFIRM_DELTA ? 'ao-confirmed' : 'csm-acne';
   record.verdictDetail = `secondMax ao-on=${summaries.webgpuOn.secondMaxAdjacentDelta} ao-off=${summaries.webgpuOff.secondMaxAdjacentDelta} (confirm >= ${AO_CONFIRM_DELTA})`;
 } else record.verdict = 'inconclusive';
+// Cross-lane lit-ground parity (z >= -1.75): WebGPU vs WebGL2.
+for (const [key, v] of [['webgpuOn', on], ['webgpuOff', off]]) {
+  if (v.profile && wg.profile && !v.profile.some((r) => r.lum === null) && !wg.profile.some((r) => r.lum === null)) {
+    for (const r of v.profile) {
+      if (r.z < -1.75) continue;
+      const ref = wg.profile.find((q) => q.z === r.z);
+      if (ref && Math.abs(r.lum - ref.lum) > LIT_GROUND_MAX_DIFF)
+        summaries[key].failures.push(`lit-ground parity z=${r.z}: webgpu=${r.lum} webgl2=${ref.lum} diff=${+Math.abs(r.lum - ref.lum).toFixed(2)} > ${LIT_GROUND_MAX_DIFF}/255`);
+    }
+  }
+}
 record.ok = [summaries.webgl2, summaries.webgpuOn, summaries.webgpuOff].every((s) => s.failures.length === 0);
 writeFileSync(out, JSON.stringify(record, null, 2) + '\n');
 console.log(JSON.stringify(record, null, 2));
