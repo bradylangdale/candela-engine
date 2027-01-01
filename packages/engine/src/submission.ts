@@ -41,6 +41,14 @@ import {
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
 
 export {
+  POINT_SHADOW_FACES,
+  packPointShadowUniforms,
+  pointShadowFaceVPs,
+  shadowCasters,
+  shadowDrawCalls,
+  shadowPlan,
+} from "./submission-shadow";
+export {
   modelDeterminantSign,
   packCSMUniforms,
   packPBRUniforms,
@@ -51,15 +59,6 @@ export {
   SUBMISSION_UNIFORM_FLOATS,
 } from "./submission-uniforms";
 export { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
-
-export {
-  packPointShadowUniforms,
-  POINT_SHADOW_FACES,
-  pointShadowFaceVPs,
-  shadowCasters,
-  shadowDrawCalls,
-  shadowPlan,
-} from "./submission-shadow";
 
 /** Render backend actually in use. */
 export type SubmissionBackend = "webgpu" | "webgl2";
