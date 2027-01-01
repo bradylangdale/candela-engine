@@ -4,10 +4,10 @@
  *
  * WebGPU has no hardware RT and no mesh shaders, so Lumen traces
  * against signed distance fields (iq / Shadertoy lineage) instead.
- * This slice is the bake + query core; the global clipmap (slice 2,
- * below) and the tracer integration — soft-shadow / AO cone on both
- * the field and clipmap backends via shared sampler cores — are
- * follow-on slices. Demo wiring is a later slice.
+ * This slice is the bake + query core plus the global clipmap
+ * (slice 2, below). #415 wires the baked field into submission:
+ * both lanes upload it as an r16float 3D texture and sphere-trace
+ * an iq soft shadow in the fragment shader (see SubmissionSDF).
  *
  * Bake: voxelize a set of axis-aligned box instances (the engine's
  * capture geometry — see gi.ts) on a uniform grid of voxel centres,
@@ -775,4 +775,24 @@ export function aoConeClipmap(
     radius,
     samples,
   );
+}
+
+/** Encode baked distances as IEEE-754 half floats for GPU upload
+ * (#415): r16float is filterable in core WebGPU (r32float needs
+ * the float32-filterable feature), and half precision (~3 decimal
+ * digits) is far finer than a voxel at demo resolutions. */
+export function encodeSDFHalf(field: SDFField): Uint16Array {
+  const out = new Uint16Array(field.data.length);
+  const buf = new DataView(new ArrayBuffer(4));
+  for (let i = 0; i < field.data.length; i++) {
+    buf.setFloat32(0, field.data[i] ?? 0);
+    const bits = buf.getUint32(0);
+    const sign = (bits >> 16) & 0x8000;
+    const exp = ((bits >> 23) & 0xff) - 112;
+    const frac = bits & 0x7fffff;
+    if (exp >= 31) out[i] = sign | 0x7c00;
+    else if (exp <= 0) out[i] = sign;
+    else out[i] = sign | (exp << 10) | (frac >> 13);
+  }
+  return out;
 }

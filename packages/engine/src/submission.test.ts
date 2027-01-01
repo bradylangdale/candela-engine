@@ -418,11 +418,39 @@ describe("submission packing: all shading modes (#244 S4)", () => {
     expect([u[100], u[101], u[102]]).toEqual([4, 5, 6]);
   });
 
-  it("uniform block size matches the WGSL Uniforms struct (116 floats)", () => {
+  it("uniform block size matches the WGSL Uniforms struct (128 floats)", () => {
     // mat4+mat4 (32) + 5 vec4 rows (20) + sh array<vec4,9> (36)
     // + metalness row (4) + gi 3 vec4 rows (12) + alpha row (4)
-    // + point-shadow 2 vec4 rows (8, #250) = 116.
-    expect(SUBMISSION_UNIFORM_FLOATS).toBe(116);
+    // + point-shadow 2 vec4 rows (8, #250) + SDF 3 vec4 rows
+    // (12, #415) = 128.
+    expect(SUBMISSION_UNIFORM_FLOATS).toBe(128);
+  });
+
+  it("#415 SDF packing: origin/extent/params, zero when absent", () => {
+    const field = {
+      resolution: 64,
+      origin: [-2, 0, -2],
+      voxelSize: 0.0625,
+      data: new Float32Array(64 ** 3),
+      instances: [],
+      bounds: { min: [-2, 0, -2], max: [2, 4, 2] },
+      bakeMs: 0,
+    };
+    const on = packSubmissionUniforms(
+      { ...scene, sdf: { field, softness: 6, maxSteps: 99 } } as never,
+      scene.meshes[0]!,
+    );
+    expect([on[116], on[117], on[118], on[119]]).toEqual([-2, 0, -2, 1]);
+    expect([on[120], on[123]]).toEqual([4, 0.0625]);
+    expect([on[124], on[125], on[127]]).toEqual([6, 64, 1]);
+    expect(on[126]).toBeCloseTo(0.05);
+    const off = packSubmissionUniforms(scene, scene.meshes[0]!);
+    expect(off[119]).toBe(0);
+    const zero = packSubmissionUniforms(
+      { ...scene, sdf: { field, intensity: 0 } } as never,
+      scene.meshes[0]!,
+    );
+    expect(zero[119]).toBe(0);
   });
 
   it("#250+#260/#261 packing composes: texFlags/alpha/receive/shadow", () => {

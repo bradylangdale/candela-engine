@@ -23,6 +23,9 @@ struct Uniforms {
   giDims: vec3f, occlusionStrength: f32,
   alphaMode: f32, alphaCutoff: f32, receiveShadow: f32, tonemap: f32,
   shadowParams: vec4f, shadowParams2: vec4f,
+  sdfOrigin: vec3f, sdfEnabled: f32,
+  sdfExtent: vec3f, sdfVoxel: f32,
+  sdfParams: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var envTex: texture_cube<f32>;
@@ -41,6 +44,8 @@ struct PBRUniforms {
 }
 @group(0) @binding(6) var<uniform> pbr: PBRUniforms;
 @group(0) @binding(7) var giTex: texture_2d<f32>;
+@group(0) @binding(8) var sdfTex: texture_3d<f32>;
+@group(0) @binding(9) var sdfSamp: sampler;
 @group(0) @binding(3) var<uniform> csm: CSMUniforms;
 @group(0) @binding(4) var shadowTex: texture_depth_2d_array;
 @group(0) @binding(5) var shadowSamp: sampler;
@@ -225,6 +230,40 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, texel), face, 0));
   return lit * 0.25;
 }
+
+fn sdfDistanceAt(p: vec3f) -> f32 {
+  // Outside the baked volume: distance to the box, so the march
+  // exits instead of clamping to an edge voxel (#415).
+  let q = max(u.sdfOrigin - p, p - (u.sdfOrigin + u.sdfExtent));
+  let outside = length(max(q, vec3f(0.0)));
+  if (outside > 0.0) { return outside + u.sdfVoxel; }
+  let uvw = (p - u.sdfOrigin) / u.sdfExtent;
+  return textureSampleLevel(sdfTex, sdfSamp, uvw, 0.0).r;
+}
+fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
+  // iq soft shadow (#415): sphere-trace the baked SDF toward the
+  // point light; sdfParams = (softness k, maxSteps, bias, intensity).
+  if (u.sdfEnabled < 0.5 || u.receiveShadow < 0.5) { return 1.0; }
+  let toLight = u.lightPos - worldPos;
+  let len = length(toLight);
+  if (len < 0.0001) { return 1.0; }
+  let dir = toLight / len;
+  // Per-pixel jitter breaks voxel step-lattice contour bands on
+  // grazing floors (no temporal accumulation in this slice).
+  let jitter = fract(52.9829189 * fract(dot(fragXY,
+    vec2f(0.06711056, 0.00583715))));
+  var t = max(u.sdfParams.z, 0.001) + jitter * u.sdfVoxel * 2.0;
+  var res = 1.0;
+  let steps = i32(u.sdfParams.y);
+  for (var i: i32 = 0; i < 64; i = i + 1) {
+    if (i >= steps || t >= len - max(0.25, u.sdfVoxel * 4.0)) { break; }
+    let d = sdfDistanceAt(worldPos + n * u.sdfParams.z + dir * t);
+    if (d < 0.001) { res = 0.0; break; }
+    res = min(res, u.sdfParams.x * d / t);
+    t += max(d * 0.85, u.sdfVoxel * 0.15);
+  }
+  return mix(1.0, clamp(res, 0.0, 1.0), u.sdfParams.w);
+}
 @fragment fn fs(in: VertexOut) -> @location(0) vec4f {
   // #261 alpha: MASK discards below cutoff (textured baseColor only);
   // BLEND passes texture alpha through to the framebuffer alpha.
@@ -246,7 +285,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let v = normalize(u.cameraPos - in.worldPos);
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    let shadow = pointShadow(in.worldPos, n);
+    let shadow = pointShadow(in.worldPos, n) * sdfSoftShadow(in.worldPos, n, in.position.xy);
     rgb = base * (u.ambient + u.lightColor * diff * atten * shadow)
         + u.lightColor * spec * atten * shadow;
   } else if (u.mode > 4.5 && u.mode < 5.5) {
@@ -462,7 +501,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
     // Direct term shadowed (#250); GI probe term unshadowed.
-    let shadow = pointShadow(in.worldPos, n);
+    let shadow = pointShadow(in.worldPos, n) * sdfSoftShadow(in.worldPos, n, in.position.xy);
     rgb = base * (u.ambient + u.lightColor * diff * atten * shadow
         + u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265)
         + u.lightColor * spec * atten * shadow;
@@ -625,6 +664,7 @@ layout(location=4) in vec4 tangentIn;
 uniform mat4 uViewProj; uniform mat4 uModel;
 out vec3 vWorld; out vec3 vNormal; out vec3 vColor;
 out vec2 vUv; out vec4 vTangent;
+
 void main() {
   vec4 world = uModel * vec4(position, 1.0);
   vWorld = world.xyz;
@@ -663,6 +703,11 @@ uniform sampler2D uGiTex;
 uniform vec4 uShadowParams; uniform float uReceiveShadow;
 uniform vec3 uGiOrigin; uniform float uGiIntensity;
 uniform vec3 uGiSpacing; uniform vec3 uGiDims;
+precision highp sampler3D;
+uniform sampler3D uSdfTex;
+uniform vec3 uSdfOrigin; uniform float uSdfEnabled;
+uniform vec3 uSdfExtent; uniform float uSdfVoxel;
+uniform vec4 uSdfParams;
 out vec4 fragColor;
 vec3 shIrradiance(vec3 nIn) {
   vec3 n = normalize(nIn);
@@ -810,6 +855,33 @@ vec3 perturbNormal(vec3 nIn, vec4 tangentIn, vec2 uvIn) {
   vec3 b = normalize(cross(n, t) * ((hasTex(32.0) && tangentIn.w < 0.0) ? -1.0 : 1.0));
   return normalize(t * xy.x + b * xy.y + n * map.z);
 }
+float sdfDistanceAt(vec3 p) {
+  vec3 q = max(uSdfOrigin - p, p - (uSdfOrigin + uSdfExtent));
+  float outside = length(max(q, vec3(0.0)));
+  if (outside > 0.0) return outside + uSdfVoxel;
+  return textureLod(uSdfTex, (p - uSdfOrigin) / uSdfExtent, 0.0).r;
+}
+float sdfSoftShadow(vec3 worldPos, vec3 n) {
+  // iq soft shadow (#415), GLSL mirror of the WGSL march.
+  if (uSdfEnabled < 0.5 || uReceiveShadow < 0.5) return 1.0;
+  vec3 toLight = uLightPos - worldPos;
+  float len = length(toLight);
+  if (len < 0.0001) return 1.0;
+  vec3 dir = toLight / len;
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  float t = max(uSdfParams.z, 0.001) + jitter * uSdfVoxel * 2.0;
+  float res = 1.0;
+  int steps = int(uSdfParams.y);
+  for (int i = 0; i < 64; i++) {
+    if (i >= steps || t >= len - max(0.25, uSdfVoxel * 4.0)) break;
+    float d = sdfDistanceAt(worldPos + n * uSdfParams.z + dir * t);
+    if (d < 0.001) { res = 0.0; break; }
+    res = min(res, uSdfParams.x * d / t);
+    t += max(d * 0.85, uSdfVoxel * 0.15);
+  }
+  return mix(1.0, clamp(res, 0.0, 1.0), uSdfParams.w);
+}
 void main() {
   // #261 alpha: MASK discards below cutoff (textured baseColor only);
   // BLEND passes texture alpha through to the framebuffer alpha.
@@ -831,7 +903,7 @@ void main() {
     vec3 v = normalize(uCameraPos - vWorld);
     vec3 h = normalize(l + v);
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    float shadow = pointShadow(vWorld, n);
+    float shadow = pointShadow(vWorld, n) * sdfSoftShadow(vWorld, n);
     rgb = base * (uAmbient + uLightColor * diff * atten * shadow)
         + uLightColor * spec * atten * shadow;
   } else if (uMode > 3.5 && uMode < 4.5) {
@@ -1042,7 +1114,7 @@ void main() {
     vec3 v = normalize(uCameraPos - vWorld);
     vec3 h = normalize(l + v);
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
-    float shadow = pointShadow(vWorld, n);
+    float shadow = pointShadow(vWorld, n) * sdfSoftShadow(vWorld, n);
     rgb = base * (uAmbient + uLightColor * diff * atten * shadow
         + uGiIntensity * giIrradiance(vWorld, n) / 3.14159265)
         + uLightColor * spec * atten * shadow;

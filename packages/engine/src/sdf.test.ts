@@ -8,6 +8,7 @@ import {
   buildSDFClipmap,
   clipmapBudgetReport,
   clipmapDistance,
+  encodeSDFHalf,
   measureThinGeometryLeak,
   SDF_BUDGET_BYTES,
   type SDFInstance,
@@ -474,5 +475,16 @@ describe("SDFClipmap", () => {
     expect(() =>
       buildSDFClipmap([unitBox], nearBounds, farBounds, 16, 16),
     ).not.toThrow();
+  });
+});
+
+describe("encodeSDFHalf (#415 GPU upload)", () => {
+  it("encodes known values as IEEE half bits", () => {
+    const field = bakeSDF([unitBox], bounds4, 4);
+    field.data.set([0, 1, -1, 0.5, 2, -0.25]);
+    const half = encodeSDFHalf(field);
+    expect([...half.subarray(0, 6)]).toEqual([
+      0x0000, 0x3c00, 0xbc00, 0x3800, 0x4000, 0xb400,
+    ]);
   });
 });

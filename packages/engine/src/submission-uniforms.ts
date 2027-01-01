@@ -48,11 +48,13 @@ function modeOf(scene: SubmissionScene): number {
  * 2 BLEND), 105 `alphaCutoff`, 106 `receiveShadow` (#250; was
  * pad), 107 `tonemap` (#356 scene-level flag; was pad), 108-111
  * `shadowParams` (enabled, bias, normalBias, texel), 112-115
- * `shadowParams2` (near, far, -, -).
+ * `shadowParams2` (near, far, -, -), 116-119 `sdfOrigin`+enabled,
+ * 120-123 `sdfExtent`+voxelSize, 124-127 `sdfParams` (softness,
+ * maxSteps, bias, intensity) (#415).
  * Shadow rows append after the #260/#261 tail so texture/alpha
  * offsets never move. */
 export const SUBMISSION_UNIFORM_FLOATS =
-  16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8;
+  16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8 + 12;
 
 /** Alpha/cull state resolved from a material (#261). */
 export interface AlphaState {
@@ -244,6 +246,22 @@ export function packSubmissionUniforms(
     u[111] = 1 / shadow.mapSize; // PCF texel step
     u[112] = shadow.near;
     u[113] = shadow.far;
+  }
+  // #415 SDF soft shadow: all zero when absent (shader enabled
+  // check keeps non-SDF scenes exact).
+  const sdf = scene.sdf;
+  if (sdf && (sdf.intensity ?? 1) > 0) {
+    u.set(sdf.field.origin, 116);
+    u[119] = 1;
+    const extent = sdf.field.resolution * sdf.field.voxelSize;
+    u[120] = extent;
+    u[121] = extent;
+    u[122] = extent;
+    u[123] = sdf.field.voxelSize;
+    u[124] = sdf.softness ?? 8;
+    u[125] = Math.min(64, Math.max(1, Math.floor(sdf.maxSteps ?? 32)));
+    u[126] = sdf.bias ?? 0.05;
+    u[127] = Math.min(1, sdf.intensity ?? 1);
   }
   return u;
 }
