@@ -232,7 +232,11 @@ describe("softShadow", () => {
 
 describe("thin-geometry leak", () => {
   const bounds2 = { min: [-2, -2, -2] as const, max: [2, 2, 2] as const };
-  const ray = { origin: [0, 1.5, 0] as const, direction: [0, -1, 0] as const, maxDist: 4 };
+  const ray = {
+    origin: [0, 1.5, 0] as const,
+    direction: [0, -1, 0] as const,
+    maxDist: 4,
+  };
 
   it("reports detection and trace leak per resolution for a 0.08-thick plate", () => {
     const plate: SDFInstance = {
@@ -240,11 +244,26 @@ describe("thin-geometry leak", () => {
       box: { center: [0, 0, 0], halfExtents: [1, 0.04, 1] },
       offset: [0, 0, 0],
     };
-    const report = measureThinGeometryLeak(plate, bounds2, [16, 32, 64, 128], ray);
+    const report = measureThinGeometryLeak(
+      plate,
+      bounds2,
+      [16, 32, 64, 128],
+      ray,
+    );
     expect(report.rows.map((r) => r.resolution)).toEqual([16, 32, 64, 128]);
     // Voxel centres at ±voxelSize/2: inside the plate only when voxelSize/2 < 0.04.
-    expect(report.rows.map((r) => r.detected)).toEqual([false, false, true, true]);
-    expect(report.rows.map((r) => r.traceDistance)).toEqual([-1, -1, expect.any(Number), expect.any(Number)]);
+    expect(report.rows.map((r) => r.detected)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+    expect(report.rows.map((r) => r.traceDistance)).toEqual([
+      -1,
+      -1,
+      expect.any(Number),
+      expect.any(Number),
+    ]);
     const hit64 = report.rows[2]!.traceDistance;
     expect(hit64).toBeGreaterThan(1.3);
     expect(hit64).toBeLessThan(1.6); // true surface at y=0.04 -> distance 1.46
@@ -274,9 +293,15 @@ describe("thin-geometry leak", () => {
       box: { center: [0, 0, 0], halfExtents: [1, 0.04, 1] },
       offset: [0, 0, 0],
     };
-    expect(() => measureThinGeometryLeak(plate, bounds2, [], ray)).toThrow(/at least one resolution/);
-    expect(() => measureThinGeometryLeak(plate, bounds2, [1], ray)).toThrow(/resolution/);
-    expect(() => measureThinGeometryLeak(plate, bounds2, [32.5], ray)).toThrow(/resolution/);
+    expect(() => measureThinGeometryLeak(plate, bounds2, [], ray)).toThrow(
+      /at least one resolution/,
+    );
+    expect(() => measureThinGeometryLeak(plate, bounds2, [1], ray)).toThrow(
+      /resolution/,
+    );
+    expect(() => measureThinGeometryLeak(plate, bounds2, [32.5], ray)).toThrow(
+      /resolution/,
+    );
   });
 });
 
