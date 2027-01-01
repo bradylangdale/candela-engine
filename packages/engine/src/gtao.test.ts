@@ -4,6 +4,7 @@ import {
   GTAO_BIAS,
   GTAO_DIRECTIONS,
   GTAO_HORIZON_SCALE,
+  GTAO_VISIBILITY_GAIN,
   GTAO_INTENSITY,
   GTAO_RADIUS,
   GTAO_RINGS,
@@ -19,6 +20,7 @@ import {
   gtaoStepOffset,
   gtaoVisibility,
 } from "./gtao";
+import { AO_WGSL, GTAO_FRAG } from "./submission-shaders";
 
 describe("#314 GTAO — horizon integration reference", () => {
   it("directions are deterministic, unit length, golden-angle spaced", () => {
@@ -71,6 +73,47 @@ describe("#314 GTAO — horizon integration reference", () => {
       (1 / Math.sqrt(5)) * 0.5,
       6,
     );
+  });
+
+  it("occluder ratio gates on the world-space height bias like the shaders (#377)", () => {
+    const normal: [number, number, number] = [0, 1, 0];
+    const dir: [number, number, number] = [1, 0, 0];
+    // Height 0.005 < GTAO_BIAS (0.01): rejected by the default gate,
+    // matching `height > ao.bias` / `height > uBias` in the passes.
+    expect(gtaoOccluderRatio([1, 0.005, 0], normal, dir, 10, 1)).toBe(0);
+    // Height exactly at the bias is still rejected (strict >).
+    expect(gtaoOccluderRatio([1, GTAO_BIAS, 0], normal, dir, 10, 1)).toBe(0);
+    // Above the bias the ratio is the plain sin * falloff.
+    expect(gtaoOccluderRatio([1, 0.5, 0], normal, dir, 10, 1)).toBeCloseTo(
+      (0.5 / Math.sqrt(1.25)) * 0.95,
+      6,
+    );
+    // An explicit bias of 0 restores the tangent-plane gate.
+    expect(gtaoOccluderRatio([1, 0.005, 0], normal, dir, 10, 1, 0)).toBeCloseTo(
+      (0.005 / Math.sqrt(1.000025)) * 0.95,
+      6,
+    );
+  });
+
+  it("shader mirrors: constants, bias gate, visibility gain, IGN (#377)", () => {
+    for (const src of [AO_WGSL, GTAO_FRAG]) {
+      expect(src).toContain("16"); // 16 directions
+      expect(src).toContain("12"); // 12 steps
+      expect(src).toContain("2.39996322972865"); // golden angle pi*(3-sqrt(5))
+      expect(src).toContain("0.618033988749895"); // golden-ratio jitter
+      expect(src).toContain("0.85"); // GTAO_VISIBILITY_GAIN
+      expect(src).toContain("0.5"); // step-distance falloff
+      expect(src).toContain("52.9829189"); // IGN constant
+      expect(src).toContain("0.06711056");
+      expect(src).toContain("0.00583715");
+    }
+    expect(AO_WGSL).toContain("height > ao.bias");
+    expect(GTAO_FRAG).toContain("height > uBias");
+    expect(GTAO_FRAG).toContain("(ign - 0.5) / 255.0");
+    expect(AO_WGSL).toContain("(ign - 0.5) / 255.0");
+    expect(GTAO_DIRECTIONS).toBe(16);
+    expect(GTAO_STEPS).toBe(12);
+    expect(GTAO_VISIBILITY_GAIN).toBe(0.85);
   });
 
   it("step distances are jittered, increasing, and inside the radius", () => {
