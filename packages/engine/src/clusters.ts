@@ -725,8 +725,10 @@ export function executeClusterAssignment(
   return { grid, indices, offsets, counts, rawCounts, dropped, total: running };
 }
 
-/** Submission cluster light: world-space position + colour for the
- * fragment-shader term (#418). `intensity` defaults to 1. */
+/**
+ * Submission cluster light: world-space position + colour for the
+ * fragment-shader term (#418). `intensity` defaults to 1.
+ */
 export interface SubmissionClusterLight {
   position: readonly [number, number, number];
   color: readonly [number, number, number];
@@ -766,7 +768,9 @@ export function packClusterUniforms(
 ): Float32Array {
   validateClusterGrid(grid);
   if (view.length !== 16) {
-    throw new RangeError(`packClusterUniforms: view must be 16 floats, got ${view.length}`);
+    throw new RangeError(
+      `packClusterUniforms: view must be 16 floats, got ${view.length}`,
+    );
   }
   const out = new Float32Array(32);
   out.set(view.subarray(0, 16), 0);

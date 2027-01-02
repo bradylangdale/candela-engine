@@ -28,6 +28,7 @@ import {
 
 export type { SubmissionTexture } from "./textures";
 
+import type { ClusterGrid, SubmissionClusterLight } from "./clusters";
 import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math";
 import type { SDFField } from "./sdf";
 import {
@@ -40,7 +41,6 @@ import {
   resolvePointShadow,
 } from "./submission-uniforms";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
-import type { ClusterGrid, SubmissionClusterLight } from "./clusters";
 
 export {
   POINT_SHADOW_FACES,
@@ -310,8 +310,10 @@ export interface SubmissionSDF {
   version?: number;
 }
 
-/** Clustered point lights (#418): world-space lights + grid + the
- * world->view matrix the fragment shader uses for depth slices. */
+/**
+ * Clustered point lights (#418): world-space lights + grid + the
+ * world->view matrix the fragment shader uses for depth slices.
+ */
 export interface SubmissionClusters {
   lights: readonly SubmissionClusterLight[];
   grid: ClusterGrid;

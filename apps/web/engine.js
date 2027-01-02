@@ -6104,11 +6104,31 @@ export class WebGPURenderer {
         r.clusterComputeLayout = r.device.createBindGroupLayout({
             entries: [
                 { binding: 0, visibility: 0x4, buffer: { type: "uniform" } },
-                { binding: 1, visibility: 0x4, buffer: { type: "storage", hasDynamicOffset: false } },
-                { binding: 2, visibility: 0x4, buffer: { type: "storage", hasDynamicOffset: false } },
-                { binding: 3, visibility: 0x4, buffer: { type: "storage", hasDynamicOffset: false } },
-                { binding: 4, visibility: 0x4, buffer: { type: "storage", hasDynamicOffset: false } },
-                { binding: 5, visibility: 0x4, buffer: { type: "storage", hasDynamicOffset: false } },
+                {
+                    binding: 1,
+                    visibility: 0x4,
+                    buffer: { type: "storage", hasDynamicOffset: false },
+                },
+                {
+                    binding: 2,
+                    visibility: 0x4,
+                    buffer: { type: "storage", hasDynamicOffset: false },
+                },
+                {
+                    binding: 3,
+                    visibility: 0x4,
+                    buffer: { type: "storage", hasDynamicOffset: false },
+                },
+                {
+                    binding: 4,
+                    visibility: 0x4,
+                    buffer: { type: "storage", hasDynamicOffset: false },
+                },
+                {
+                    binding: 5,
+                    visibility: 0x4,
+                    buffer: { type: "storage", hasDynamicOffset: false },
+                },
             ],
         });
         // Rebuild texPipelineLayout with @group(2) (mkPipeline below uses
@@ -6577,7 +6597,10 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             const x = view[0] * p[0] + view[4] * p[1] + view[8] * p[2] + view[12];
             const y = view[1] * p[0] + view[5] * p[1] + view[9] * p[2] + view[13];
             const z = view[2] * p[0] + view[6] * p[1] + view[10] * p[2] + view[14];
-            return { position: [x, y, z], radius: l.radius };
+            return {
+                position: [x, y, z],
+                radius: l.radius,
+            };
         });
         const mk = (bytes) => d.createBuffer({ size: Math.max(4, bytes), usage: STORAGE | COPY_DST });
         const zeroU32 = (n) => {
@@ -6596,9 +6619,13 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         const key = `${grid.clusterX}x${grid.clusterY}x${grid.depthSlices}x${grid.maxLightsPerCluster}`;
         let pipeline = this.clusterPipelineCache.get(key);
         if (!pipeline) {
-            const module = d.createShaderModule({ code: clusterAssignmentWgsl(grid) });
+            const module = d.createShaderModule({
+                code: clusterAssignmentWgsl(grid),
+            });
             pipeline = d.createComputePipeline({
-                layout: d.createPipelineLayout({ bindGroupLayouts: [this.clusterComputeLayout] }),
+                layout: d.createPipelineLayout({
+                    bindGroupLayouts: [this.clusterComputeLayout],
+                }),
                 compute: { module, entryPoint: "countMain" },
             });
             // One pipeline per entry point: count and fill share the
@@ -6606,11 +6633,15 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             this.clusterPipelineCache.set(key, {
                 count: pipeline,
                 prefix: d.createComputePipeline({
-                    layout: d.createPipelineLayout({ bindGroupLayouts: [this.clusterComputeLayout] }),
+                    layout: d.createPipelineLayout({
+                        bindGroupLayouts: [this.clusterComputeLayout],
+                    }),
                     compute: { module, entryPoint: "prefixMain" },
                 }),
                 fill: d.createComputePipeline({
-                    layout: d.createPipelineLayout({ bindGroupLayouts: [this.clusterComputeLayout] }),
+                    layout: d.createPipelineLayout({
+                        bindGroupLayouts: [this.clusterComputeLayout],
+                    }),
                     compute: { module, entryPoint: "fillMain" },
                 }),
             });
@@ -6641,7 +6672,10 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         // Fragment group: world-space lights + view matrix.
         const fragLightsBuf = mk(encodeSubmissionClusterLights(clusters.lights).byteLength);
         d.queue.writeBuffer(fragLightsBuf, 0, encodeSubmissionClusterLights(clusters.lights));
-        const clusterUniformBuf = d.createBuffer({ size: 128, usage: UNIFORM | COPY_DST });
+        const clusterUniformBuf = d.createBuffer({
+            size: 128,
+            usage: UNIFORM | COPY_DST,
+        });
         d.queue.writeBuffer(clusterUniformBuf, 0, packClusterUniforms(grid, view, [w, h], true));
         return d.createBindGroup({
             layout: this.clusterLayout,
@@ -6661,7 +6695,16 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         const STORAGE = 0x20, COPY_DST = 0x08, UNIFORM = 0x40;
         const one = d.createBuffer({ size: 4, usage: STORAGE | COPY_DST });
         const uniformBuf = d.createBuffer({ size: 128, usage: UNIFORM | COPY_DST });
-        d.queue.writeBuffer(uniformBuf, 0, packClusterUniforms({ clusterX: 1, clusterY: 1, depthSlices: 1, fovY: Math.PI / 3, aspect: 1, near: 0.1, far: 100, maxLightsPerCluster: 1 }, new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), [1, 1], false));
+        d.queue.writeBuffer(uniformBuf, 0, packClusterUniforms({
+            clusterX: 1,
+            clusterY: 1,
+            depthSlices: 1,
+            fovY: Math.PI / 3,
+            aspect: 1,
+            near: 0.1,
+            far: 100,
+            maxLightsPerCluster: 1,
+        }, new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), [1, 1], false));
         this.dummyClusterGroup = d.createBindGroup({
             layout: this.clusterLayout,
             entries: [
