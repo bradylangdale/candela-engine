@@ -2650,8 +2650,12 @@ export function packSubmissionUniforms(scene, mesh) {
     u[44] = color[0];
     u[45] = color[1];
     u[46] = color[2];
-    u[47] = mesh.material?.roughness ?? scene.roughness ?? 0.9;
-    u[88] = mesh.material?.metalness ?? 0;
+    // Metal/rough defaults + clamps (#435): dielectric rough surface
+    // when a material omits the factors; out-of-range factors clamp
+    // instead of producing negative diffuse / inverted Fresnel.
+    const clamp01 = (v) => Math.min(1, Math.max(0, v));
+    u[47] = clamp01(mesh.material?.roughness ?? scene.roughness ?? 0.9);
+    u[88] = clamp01(mesh.material?.metalness ?? 0);
     u[89] = mesh.material?.useFaceColor ? 1 : 0;
     u[51] = scene.envChain ? scene.envChain.length - 1 : 0;
     const emissive = mesh.emissive ?? [0, 0, 0];
@@ -2976,6 +2980,12 @@ struct VertexOut {
 @group(1) @binding(8) var occlusionTex: texture_2d<f32>;
 @group(1) @binding(9) var occlusionSamp: sampler;
 fn hasTex(flag: f32) -> bool { return (i32(u.texFlags) & i32(flag)) != 0; }
+// Schlick Fresnel (#435): f0 = mix(0.04, albedo, metal) at the call
+// site, so dielectrics keep their 4% normal-incidence specular and
+// every surface goes to full reflectance at grazing angles.
+fn schlickFresnel(f0: vec3f, cosTheta: f32) -> vec3f {
+  return f0 + (vec3f(1.0) - f0) * pow(1.0 - cosTheta, 5.0);
+}
 fn perturbNormal(nIn: vec3f, tangentIn: vec4f, uvIn: vec2f) -> vec3f {
   let n = normalize(nIn);
   let map = textureSample(normalTex, normalSamp, uvIn).rgb * 2.0 - 1.0;
@@ -3180,18 +3190,24 @@ fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
     // Textured material (#260): flags select which slots sample.
     // Factor-only meshes (flags 0) take the exact pre-#260 path.
     var n = normalize(in.normal);
-    var metal = u.metalness;
-    var rough = u.pad0;
+    var metal = clamp(u.metalness, 0.0, 1.0);
+    var rough = clamp(u.pad0, 0.0, 1.0);
     var albedo = select(base, in.color, u.useFace > 0.5);
     var occ = 1.0;
     if (hasTex(1.0)) { albedo = textureSample(baseColorTex, baseColorSamp, in.uv).rgb * u.color; }
     if (hasTex(2.0)) {
       let mr = textureSample(mrTex, mrSamp, in.uv);
-      metal = u.metalness * mr.b;
-      rough = u.pad0 * mr.g;
+      metal = clamp(u.metalness * mr.b, 0.0, 1.0);
+      rough = clamp(u.pad0 * mr.g, 0.0, 1.0);
     }
     if (hasTex(4.0)) { n = perturbNormal(in.normal, in.tangent, in.uv); }
     if (hasTex(16.0)) { occ = mix(1.0, textureSample(occlusionTex, occlusionSamp, in.uv).r, u.occlusionStrength); }
+    // Real view direction + Fresnel specular (#435): the old
+    // vec3(0,0,-1) half-vector pinned highlights to the -Z axis and
+    // spec * metal gave dielectrics (stone, plaster) no specular
+    // at all. Diffuse is (1 - metal): metals reflect, not diffuse.
+    let viewDir = normalize(u.cameraPos - in.worldPos);
+    let f0 = mix(vec3f(0.04), albedo, metal);
     var radiance = vec3f(0.0);
     for (var i: i32 = 0; i < 8; i = i + 1) {
       let toLight = pbr.lightPos[i].xyz - in.worldPos;
@@ -3200,9 +3216,10 @@ fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
         let l = toLight / dist;
         let atten = pow(1.0 - dist / pbr.lightRadius, 2.0);
         let ndl = max(dot(n, l), 0.0);
-        let h = normalize(l + vec3f(0.0, 0.0, -1.0));
-        let spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, rough)) * metal;
-        radiance += albedo * occ * pbr.lightColor[i].xyz * ndl * atten
+        let h = normalize(l + viewDir);
+        let spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, rough))
+          * schlickFresnel(f0, max(dot(viewDir, h), 0.0));
+        radiance += albedo * occ * (1.0 - metal) * pbr.lightColor[i].xyz * ndl * atten
           + pbr.lightColor[i].xyz * spec * atten;
       }
     }
@@ -3232,18 +3249,24 @@ fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
       shadow = lit * 0.25; }
     let keyDir = normalize(csm.keyPos - in.worldPos);
     let keyNdl = max(dot(n, keyDir), 0.0);
-    let kh = normalize(keyDir + vec3f(0.0, 0.0, -1.0));
-    let keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * csm.keyColor * keyNdl * shadow
+    let kh = normalize(keyDir + viewDir);
+    let keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough))
+      * schlickFresnel(f0, max(dot(viewDir, kh), 0.0));
+    radiance += albedo * occ * (1.0 - metal) * csm.keyColor * keyNdl * shadow
       + csm.keyColor * keySpec * shadow;
     let fillDir = normalize(pbr.fillPos - in.worldPos);
     let fillNdl = max(dot(n, fillDir), 0.0);
-    let fh = normalize(fillDir + vec3f(0.0, 0.0, -1.0));
-    let fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * pbr.fillColor * fillNdl + pbr.fillColor * fillSpec;
-    let f0 = mix(vec3f(0.04), albedo, metal);
+    let fh = normalize(fillDir + viewDir);
+    let fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, rough))
+      * schlickFresnel(f0, max(dot(viewDir, fh), 0.0));
+    radiance += albedo * occ * (1.0 - metal) * pbr.fillColor * fillNdl
+      + pbr.fillColor * fillSpec;
+    // Roughness-aware env Fresnel on n.v (#435), replacing the
+    // up-facing (0.4 + 0.6 * n.y) fake.
+    let ndv = max(dot(n, viewDir), 0.0);
+    let fEnv = f0 + (max(vec3f(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
     radiance += albedo * occ * pbr.envRadiance * (1.0 - metal)
-      + f0 * pbr.envRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
+      + fEnv * pbr.envRadiance * (1.0 - rough);
     let x = max(radiance, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
@@ -3311,16 +3334,19 @@ fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
     // is NOT shadow-mapped again (probes already integrate
     // occlusion/bounce).
     var n = normalize(in.normal);
-    var metal = u.metalness;
-    var rough = u.pad0;
+    var metal = clamp(u.metalness, 0.0, 1.0);
+    var rough = clamp(u.pad0, 0.0, 1.0);
     var albedo = select(base, in.color, u.useFace > 0.5);
     var occ = 1.0;
     if (hasTex(1.0)) { albedo = textureSample(baseColorTex, baseColorSamp, in.uv).rgb * u.color; }
     if (hasTex(2.0)) {
       let mr = textureSample(mrTex, mrSamp, in.uv);
-      metal = u.metalness * mr.b;
-      rough = u.pad0 * mr.g;
+      metal = clamp(u.metalness * mr.b, 0.0, 1.0);
+      rough = clamp(u.pad0 * mr.g, 0.0, 1.0);
     }
+    // Real view + Fresnel specular (#435), mode 5 twin.
+    let viewDir = normalize(u.cameraPos - in.worldPos);
+    let f0 = mix(vec3f(0.04), albedo, metal);
     if (hasTex(4.0)) { n = perturbNormal(in.normal, in.tangent, in.uv); }
     if (hasTex(16.0)) { occ = mix(1.0, textureSample(occlusionTex, occlusionSamp, in.uv).r, u.occlusionStrength); }
     // Normal bias: sample from worldPos pushed along the normal
@@ -3350,28 +3376,31 @@ fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
     var radiance = vec3f(0.0);
     let keyDir = normalize(csm.keyPos - in.worldPos);
     let keyNdl = max(dot(n, keyDir), 0.0);
-    let kh = normalize(keyDir + vec3f(0.0, 0.0, -1.0));
-    let keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * csm.keyColor * keyNdl * shadow
+    let kh = normalize(keyDir + viewDir);
+    let keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough))
+      * schlickFresnel(f0, max(dot(viewDir, kh), 0.0));
+    radiance += albedo * occ * (1.0 - metal) * csm.keyColor * keyNdl * shadow
       + csm.keyColor * keySpec * shadow;
     let toLight = u.lightPos - in.worldPos;
     let dist = length(toLight);
     let l = toLight / max(dist, 0.0001);
     let diff = max(dot(n, l), 0.0);
     let atten = u.intensity / (1.0 + 0.12 * dist * dist);
-    let v = normalize(u.cameraPos - in.worldPos);
-    let h = normalize(l + v);
-    let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35 * metal;
-    radiance += albedo * occ * u.lightColor * diff * atten
+    let h = normalize(l + viewDir);
+    let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35
+      * schlickFresnel(f0, max(dot(viewDir, h), 0.0));
+    radiance += albedo * occ * (1.0 - metal) * u.lightColor * diff * atten
       + u.lightColor * spec * atten;
-    radiance += albedo * occ * u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265;
+    radiance += albedo * occ * (1.0 - metal) * u.giIntensity
+      * giIrradiance(in.worldPos, n) / 3.14159265;
     // Env/fill term (#355): same PBR env form as mode 5 — diffuse
     // fill scaled by (1 - metal), plus Fresnel-weighted specular.
     // pbr.envRadiance is the zero-filled PBR pack when scene.pbr
     // is absent, so the term is exact-zero without a PBR scene.
-    let f0 = mix(vec3f(0.04), albedo, metal);
+    let ndv = max(dot(n, viewDir), 0.0);
+    let fEnv = f0 + (max(vec3f(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
     radiance += albedo * occ * pbr.envRadiance * (1.0 - metal)
-      + f0 * pbr.envRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
+      + fEnv * pbr.envRadiance * (1.0 - rough);
     let x = max(radiance, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
@@ -3731,9 +3760,17 @@ float pcf4(sampler2D depthMap, vec2 uv, float d, float texel, float bias) {
   return lit * 0.25;
 }
 bool hasTex(float flag) { return (int(uTexFlags) & int(flag)) != 0; }
+// Schlick Fresnel (#435), WGSL twin: see schlickFresnel there.
+vec3 schlickFresnel(vec3 f0, float cosTheta) {
+  return f0 + (vec3(1.0) - f0) * pow(1.0 - cosTheta, 5.0);
+}
+// Material maps sample with implicit LOD (#435): textureLod(...,0)
+// bypassed the uploaded mip chain entirely on WebGL2 (WGSL
+// textureSample already used derivatives), so grazing surfaces
+// aliased/banded. Shadow/env keep explicit LOD.
 vec3 perturbNormal(vec3 nIn, vec4 tangentIn, vec2 uvIn) {
   vec3 n = normalize(nIn);
-  vec3 map = textureLod(uNormalTex, uvIn, 0.0).rgb * 2.0 - 1.0;
+  vec3 map = texture(uNormalTex, uvIn).rgb * 2.0 - 1.0;
   vec2 xy = map.xy * uNormalScale;
   vec3 t;
   if (hasTex(32.0)) {
@@ -3777,7 +3814,7 @@ void main() {
   // BLEND passes texture alpha through to the framebuffer alpha.
   float outAlpha = 1.0;
   if (hasTex(1.0)) {
-    float a = textureLod(uBaseColorTex, vUv, 0.0).a * uBaseColorAlpha;
+    float a = texture(uBaseColorTex, vUv).a * uBaseColorAlpha;
     if (uAlphaMode > 0.5 && uAlphaMode < 1.5 && a < uAlphaCutoff) discard;
     if (uAlphaMode > 1.5) outAlpha = a;
   }
@@ -3847,18 +3884,21 @@ void main() {
   } else if (uMode > 4.5 && uMode < 5.5) {
     // Textured material (#260): flags select which slots sample.
     vec3 n = normalize(vNormal);
-    float metal = uMetalness;
-    float rough = uRoughness;
+    float metal = clamp(uMetalness, 0.0, 1.0);
+    float rough = clamp(uRoughness, 0.0, 1.0);
     vec3 albedo = uUseFace > 0.5 ? vColor : base;
     float occ = 1.0;
-    if (hasTex(1.0)) albedo = textureLod(uBaseColorTex, vUv, 0.0).rgb * uColor;
+    if (hasTex(1.0)) albedo = texture(uBaseColorTex, vUv).rgb * uColor;
     if (hasTex(2.0)) {
-      vec4 mr = textureLod(uMrTex, vUv, 0.0);
-      metal = uMetalness * mr.b;
-      rough = uRoughness * mr.g;
+      vec4 mr = texture(uMrTex, vUv);
+      metal = clamp(uMetalness * mr.b, 0.0, 1.0);
+      rough = clamp(uRoughness * mr.g, 0.0, 1.0);
     }
     if (hasTex(4.0)) n = perturbNormal(vNormal, vTangent, vUv);
-    if (hasTex(16.0)) occ = mix(1.0, textureLod(uOcclusionTex, vUv, 0.0).r, uOcclusionStrength);
+    if (hasTex(16.0)) occ = mix(1.0, texture(uOcclusionTex, vUv).r, uOcclusionStrength);
+    // Real view + Fresnel specular (#435), WGSL mode 5 twin.
+    vec3 viewDir = normalize(uCameraPos - vWorld);
+    vec3 f0 = mix(vec3(0.04), albedo, metal);
     vec3 radiance = vec3(0.0);
     for (int i = 0; i < 8; i++) {
       vec3 toLight = uLightPos8[i] - vWorld;
@@ -3867,9 +3907,10 @@ void main() {
         vec3 l = toLight / dist;
         float atten = pow(1.0 - dist / uLightRadius, 2.0);
         float ndl = max(dot(n, l), 0.0);
-        vec3 h = normalize(l + vec3(0.0, 0.0, -1.0));
-        float spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, rough)) * metal;
-        radiance += albedo * occ * uLightColor8[i] * ndl * atten
+        vec3 h = normalize(l + viewDir);
+        vec3 spec = pow(max(dot(n, h), 0.0), mix(32.0, 4.0, rough))
+          * schlickFresnel(f0, max(dot(viewDir, h), 0.0));
+        radiance += albedo * occ * (1.0 - metal) * uLightColor8[i] * ndl * atten
           + uLightColor8[i] * spec * atten;
       }
     }
@@ -3901,17 +3942,22 @@ void main() {
     }
     vec3 keyDir = normalize(uKeyPos - vWorld);
     float keyNdl = max(dot(n, keyDir), 0.0);
-    vec3 kh = normalize(keyDir + vec3(0.0, 0.0, -1.0));
-    float keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * uKeyColor * keyNdl * shadow + uKeyColor * keySpec * shadow;
+    vec3 kh = normalize(keyDir + viewDir);
+    vec3 keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough))
+      * schlickFresnel(f0, max(dot(viewDir, kh), 0.0));
+    radiance += albedo * occ * (1.0 - metal) * uKeyColor * keyNdl * shadow
+      + uKeyColor * keySpec * shadow;
     vec3 fillDir = normalize(uFillPos - vWorld);
     float fillNdl = max(dot(n, fillDir), 0.0);
-    vec3 fh = normalize(fillDir + vec3(0.0, 0.0, -1.0));
-    float fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * uFillColor * fillNdl + uFillColor * fillSpec;
-    vec3 f0 = mix(vec3(0.04), albedo, metal);
+    vec3 fh = normalize(fillDir + viewDir);
+    vec3 fillSpec = pow(max(dot(n, fh), 0.0), mix(32.0, 4.0, rough))
+      * schlickFresnel(f0, max(dot(viewDir, fh), 0.0));
+    radiance += albedo * occ * (1.0 - metal) * uFillColor * fillNdl
+      + uFillColor * fillSpec;
+    float ndv = max(dot(n, viewDir), 0.0);
+    vec3 fEnv = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
     radiance += albedo * occ * uEnvRadiance * (1.0 - metal)
-      + f0 * uEnvRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
+      + fEnv * uEnvRadiance * (1.0 - rough);
     vec3 x = max(radiance, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
@@ -3929,18 +3975,20 @@ void main() {
     // is NOT shadow-mapped again (probes already integrate
     // occlusion/bounce).
     vec3 n = normalize(vNormal);
-    float metal = uMetalness;
-    float rough = uRoughness;
+    float metal = clamp(uMetalness, 0.0, 1.0);
+    float rough = clamp(uRoughness, 0.0, 1.0);
     vec3 albedo = uUseFace > 0.5 ? vColor : base;
     float occ = 1.0;
-    if (hasTex(1.0)) albedo = textureLod(uBaseColorTex, vUv, 0.0).rgb * uColor;
+    if (hasTex(1.0)) albedo = texture(uBaseColorTex, vUv).rgb * uColor;
     if (hasTex(2.0)) {
-      vec4 mr = textureLod(uMrTex, vUv, 0.0);
-      metal = uMetalness * mr.b;
-      rough = uRoughness * mr.g;
+      vec4 mr = texture(uMrTex, vUv);
+      metal = clamp(uMetalness * mr.b, 0.0, 1.0);
+      rough = clamp(uRoughness * mr.g, 0.0, 1.0);
     }
+    vec3 viewDir = normalize(uCameraPos - vWorld);
+    vec3 f0 = mix(vec3(0.04), albedo, metal);
     if (hasTex(4.0)) n = perturbNormal(vNormal, vTangent, vUv);
-    if (hasTex(16.0)) occ = mix(1.0, textureLod(uOcclusionTex, vUv, 0.0).r, uOcclusionStrength);
+    if (hasTex(16.0)) occ = mix(1.0, texture(uOcclusionTex, vUv).r, uOcclusionStrength);
     // Normal bias: sample from vWorld pushed along n (mirrors
     // pointShadow) so shadow edges attach to the caster footprint
     // instead of peter-panning off it.
@@ -3970,26 +4018,31 @@ void main() {
     vec3 radiance = vec3(0.0);
     vec3 keyDir = normalize(uKeyPos - vWorld);
     float keyNdl = max(dot(n, keyDir), 0.0);
-    vec3 kh = normalize(keyDir + vec3(0.0, 0.0, -1.0));
-    float keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough)) * metal;
-    radiance += albedo * occ * uKeyColor * keyNdl * shadow + uKeyColor * keySpec * shadow;
+    vec3 kh = normalize(keyDir + viewDir);
+    vec3 keySpec = pow(max(dot(n, kh), 0.0), mix(32.0, 4.0, rough))
+      * schlickFresnel(f0, max(dot(viewDir, kh), 0.0));
+    radiance += albedo * occ * (1.0 - metal) * uKeyColor * keyNdl * shadow
+      + uKeyColor * keySpec * shadow;
     vec3 toLight = uLightPos - vWorld;
     float dist = length(toLight);
     vec3 l = toLight / max(dist, 0.0001);
     float diff = max(dot(n, l), 0.0);
     float atten = uIntensity / (1.0 + 0.12 * dist * dist);
-    vec3 v = normalize(uCameraPos - vWorld);
-    vec3 h = normalize(l + v);
-    float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35 * metal;
-    radiance += albedo * occ * uLightColor * diff * atten + uLightColor * spec * atten;
-    radiance += albedo * occ * uGiIntensity * giIrradiance(vWorld, n) / 3.14159265;
+    vec3 h = normalize(l + viewDir);
+    vec3 spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35
+      * schlickFresnel(f0, max(dot(viewDir, h), 0.0));
+    radiance += albedo * occ * (1.0 - metal) * uLightColor * diff * atten
+      + uLightColor * spec * atten;
+    radiance += albedo * occ * (1.0 - metal) * uGiIntensity
+      * giIrradiance(vWorld, n) / 3.14159265;
     // Env/fill term (#355): same PBR env form as mode 5 — diffuse
     // fill scaled by (1 - metal), plus Fresnel-weighted specular.
     // uEnvRadiance is set from the PBR pack whenever scene.pbr is
     // present (submission-webgl2), zero otherwise.
-    vec3 f0 = mix(vec3(0.04), albedo, metal);
+    float ndv = max(dot(n, viewDir), 0.0);
+    vec3 fEnv = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
     radiance += albedo * occ * uEnvRadiance * (1.0 - metal)
-      + f0 * uEnvRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
+      + fEnv * uEnvRadiance * (1.0 - rough);
     vec3 x = max(radiance, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
@@ -4027,7 +4080,7 @@ void main() {
   // IGN dither, matching the WebGPU lane (see WGSL fs).
   float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
     vec2(0.06711056, 0.00583715))));
-  vec3 emissive = hasTex(8.0) ? uEmissive * textureLod(uEmissiveTex, vUv, 0.0).rgb : uEmissive;
+  vec3 emissive = hasTex(8.0) ? uEmissive * texture(uEmissiveTex, vUv).rgb : uEmissive;
   fragColor = vec4(rgb + emissive + (ign - 0.5) / 255.0, outAlpha);
 }`;
 /** WebGL2 fullscreen triangle vertex (no attributes). */
@@ -4139,7 +4192,11 @@ void main() {
  * metallicRoughness/normal/occlusion stay linear. `generateMipChain`
  * box-averages the base image so both lanes can upload every level
  * (WebGL2 `generateMipmap` is not used — explicit levels keep the
- * WebGPU and WebGL2 paths identical).
+ * WebGPU and WebGL2 paths identical). For `srgb` sources the average
+ * is taken in linear space and re-encoded per level (#435): the lane
+ * hardware decodes each stored texel before filtering, so averaging
+ * encoded bytes would double-darken every mip (black/white checker:
+ * encoded average 128 decodes to 0.216 linear, true average 0.5).
  */
 /** Default submission sampler (repeat, linear, linear-mipmap-linear). */
 export const DEFAULT_SAMPLER = {
@@ -4168,8 +4225,23 @@ export function mapGltfSampler(def) {
                     : "linear-mipmap-linear",
     };
 }
-/** Box-filter downsample of an RGBA8 image by 2x (edges clamp). */
-export function downsample2x(data, width, height) {
+/** sRGB byte -> linear (IEC 61966-2-1), for mip averaging (#435). */
+export function srgbByteToLinear(b) {
+    const c = b / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+/** Linear -> sRGB byte (IEC 61966-2-1), inverse of srgbByteToLinear. */
+export function linearToSrgbByte(c) {
+    const v = Math.min(1, Math.max(0, c));
+    const e = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+    return Math.round(e * 255);
+}
+/**
+ * Box-filter downsample of an RGBA8 image by 2x (edges clamp).
+ * `srgb` sources average RGB in linear space and re-encode (#435);
+ * alpha is always linear. Linear sources average bytes directly.
+ */
+export function downsample2x(data, width, height, srgb = false) {
     const w = Math.max(1, width >> 1);
     const h = Math.max(1, height >> 1);
     const out = new Uint8Array(w * h * 4);
@@ -4181,16 +4253,30 @@ export function downsample2x(data, width, height) {
                     const sx = Math.min(width - 1, x * 2 + dx);
                     const sy = Math.min(height - 1, y * 2 + dy);
                     const i = (sy * width + sx) * 4;
-                    r += data[i] ?? 0;
-                    g += data[i + 1] ?? 0;
-                    b += data[i + 2] ?? 0;
+                    if (srgb) {
+                        r += srgbByteToLinear(data[i] ?? 0);
+                        g += srgbByteToLinear(data[i + 1] ?? 0);
+                        b += srgbByteToLinear(data[i + 2] ?? 0);
+                    }
+                    else {
+                        r += data[i] ?? 0;
+                        g += data[i + 1] ?? 0;
+                        b += data[i + 2] ?? 0;
+                    }
                     a += data[i + 3] ?? 0;
                     n++;
                 }
             const o = (y * w + x) * 4;
-            out[o] = Math.round(r / n);
-            out[o + 1] = Math.round(g / n);
-            out[o + 2] = Math.round(b / n);
+            if (srgb) {
+                out[o] = linearToSrgbByte(r / n);
+                out[o + 1] = linearToSrgbByte(g / n);
+                out[o + 2] = linearToSrgbByte(b / n);
+            }
+            else {
+                out[o] = Math.round(r / n);
+                out[o + 1] = Math.round(g / n);
+                out[o + 2] = Math.round(b / n);
+            }
             out[o + 3] = Math.round(a / n);
         }
     return { data: out, width: w, height: h };
@@ -4205,7 +4291,7 @@ export function generateMipChain(tex) {
     ];
     let cur = { data: tex.data, width: tex.width, height: tex.height };
     while (cur.width > 1 || cur.height > 1) {
-        cur = downsample2x(cur.data, cur.width, cur.height);
+        cur = downsample2x(cur.data, cur.width, cur.height, tex.srgb ?? false);
         levels.push(cur);
     }
     return levels;
@@ -4710,8 +4796,12 @@ void main() {
     /** Material texture upload (#260): mip chain from generateMipChain,
      *  sRGB internal format for baseColor/emissive, sampler params from
      *  the texture's SubmissionSampler (anisotropy where the lane has
-     *  the extension, clamped to 4). Units: 16 baseColor, 17 MR,
-     *  18 normal, 19 emissive, 20 occlusion. */
+     *  the extension, clamped to the extension maximum). Units:
+     *  16 baseColor, 17 MR, 18 normal, 19 emissive, 20 occlusion.
+     *  SRGB8_ALPHA8 is core WebGL2 (#435): there is no
+     *  SRGB8_ALPHA8_EXT extension to probe (EXT_sRGB was WebGL1), and
+     *  probing it returned null, silently uploading sRGB albedo as
+     *  RGBA8 with no decode on this lane. */
     materialTexture(tex, slot) {
         const gl = this.gl;
         if (!tex) {
@@ -4736,8 +4826,7 @@ void main() {
         const chain = generateMipChain(src);
         const t = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, t);
-        const srgbExt = gl.getExtension("SRGB8_ALPHA8_EXT");
-        const internal = src.srgb && srgbExt ? gl.SRGB8_ALPHA8_EXT : gl.RGBA8;
+        const internal = src.srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8;
         chain.forEach((level, lvl) => {
             gl.texImage2D(gl.TEXTURE_2D, lvl, internal, level.width, level.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, level.data);
         });
@@ -4762,9 +4851,13 @@ void main() {
                     ? gl.LINEAR
                     : gl.LINEAR_MIPMAP_LINEAR;
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
+        // Bound the sampled mip range to the uploaded chain (#435) so
+        // implicit-LOD sampling never reads an unuploaded level.
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, chain.length - 1);
         const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
         if (aniso && samp.anisotropy)
-            gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, samp.anisotropy));
+            gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1, samp.anisotropy));
         entry = { tex: t, sampler: null };
         this.materialTextures.set(src, entry);
         return entry;

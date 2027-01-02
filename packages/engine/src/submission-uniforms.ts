@@ -196,8 +196,12 @@ export function packSubmissionUniforms(
   u[44] = color[0];
   u[45] = color[1];
   u[46] = color[2];
-  u[47] = mesh.material?.roughness ?? scene.roughness ?? 0.9;
-  u[88] = mesh.material?.metalness ?? 0;
+  // Metal/rough defaults + clamps (#435): dielectric rough surface
+  // when a material omits the factors; out-of-range factors clamp
+  // instead of producing negative diffuse / inverted Fresnel.
+  const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+  u[47] = clamp01(mesh.material?.roughness ?? scene.roughness ?? 0.9);
+  u[88] = clamp01(mesh.material?.metalness ?? 0);
   u[89] = mesh.material?.useFaceColor ? 1 : 0;
   u[51] = scene.envChain ? scene.envChain.length - 1 : 0;
   const emissive = mesh.emissive ?? [0, 0, 0];
