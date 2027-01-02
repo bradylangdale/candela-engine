@@ -460,12 +460,15 @@ jobs:
       - run: |
           node scripts/sponza-cluster-check.mjs --report sponza-cluster-check.json
           cat sponza-cluster-check.json
+          node scripts/sponza-dag-cap-check.mjs --report sponza-dag-cap-check.json
+          cat sponza-dag-cap-check.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: self-serve-cluster-proof
           path: |
             sponza-cluster-check.json
+            sponza-dag-cap-check.json
           if-no-files-found: warn
           retention-days: 14
 
@@ -497,6 +500,8 @@ jobs:
           fi
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvulkan1 mesa-vulkan-drivers
       - run: |
+          node scripts/sponza-dag-cap-crop-check.mjs --out sponza-dag-cap-crop-check.json --evidence sponza-dag-cap-crop-artifacts
+          cat sponza-dag-cap-crop-check.json
           node scripts/sponza-cluster-crack-check.mjs --out sponza-cluster-crack-check.json --evidence sponza-cluster-crack-artifacts
           cat sponza-cluster-crack-check.json
       - uses: actions/upload-artifact@v4
@@ -504,7 +509,9 @@ jobs:
         with:
           name: self-serve-cluster-crack-webgl2
           path: |
+            sponza-dag-cap-crop-check.json
             sponza-cluster-crack-check.json
+            sponza-dag-cap-crop-artifacts/
             sponza-cluster-crack-artifacts/
           if-no-files-found: warn
           retention-days: 14
