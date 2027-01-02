@@ -112,7 +112,17 @@ try {
     // #265 deferred legs: mesh alignment + proxy coverage + GI relight
     && report.meshBounds != null && report.alignment != null
     && report.coverage?.count === 23 && report.coverage.uncoveredFraction >= 0
-    && report.relightMs != null && (report.probesRelit ?? 0) > 0;
+    && report.relightMs != null && (report.probesRelit ?? 0) > 0
+    // #434 rig counters: measured bounds drive grid/CSM/GTAO, not
+    // the authored 20x6x16 hall (legacy control is ?rig=legacy).
+    && report.rig?.mode === "measured"
+    && report.rig.measuredBounds.max[1] > 18
+    && report.rig.interiorBounds.max[1] > 15
+    && report.rig.grid.topY > 13 && report.rig.grid.dims[1] >= 9
+    && report.rig.proxyCount > 23
+    && report.rig.csmHalfExtent > 12 && report.rig.csmTarget[1] > 6
+    && report.rig.sunDir[1] > 0.8
+    && report.rig.gtaoRadius >= 2 && report.rig.gtaoRadius <= 3;
 } catch (e) {
   record.errors.push(String(e?.message ?? e));
 } finally {

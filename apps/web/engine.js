@@ -2522,7 +2522,8 @@ function modeOf(scene) {
  * 2 BLEND), 105 `alphaCutoff`, 106 `receiveShadow` (#250; was
  * pad), 107 `tonemap` (#356 scene-level flag; was pad), 108-111
  * `shadowParams` (enabled, bias, normalBias, texel), 112-115
- * `shadowParams2` (near, far, -, -).
+ * `shadowParams2` (near, far, exposure, -) — slot 114 is
+ * `scene.exposure` (#436, default 1).
  * Shadow rows append after the #260/#261 tail so texture/alpha
  * offsets never move. */
 export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8;
@@ -2673,6 +2674,7 @@ export function packSubmissionUniforms(scene, mesh) {
     // the shader's enabled check keeps unshadowed scenes exact.
     u[106] = mesh.receiveShadow === false ? 0 : 1;
     u[107] = scene.tonemap ? 1 : 0; // #356 scene-level tonemap flag
+    u[114] = scene.exposure ?? 1; // #436 exposure (shadowParams2.z)
     const shadow = resolvePointShadow(scene);
     if (shadow) {
         u[108] = 1; // enabled
@@ -3035,7 +3037,8 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   // face picked by dominant axis of (receiver - light); the face
   // VPs ride in csm.cascadeVP. PCF4 diagonal taps like CSM.
   // shadowParams = (enabled, bias, normalBias, texel);
-  // shadowParams2 = (near, far, -, -). Face VPs carry the
+  // shadowParams2 = (near, far, exposure, -) (#436: .z is
+  // scene exposure, pre-ACES; default 1). Face VPs carry the
   // [0,1] clip-z remap on this lane, so receiver depth is
   // sClip.z / sClip.w directly; v flips because WebGPU texture
   // v=0 is the top row while clip y is up.
@@ -3154,7 +3157,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let f0 = mix(vec3f(0.04), albedo, metal);
     radiance += albedo * occ * pbr.envRadiance * (1.0 - metal)
       + f0 * pbr.envRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    let x = max(radiance, vec3f(0.0));
+    let x = max(radiance, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
@@ -3202,7 +3205,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     // ACES math, matching the pre-#355 239/170 contrast.
     var combined = base * (0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265
         + csm.keyColor * key * 1.5);
-    let x = max(combined, vec3f(0.0));
+    let x = max(combined, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
@@ -3282,7 +3285,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let f0 = mix(vec3f(0.04), albedo, metal);
     radiance += albedo * occ * pbr.envRadiance * (1.0 - metal)
       + f0 * pbr.envRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    let x = max(radiance, vec3f(0.0));
+    let x = max(radiance, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
@@ -3307,13 +3310,14 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
   // Scene-level tonemap (#356): ACES + sRGB tail for modes without
-  // their own baked tonemap (5 pbr / 7 merged already apply it
-  // inline, so the flag is ignored there). Emissive stays additive
-  // after the tail, matching the 5/7 path.
+  // their own baked tonemap (4 combined / 5 pbr / 7 merged already
+  // apply it inline, so the flag is ignored there — otherwise
+  // exposure (#436) would apply twice). Emissive stays additive
+  // after the tail, matching the 4/5/7 path.
   let sceneTonemap = u.tonemap > 0.5
-    && !((u.mode > 4.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5));
+    && !((u.mode > 3.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5));
   if (sceneTonemap) {
-    let x = max(rgb, vec3f(0.0));
+    let x = max(rgb, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
@@ -3586,6 +3590,7 @@ uniform float uMetalness; uniform float uUseFace;
 uniform float uTexFlags; uniform float uNormalScale; uniform float uOcclusionStrength;
 uniform float uAlphaMode; uniform float uAlphaCutoff;
 uniform float uTonemap; // #356 scene-level tonemap flag (packed slot 107)
+uniform float uExposure; // #436 scene exposure, pre-ACES (packed slot 114)
 uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
 uniform float uLightRadius; uniform vec3 uEnvRadiance;
 uniform vec3 uFillPos; uniform vec3 uFillColor;
@@ -3808,7 +3813,7 @@ void main() {
     // ACES math, matching the pre-#355 239/170 contrast.
     vec3 combined = base * (0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265
         + uKeyColor * key * 1.5);
-    vec3 x = max(combined, vec3(0.0));
+    vec3 x = max(combined, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
       step(0.0031308, aces));
@@ -3880,7 +3885,7 @@ void main() {
     vec3 f0 = mix(vec3(0.04), albedo, metal);
     radiance += albedo * occ * uEnvRadiance * (1.0 - metal)
       + f0 * uEnvRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    vec3 x = max(radiance, vec3(0.0));
+    vec3 x = max(radiance, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
       step(vec3(0.0031308), aces));
@@ -3958,7 +3963,7 @@ void main() {
     vec3 f0 = mix(vec3(0.04), albedo, metal);
     radiance += albedo * occ * uEnvRadiance * (1.0 - metal)
       + f0 * uEnvRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    vec3 x = max(radiance, vec3(0.0));
+    vec3 x = max(radiance, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
       step(vec3(0.0031308), aces));
@@ -3980,13 +3985,14 @@ void main() {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
   // Scene-level tonemap (#356): ACES + sRGB tail for modes without
-  // their own baked tonemap (5 pbr / 7 merged already apply it
-  // inline, so the flag is ignored there). Emissive stays additive
-  // after the tail, matching the 5/7 path.
+  // their own baked tonemap (4 combined / 5 pbr / 7 merged already
+  // apply it inline, so the flag is ignored there — otherwise
+  // exposure (#436) would apply twice). Emissive stays additive
+  // after the tail, matching the 4/5/7 path.
   bool sceneTonemap = uTonemap > 0.5
-    && !((uMode > 4.5 && uMode < 5.5) || (uMode > 6.5 && uMode < 7.5));
+    && !((uMode > 3.5 && uMode < 5.5) || (uMode > 6.5 && uMode < 7.5));
   if (sceneTonemap) {
-    vec3 x = max(rgb, vec3(0.0));
+    vec3 x = max(rgb, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
       step(vec3(0.0031308), aces));
@@ -4561,6 +4567,7 @@ export class WebGL2Renderer {
             "uShadowParams",
             "uReceiveShadow",
             "uTonemap",
+            "uExposure",
         ])
             this.uniforms.set(name, gl.getUniformLocation(prog, name));
         for (let i = 0; i < 6; i++) {
@@ -4992,6 +4999,7 @@ void main() {
             gl.uniform4fv(loc("uShadowParams"), u.subarray(108, 112));
             gl.uniform1f(loc("uReceiveShadow"), u[106]);
             gl.uniform1f(loc("uTonemap"), u[107]); // #356 scene-level tonemap flag
+            gl.uniform1f(loc("uExposure"), u[114]); // #436 exposure (shadowParams2.z)
             if (scene.pbr && framePbr) {
                 const pb = framePbr;
                 for (let i = 0; i < 8; i++) {
@@ -11858,6 +11866,7 @@ export function buildPagedAssetFromGltf(jsonText, externalBuffers = {}, options 
  * proxies are invisible in the normal render.
  */
 
+
 const stone = [0.6, 0.57, 0.52];
 const wall = [0.72, 0.66, 0.55];
 const dark = [0.48, 0.45, 0.42];
@@ -12086,6 +12095,232 @@ export function proxyDebugGeometry(boxes) {
         indices: Uint32Array.from(indices),
         vertexCount: positions.length / 3,
         triangleCount: indices.length / 3,
+    };
+}
+/**
+ * #434 Sponza lighting rig, derived from measured asset bounds.
+ *
+ * The authored hall above (20x16x6 m) is not the staged building:
+ * the derivative's volumetric world bounds measure
+ * x[-16.25,20.00] y[-1.13,18.76] z[-9.40,10.40] (405 primitives,
+ * zero-thickness swatch strips excluded — see
+ * `measuredBoundsFromPrimitives`), and its interior hall measures
+ * about x[-11.5,11.5] y[0,15.7] z[-6.15,6.15] (1st-floor walls /
+ * stonewalls / 3rd-floor walls unions). The old demo rig therefore
+ * put the GI ceiling proxy at y=6 inside a 15.7 m hall, stopped
+ * probes at y=4.5, fit CSM to a 12 m half-extent around y=2, and
+ * ran Cornell-scale GTAO (0.6 m) — the "horrible top and bottom"
+ * hallway. `deriveSponzaRig` is the single definition that maps
+ * measured bounds to grid / proxies / sun / CSM / GTAO; the demo
+ * re-measures the staged asset at load and publishes the counters.
+ * `mode: "legacy"` reproduces the pre-#434 constants exactly, as
+ * the negative control (`?rig=legacy` in the demo).
+ */
+/** Measured exterior bounds of the staged derivative (see header). */
+export const SPONZA_MEASURED_BOUNDS = {
+    min: [-16.246, -1.131, -9.402],
+    max: [20.001, 18.757, 10.395],
+};
+/**
+ * Interior hall extent as fractions along each measured axis
+ * (interior [-11.5,0,-6.15]..[11.5,15.7,6.15] over the measured
+ * exterior above). Fractions, not metres, so the rig follows the
+ * asset if the derivative is ever re-staged at another scale.
+ */
+const INTERIOR_FRACTIONS = {
+    lo: [0.1309, 0.0569, 0.1643],
+    hi: [0.7654, 0.8463, 0.7856],
+};
+/**
+ * Unit direction toward the sun, from the asset's own SUN node
+ * (position [-21.70,43.41,-6.15], SUN.Target [6.48,1.02,-0.76]):
+ * normalize(position - target). The legacy key light at
+ * [-14,12,-14] pointed from a much lower, corner-on angle.
+ */
+const SUN_RAW = [-28.183, 42.392, -5.39];
+const SUN_LEN = Math.hypot(SUN_RAW[0], SUN_RAW[1], SUN_RAW[2]);
+const SPONZA_SUN_DIR = [
+    SUN_RAW[0] / SUN_LEN,
+    SUN_RAW[1] / SUN_LEN,
+    SUN_RAW[2] / SUN_LEN,
+];
+/**
+ * Sponza-scale GTAO radius (m): indirect/contact scale of a
+ * 23 m hall, vs the 0.6 m Cornell calibration (unchanged there).
+ */
+export const SPONZA_GTAO_RADIUS = 2.5;
+/**
+ * World bounds of a primitive set, excluding zero-thickness
+ * primitives (material-swatch strips and decals lie in a plane and
+ * do not define building extent; in the derivative the flat
+ * `master_material` strip at z~13.9 otherwise stretches the union
+ * 3 m past the building). Throws when nothing volumetric remains.
+ */
+export function measuredBoundsFromPrimitives(primBounds) {
+    const volumetric = primBounds.filter((b) => b.max[0] > b.min[0] && b.max[1] > b.min[1] && b.max[2] > b.min[2]);
+    if (volumetric.length === 0)
+        throw new RangeError("measuredBoundsFromPrimitives: no volumetric prims");
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (const b of volumetric) {
+        for (let i = 0; i < 3; i++) {
+            min[i] = Math.min(min[i], b.min[i]);
+            max[i] = Math.max(max[i], b.max[i]);
+        }
+    }
+    return { min, max };
+}
+function rigProxies(interior) {
+    const { min, max } = interior;
+    const size = [
+        max[0] - min[0],
+        max[1] - min[1],
+        max[2] - min[2],
+    ];
+    const cz = (min[2] + max[2]) / 2;
+    const wallT = Math.max(0.2, size[2] * 0.03);
+    // Roof slabs cover the side aisles; the central skylight stays
+    // open (measured roof inner edge z~±2.8 of ±6.15 half-depth) so
+    // sky/sun GI enters the atrium instead of a sealed ceiling.
+    const skylightHalf = size[2] * 0.227;
+    const boxes = [
+        box("floor", "floor", [min[0], min[1] - 0.2, min[2]], [max[0], min[1], max[2]], stone),
+        box("ceiling-north", "ceiling", [min[0], max[1], cz + skylightHalf], [max[0], max[1] + 0.2, max[2]], wall),
+        box("ceiling-south", "ceiling", [min[0], max[1], min[2]], [max[0], max[1] + 0.2, cz - skylightHalf], wall),
+        box("west-wall", "wall", [min[0] - wallT, min[1], min[2]], [min[0], max[1], max[2]], wall),
+        box("east-wall", "wall", [max[0], min[1], min[2]], [max[0] + wallT, max[1], max[2]], wall),
+        box("south-wall", "wall", [min[0], min[1], min[2] - wallT], [max[0], max[1], min[2]], wall),
+        box("north-wall", "wall", [min[0], min[1], max[2]], [max[0], max[1], max[2] + wallT], wall),
+    ];
+    // Two arcade rows at z=±half-depth/2 (measured column rows
+    // z~±3.1), five piers per row (measured centres x~-8.1..8.3),
+    // pier tops at the 2nd-floor arch band (~0.72 of hall height),
+    // arch lintel bands between piers at both floor levels
+    // (~0.28-0.33 and ~0.66-0.72 of height). Gaps stay open.
+    const pierTop = min[1] + size[1] * 0.72;
+    const pierW = size[0] / 23;
+    const pierCentres = [0.148, 0.33, 0.507, 0.683, 0.861].map((f) => min[0] + size[0] * f);
+    for (const [row, rowZ] of [
+        ["south", cz - size[2] / 4],
+        ["north", cz + size[2] / 4],
+    ]) {
+        pierCentres.forEach((px, i) => {
+            boxes.push(box(`pier-${row}-${i + 1}`, "pier", [px - pierW / 2, min[1], rowZ - pierW / 2], [px + pierW / 2, pierTop, rowZ + pierW / 2], stone));
+        });
+        for (let i = 0; i + 1 < pierCentres.length; i++) {
+            const a = pierCentres[i] + pierW / 2;
+            const b = pierCentres[i + 1] - pierW / 2;
+            for (const [band, lo, hi] of [
+                ["low", 0.28, 0.33],
+                ["high", 0.66, 0.72],
+            ]) {
+                boxes.push(box(`arch-${row}-${band}-${i + 1}`, "arch", [a, min[1] + size[1] * lo, rowZ - pierW / 2], [b, min[1] + size[1] * hi, rowZ + pierW / 2], stone));
+            }
+        }
+    }
+    return boxes;
+}
+/**
+ * Derive the Sponza rig from measured exterior bounds.
+ * `mode: "legacy"` ignores `measured` and returns the pre-#434
+ * hand-guessed constants verbatim (negative control).
+ */
+export function deriveSponzaRig(measured = SPONZA_MEASURED_BOUNDS, mode = "measured") {
+    if (mode === "legacy") {
+        const keyPosition = [-14, 12, -14];
+        const csmTarget = [0, 2, 0];
+        const d = [
+            keyPosition[0] - csmTarget[0],
+            keyPosition[1] - csmTarget[1],
+            keyPosition[2] - csmTarget[2],
+        ];
+        const len = Math.hypot(d[0], d[1], d[2]);
+        return {
+            mode,
+            measuredBounds: {
+                min: [...SPONZA_SCENE_BOUNDS.min],
+                max: [...SPONZA_SCENE_BOUNDS.max],
+            },
+            interiorBounds: {
+                min: [...SPONZA_SCENE_BOUNDS.min],
+                max: [...SPONZA_SCENE_BOUNDS.max],
+            },
+            grid: {
+                origin: [-10, 0, -8],
+                spacing: [1.5, 1.5, 1.5],
+                dims: [14, 4, 11],
+                probeCount: 14 * 4 * 11,
+            },
+            proxies: SPONZA_PROXIES,
+            sunDir: [d[0] / len, d[1] / len, d[2] / len],
+            keyPosition,
+            csmTarget,
+            csmHalfExtent: 12,
+            csmNear: 0.1,
+            csmFar: 30,
+            gtaoRadius: GTAO_RADIUS,
+            lightPosition: [0, 3.2, 0],
+        };
+    }
+    const size = [
+        measured.max[0] - measured.min[0],
+        measured.max[1] - measured.min[1],
+        measured.max[2] - measured.min[2],
+    ];
+    if (size.some((s) => !(s > 0)))
+        throw new RangeError(`deriveSponzaRig: degenerate measured bounds ${size}`);
+    const interiorBounds = {
+        min: [0, 1, 2].map((i) => measured.min[i] + size[i] * INTERIOR_FRACTIONS.lo[i]),
+        max: [0, 1, 2].map((i) => measured.min[i] + size[i] * INTERIOR_FRACTIONS.hi[i]),
+    };
+    const interiorSize = [
+        interiorBounds.max[0] - interiorBounds.min[0],
+        interiorBounds.max[1] - interiorBounds.min[1],
+        interiorBounds.max[2] - interiorBounds.min[2],
+    ];
+    const centre = [
+        (interiorBounds.min[0] + interiorBounds.max[0]) / 2,
+        (interiorBounds.min[1] + interiorBounds.max[1]) / 2,
+        (interiorBounds.min[2] + interiorBounds.max[2]) / 2,
+    ];
+    // Grid: ~10 probe rows over the hall height (legacy had 4 rows
+    // stopping at y=4.5), inset half a spacing from the walls so no
+    // probe sits inside a proxy.
+    const targetSpacing = interiorSize[1] / 10;
+    const dims = interiorSize.map((s) => Math.max(2, Math.floor(s / targetSpacing)));
+    const spacing = interiorSize.map((s, i) => s / dims[i]);
+    const origin = interiorBounds.min.map((v, i) => v + spacing[i] / 2);
+    // CSM: ortho half-extent = half the interior diagonal, so every
+    // hall corner is inside every cascade; key placed one diagonal
+    // out along the measured sun direction, far plane past the hall.
+    const diagonal = Math.hypot(interiorSize[0], interiorSize[1], interiorSize[2]);
+    const keyPosition = centre.map((v, i) => v + SPONZA_SUN_DIR[i] * diagonal);
+    return {
+        mode,
+        measuredBounds: {
+            min: [...measured.min],
+            max: [...measured.max],
+        },
+        interiorBounds,
+        grid: {
+            origin,
+            spacing,
+            dims,
+            probeCount: dims[0] * dims[1] * dims[2],
+        },
+        proxies: rigProxies(interiorBounds),
+        sunDir: [...SPONZA_SUN_DIR],
+        keyPosition,
+        csmTarget: centre,
+        csmHalfExtent: diagonal / 2,
+        csmNear: 0.1,
+        csmFar: diagonal * 2,
+        gtaoRadius: SPONZA_GTAO_RADIUS,
+        lightPosition: [
+            centre[0],
+            interiorBounds.min[1] + interiorSize[1] * 0.2,
+            centre[2],
+        ],
     };
 }
 
