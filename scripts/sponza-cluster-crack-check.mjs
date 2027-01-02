@@ -63,18 +63,27 @@ try {
   // the sponza-check 180s→300s bump in b56d77f). The two globals are
   // published independently: __sponzaClusterCut from the async proof
   // IIFE (before renderer init), __sponzaReport only after ~12 fresh
-  // renderer proof legs. Wait for them separately so a stall names
-  // itself instead of one bare "Waiting failed": the cut gets 300s,
-  // the report 600s (255f880: WebGPU-vulkan report not published
-  // within 300s on CI; local both lanes pass). No assertion changed.
+  // renderer proof legs — but they progress concurrently on the same
+  // busy main thread, so sequential budgets (cut 300s, then report
+  // 600s) misprice both: run 53235306740 on ab566e2 failed the cut
+  // wait at 300000ms even though the same proof passed that wait on
+  // 94ab052 (it then failed the 120s door wait), i.e. CI variance on
+  // one shared slow proof, not a new assertion failure. One combined
+  // 600s deadline — the report budget already granted in 255f880,
+  // still under the 660s protocolTimeout — waits for both and names
+  // whichever is still missing on timeout. Worst case is unchanged
+  // (600s, not 300s+600s). No assertion changed. — Muse
   await page.waitForFunction(
-    () => window.__sponzaClusterCut != null,
-    { timeout: 300000 },
-  ).catch((e) => { throw new Error(`wait __sponzaClusterCut: ${e?.message ?? e}`); });
-  await page.waitForFunction(
-    () => window.__sponzaReport != null,
+    () => window.__sponzaClusterCut != null && window.__sponzaReport != null,
     { timeout: 600000 },
-  ).catch((e) => { throw new Error(`wait __sponzaReport: ${e?.message ?? e}`); });
+  ).catch(async (e) => {
+    const missing = await page.evaluate(() => [
+      ...(window.__sponzaClusterCut == null ? ['__sponzaClusterCut'] : []),
+      ...(window.__sponzaReport == null ? ['__sponzaReport'] : []),
+    ]).catch(() => ['unknown (page evaluate failed)']);
+    throw new Error(
+      `wait ${missing.join(' + ')}: ${e?.message ?? e}`);
+  });
   record.cut = await page.evaluate(() => window.__sponzaClusterCut ?? null);
   record.report = await page.evaluate(() => window.__sponzaReport ?? null);
 
@@ -118,10 +127,21 @@ try {
   // captures must exercise the re-cut, not the fixed hall cut.
   const hallDrawn = record.cut?.drawnTriangles;
   await page.click('#viewDoor');
+  // 120s was too short on CI (Chrome 159 / SwiftShader slow VM):
+  // run 53231640004 on 94ab052 timed out here before any view was
+  // captured (views {}, recut null, errors ['Waiting failed:
+  // 120000ms exceeded'], lane webgl2), while the same head passes
+  // locally with recut 240610 -> 208888. The re-cut rebuilds the
+  // full DAG proof (buildDagSimplified + applyClusterCut) — the
+  // same work whose first publish exceeded 300s on run 53235306740
+  // (ab566e2) — so a 300s door budget is inconsistent with the
+  // measured first-cut duration; it gets the same combined 600s
+  // budget as the initial wait above, still under the 660s
+  // protocolTimeout. No assertion or threshold changed. — Muse
   await page.waitForFunction(
     (before) => window.__sponzaClusterCut != null &&
       window.__sponzaClusterCut.drawnTriangles !== before,
-    { timeout: 120000 },
+    { timeout: 600000 },
     hallDrawn,
   );
   const doorCut = await page.evaluate(() => window.__sponzaClusterCut ?? null);

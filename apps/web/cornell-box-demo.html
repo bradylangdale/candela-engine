@@ -56,6 +56,7 @@ used to leak through (#250). Drag the scene to orbit the camera.</p>
 <div class="controls">
 <button id="gi-toggle" type="button" aria-pressed="true">GI on</button>
 <button id="shadow-toggle" type="button" aria-pressed="true">Shadows on</button>
+<button id="sdf-toggle" type="button" aria-pressed="false">SDF soft shadow/AO off</button>
 <button id="animate-toggle" type="button" aria-pressed="true">Light orbiting</button>
 <button id="ssgi-toggle" type="button" aria-pressed="false">SSGI off</button>
 </div>
@@ -81,7 +82,8 @@ used to leak through (#250). Drag the scene to orbit the camera.</p>
 </main>
 <script type="module">
 import { createEngineRenderer, lookAt, perspective, multiply, invert, cubeGeometry,
-  translation, scale, createGIProbeGrid, sampleGIProbeGrid } from './engine.js';
+  translation, scale, createGIProbeGrid, sampleGIProbeGrid,
+  bakeSDF, sdfBudgetReport, measureThinGeometryLeak } from './engine.js';
 
 const out = document.querySelector('#out');
 const readoutEl = document.querySelector('#readout');
@@ -111,6 +113,7 @@ const settings = {
   // base term), ?ssgi=1 or the toggle enables the detail term.
   ssgiOn: params.get('ssgi') === '1',
   ssgiIntensity: Number(params.get('ssgiIntensity') ?? 1),
+  sdfOn: params.get('sdf') === '1', sdfFlat: params.get('sdf') === 'flat',
   giIntensity: 1, lightIntensity: 1.05,
   animate: params.get('animate') !== '0',
   lightColor: [1, 1, 1],
@@ -143,6 +146,32 @@ const giSubmission = {
   coefficients: grid.coefficients, visibility: grid.visibility,
   version: grid.version, intensity: 1,
 };
+
+// SDF soft shadow (#415): bake the room+blocks (not the emissive
+// ceiling panel — it sits at the light) into a 64^3 field; both
+// lanes upload it as an r16float 3D texture and sphere-trace it
+// in the fragment shader. Flat field = negative control.
+const sdfInstances = BOXES.slice(0, -1).map((box, i) => ({
+  name: `box${i}`,
+  box: { center: [0, 0, 0],
+    halfExtents: [0, 1, 2].map((a) => (box.max[a] - box.min[a]) / 2) },
+  offset: [0, 1, 2].map((a) => (box.max[a] + box.min[a]) / 2),
+}));
+const sdfBounds = { min: [-2.1, -0.1, -2.1], max: [2.1, 3.1, 2.1] };
+const sdfField = bakeSDF(sdfInstances, sdfBounds, 64);
+const sdfFlatField = bakeSDF(
+  [{ name: 'far', box: { center: [0, 0, 0], halfExtents: [0.1, 0.1, 0.1] },
+     offset: [100, 100, 100] }], sdfBounds, 64);
+const sdfBudget = sdfBudgetReport(sdfField);
+const sdfLeak = measureThinGeometryLeak(
+  { name: 'plate', box: { center: [0, 0, 0], halfExtents: [1, 0.02, 1] },
+    offset: [0, 1.5, 0] },
+  { min: [-2, 0, -2], max: [2, 3, 2] }, [32, 64, 128],
+  { origin: [0, 2.9, 0], direction: [0, -1, 0], maxDist: 3 });
+const sdfSubmission = { field: sdfField,
+  softness: Number(params.get('sdfk') ?? 24),
+  maxSteps: Number(params.get('sdfsteps') ?? 48),
+  bias: Number(params.get('sdfbias') ?? 0.12), intensity: 1, version: 0 };
 
 // White vertex colours so mesh colour = albedo exactly.
 const unitCube = cubeGeometry(0.5);
@@ -206,6 +235,14 @@ let frameMs = 0;
 function publish(renderer, stats) {
   const state = {
     lane: renderer.backend, giOn: settings.giOn, ssgiOn: settings.ssgiOn,
+    lane: renderer.backend, giOn: settings.giOn,
+    sdfOn: settings.sdfOn, sdfFlat: settings.sdfFlat,
+    sdfBytes: sdfBudget.bytes, sdfBudgetBytes: sdfBudget.budgetBytes,
+    sdfResolution: sdfField.resolution, sdfBakeMs: +sdfField.bakeMs.toFixed(2),
+    sdfLeakRatio: sdfLeak.leakRatio,
+    sdfLeak: sdfLeak.rows.map((r) => ({ resolution: r.resolution,
+      voxelSize: +r.voxelSize.toFixed(4), detected: r.detected,
+      traceDistance: +r.traceDistance.toFixed(3) })),
     shadowsOn: settings.shadowsOn,
     giIntensity: settings.giIntensity,
     lightIntensity: settings.lightIntensity,
@@ -228,7 +265,7 @@ function publish(renderer, stats) {
   window.__candela = { ok: state.ok, glError: state.glError, api,
     drawCalls: state.drawCalls };
   readoutEl.textContent =
-    `GI ${settings.giOn ? 'on' : 'off'} · shadows ` +
+    `GI ${settings.giOn ? 'on' : 'off'} · SDF ${settings.sdfOn ? 'on' : 'off'} · shadows ` +
     `${settings.shadowsOn ? 'on' : 'off'} · light ` +
     `[${state.lightPosition.join(', ')}]${settings.animate ? ' (orbiting)' : ''}` +
     ` · intensity ${settings.lightIntensity.toFixed(2)}\n` +
@@ -264,6 +301,13 @@ try {
     const t = document.querySelector('#shadow-toggle');
     t.setAttribute('aria-pressed', String(settings.shadowsOn));
     t.textContent = settings.shadowsOn ? 'Shadows on' : 'Shadows off';
+  };
+  window.__candelaCornellSetSDF = (on, flat = false) => {
+    settings.sdfOn = !!on; settings.sdfFlat = !!flat;
+    const t = document.querySelector('#sdf-toggle');
+    t.setAttribute('aria-pressed', String(settings.sdfOn));
+    t.textContent = settings.sdfOn
+      ? 'SDF soft shadow/AO on' : 'SDF soft shadow/AO off';
   };
   window.__candelaCornellSetAnimate = (on) => {
     settings.animate = !!on;
@@ -334,6 +378,10 @@ try {
       // #414: SSGI detail term over the probe-lit colour.
       ...(settings.ssgiOn ? { ssgi: { invProj: invert(proj), proj,
         radius: 3, intensity: settings.ssgiIntensity } } : {}),
+      sdf: settings.sdfOn
+        ? { ...sdfSubmission,
+            field: settings.sdfFlat ? sdfFlatField : sdfField }
+        : undefined,
     });
     frameMs = frameMs * 0.9 + (performance.now() - frameStart) * 0.1;
     publish(renderer, stats);
@@ -359,6 +407,10 @@ try {
     settings.ssgiOn = !!on;
     syncSsgi();
   };
+  if (settings.sdfOn || settings.sdfFlat)
+    window.__candelaCornellSetSDF(true, settings.sdfFlat);
+  document.querySelector('#sdf-toggle').addEventListener('click', () =>
+    window.__candelaCornellSetSDF(!settings.sdfOn));
   const toggle = document.querySelector('#gi-toggle');
   toggle.addEventListener('click', () => {
     settings.giOn = !settings.giOn;

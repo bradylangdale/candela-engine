@@ -26,7 +26,7 @@ export function mat4Multiply(a, b) {
         for (let row = 0; row < 4; row++) {
             let sum = 0;
             for (let k = 0; k < 4; k++) {
-                sum += a[k * 4 + row] * b[col * 4 + k];
+                sum += (a[k * 4 + row] ?? 0) * (b[col * 4 + k] ?? 0);
             }
             out[col * 4 + row] = sum;
         }
@@ -158,21 +158,21 @@ export function transformPoint(m, p) {
     const x = p[0];
     const y = p[1];
     const z = p[2];
-    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    const w = (m[3] ?? 0) * x + (m[7] ?? 0) * y + (m[11] ?? 0) * z + (m[15] ?? 0);
     if (w === 0)
         throw new Error("transformPoint: point maps to infinity");
     return [
-        (m[0] * x + m[4] * y + m[8] * z + m[12]) / w,
-        (m[1] * x + m[5] * y + m[9] * z + m[13]) / w,
-        (m[2] * x + m[6] * y + m[10] * z + m[14]) / w,
+        ((m[0] ?? 0) * x + (m[4] ?? 0) * y + (m[8] ?? 0) * z + (m[12] ?? 0)) / w,
+        ((m[1] ?? 0) * x + (m[5] ?? 0) * y + (m[9] ?? 0) * z + (m[13] ?? 0)) / w,
+        ((m[2] ?? 0) * x + (m[6] ?? 0) * y + (m[10] ?? 0) * z + (m[14] ?? 0)) / w,
     ];
 }
 /** Transform a direction (w = 0); result is NOT normalised — caller normalises if needed. */
 export function transformDirection(m, d) {
     return [
-        m[0] * d[0] + m[4] * d[1] + m[8] * d[2],
-        m[1] * d[0] + m[5] * d[1] + m[9] * d[2],
-        m[2] * d[0] + m[6] * d[1] + m[10] * d[2],
+        (m[0] ?? 0) * d[0] + (m[4] ?? 0) * d[1] + (m[8] ?? 0) * d[2],
+        (m[1] ?? 0) * d[0] + (m[5] ?? 0) * d[1] + (m[9] ?? 0) * d[2],
+        (m[2] ?? 0) * d[0] + (m[6] ?? 0) * d[1] + (m[10] ?? 0) * d[2],
     ];
 }
 /** Euclidean length of a vector. */
@@ -1082,10 +1082,10 @@ export class ProbeSet {
  *
  * WebGPU has no hardware RT and no mesh shaders, so Lumen traces
  * against signed distance fields (iq / Shadertoy lineage) instead.
- * This slice is the bake + query core; the global clipmap (slice 2,
- * below) and the tracer integration — soft-shadow / AO cone on both
- * the field and clipmap backends via shared sampler cores — are
- * follow-on slices. Demo wiring is a later slice.
+ * This slice is the bake + query core plus the global clipmap
+ * (slice 2, below). #415 wires the baked field into submission:
+ * both lanes upload it as an r16float 3D texture and sphere-trace
+ * an iq soft shadow in the fragment shader (see SubmissionSDF).
  *
  * Bake: voxelize a set of axis-aligned box instances (the engine's
  * capture geometry — see gi.ts) on a uniform grid of voxel centres,
@@ -1518,7 +1518,8 @@ export function measureThinGeometryLeak(plate, bounds, resolutions, ray) {
             traceSteps: trace.steps,
         });
     }
-    return { rows, plate, bounds };
+    const leaks = rows.filter((r) => r.traceDistance < 0).length;
+    return { rows, leakRatio: leaks / rows.length, plate, bounds };
 }
 /**
  * AO cone factor at a surface point: fraction of Fibonacci
@@ -1532,6 +1533,28 @@ export function aoCone(field, point, normal, radius, samples = 16) {
 /** AO cone against the clipmap (near/far selection per step). */
 export function aoConeClipmap(map, point, normal, radius, samples = 16) {
     return aoConeCore((origin, direction, maxDist, maxSteps) => sphereTraceClipmap(map, origin, direction, maxDist, maxSteps), "aoConeClipmap", point, normal, radius, samples);
+}
+/** Encode baked distances as IEEE-754 half floats for GPU upload
+ * (#415): r16float is filterable in core WebGPU (r32float needs
+ * the float32-filterable feature), and half precision (~3 decimal
+ * digits) is far finer than a voxel at demo resolutions. */
+export function encodeSDFHalf(field) {
+    const out = new Uint16Array(field.data.length);
+    const buf = new DataView(new ArrayBuffer(4));
+    for (let i = 0; i < field.data.length; i++) {
+        buf.setFloat32(0, field.data[i] ?? 0);
+        const bits = buf.getUint32(0);
+        const sign = (bits >> 16) & 0x8000;
+        const exp = ((bits >> 23) & 0xff) - 112;
+        const frac = bits & 0x7fffff;
+        if (exp >= 31)
+            out[i] = sign | 0x7c00;
+        else if (exp <= 0)
+            out[i] = sign;
+        else
+            out[i] = sign | (exp << 10) | (frac >> 13);
+    }
+    return out;
 }
 
 // ---- packages/engine/src/octa.ts ----
@@ -2523,10 +2546,12 @@ function modeOf(scene) {
  * pad), 107 `tonemap` (#356 scene-level flag; was pad), 108-111
  * `shadowParams` (enabled, bias, normalBias, texel), 112-115
  * `shadowParams2` (near, far, exposure, -) — slot 114 is
- * `scene.exposure` (#436, default 1).
+ * `scene.exposure` (#436, default 1), 116-119 `sdfOrigin`+enabled,
+ * 120-123 `sdfExtent`+voxelSize, 124-127 `sdfParams` (softness,
+ * maxSteps, bias, intensity) (#415).
  * Shadow rows append after the #260/#261 tail so texture/alpha
  * offsets never move. */
-export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8;
+export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8 + 12;
 /**
  * Resolve alphaMode/alphaCutoff/doubleSided with glTF defaults.
  * Unknown modes fall back to OPAQUE (never silently treated as MASK).
@@ -2683,6 +2708,22 @@ export function packSubmissionUniforms(scene, mesh) {
         u[111] = 1 / shadow.mapSize; // PCF texel step
         u[112] = shadow.near;
         u[113] = shadow.far;
+    }
+    // #415 SDF soft shadow: all zero when absent (shader enabled
+    // check keeps non-SDF scenes exact).
+    const sdf = scene.sdf;
+    if (sdf && (sdf.intensity ?? 1) > 0) {
+        u.set(sdf.field.origin, 116);
+        u[119] = 1;
+        const extent = sdf.field.resolution * sdf.field.voxelSize;
+        u[120] = extent;
+        u[121] = extent;
+        u[122] = extent;
+        u[123] = sdf.field.voxelSize;
+        u[124] = sdf.softness ?? 8;
+        u[125] = Math.min(64, Math.max(1, Math.floor(sdf.maxSteps ?? 32)));
+        u[126] = sdf.bias ?? 0.05;
+        u[127] = Math.min(1, sdf.intensity ?? 1);
     }
     return u;
 }
@@ -2862,6 +2903,9 @@ struct Uniforms {
   giDims: vec3f, occlusionStrength: f32,
   alphaMode: f32, alphaCutoff: f32, receiveShadow: f32, tonemap: f32,
   shadowParams: vec4f, shadowParams2: vec4f,
+  sdfOrigin: vec3f, sdfEnabled: f32,
+  sdfExtent: vec3f, sdfVoxel: f32,
+  sdfParams: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var envTex: texture_cube<f32>;
@@ -2880,6 +2924,8 @@ struct PBRUniforms {
 }
 @group(0) @binding(6) var<uniform> pbr: PBRUniforms;
 @group(0) @binding(7) var giTex: texture_2d<f32>;
+@group(0) @binding(8) var sdfTex: texture_3d<f32>;
+@group(0) @binding(9) var sdfSamp: sampler;
 @group(0) @binding(3) var<uniform> csm: CSMUniforms;
 @group(0) @binding(4) var shadowTex: texture_depth_2d_array;
 @group(0) @binding(5) var shadowSamp: sampler;
@@ -2961,11 +3007,16 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   // alpha texel k = visibility moment k (0..5 axis-bin mean
   // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
   // alpha < 0 = no visibility data, weight 1.
-  let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
+  // #425 anti-tiling (mirrors sampleGIProbeGrid): normal-biased
+  // sample point (0.25 x min spacing) + smoothstep fractions.
+  let n = normalize(nIn);
+  let samplePos = worldPos + n * 0.25
+    * min(u.giSpacing.x, min(u.giSpacing.y, u.giSpacing.z));
+  let g = clamp((samplePos - u.giOrigin) / u.giSpacing,
     vec3f(0.0), u.giDims - vec3f(1.0));
   let base = min(floor(g), u.giDims - vec3f(2.0));
-  let frac = g - base;
-  let n = normalize(nIn);
+  let f0 = g - base;
+  let frac = f0 * f0 * (vec3f(3.0) - 2.0 * f0);
   let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
     0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
     2.31765*n.z*n.x, 2.31765*n.y*n.z, 0.15769568*(3.0*n.z*n.z - 1.0));
@@ -2984,7 +3035,7 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
             + i32(u.giDims.y) * (i32(base.z) + cz));
         let probePos = u.giOrigin
           + (base + vec3f(f32(cx), f32(cy), f32(cz))) * u.giSpacing;
-        let toPoint = worldPos - probePos;
+        let toPoint = samplePos - probePos;
         let dist = length(toPoint);
         let dir = toPoint / max(dist, 0.0001);
         let ad = abs(dir);
@@ -3065,6 +3116,40 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   lit += step(d - bias, textureSampleLevel(shadowTex, shadowSamp, suv + vec2(texel, texel), face, 0));
   return lit * 0.25;
 }
+
+fn sdfDistanceAt(p: vec3f) -> f32 {
+  // Outside the baked volume: distance to the box, so the march
+  // exits instead of clamping to an edge voxel (#415).
+  let q = max(u.sdfOrigin - p, p - (u.sdfOrigin + u.sdfExtent));
+  let outside = length(max(q, vec3f(0.0)));
+  if (outside > 0.0) { return outside + u.sdfVoxel; }
+  let uvw = (p - u.sdfOrigin) / u.sdfExtent;
+  return textureSampleLevel(sdfTex, sdfSamp, uvw, 0.0).r;
+}
+fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
+  // iq soft shadow (#415): sphere-trace the baked SDF toward the
+  // point light; sdfParams = (softness k, maxSteps, bias, intensity).
+  if (u.sdfEnabled < 0.5 || u.receiveShadow < 0.5) { return 1.0; }
+  let toLight = u.lightPos - worldPos;
+  let len = length(toLight);
+  if (len < 0.0001) { return 1.0; }
+  let dir = toLight / len;
+  // Per-pixel jitter breaks voxel step-lattice contour bands on
+  // grazing floors (no temporal accumulation in this slice).
+  let jitter = fract(52.9829189 * fract(dot(fragXY,
+    vec2f(0.06711056, 0.00583715))));
+  var t = max(u.sdfParams.z, 0.001) + jitter * u.sdfVoxel * 2.0;
+  var res = 1.0;
+  let steps = i32(u.sdfParams.y);
+  for (var i: i32 = 0; i < 64; i = i + 1) {
+    if (i >= steps || t >= len - max(0.25, u.sdfVoxel * 4.0)) { break; }
+    let d = sdfDistanceAt(worldPos + n * u.sdfParams.z + dir * t);
+    if (d < 0.001) { res = 0.0; break; }
+    res = min(res, u.sdfParams.x * d / t);
+    t += max(d * 0.85, u.sdfVoxel * 0.15);
+  }
+  return mix(1.0, clamp(res, 0.0, 1.0), u.sdfParams.w);
+}
 @fragment fn fs(in: VertexOut) -> @location(0) vec4f {
   // #261 alpha: MASK discards below cutoff (textured baseColor only);
   // BLEND passes texture alpha through to the framebuffer alpha.
@@ -3086,7 +3171,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let v = normalize(u.cameraPos - in.worldPos);
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    let shadow = pointShadow(in.worldPos, n);
+    let shadow = pointShadow(in.worldPos, n) * sdfSoftShadow(in.worldPos, n, in.position.xy);
     rgb = base * (u.ambient + u.lightColor * diff * atten * shadow)
         + u.lightColor * spec * atten * shadow;
   } else if (u.mode > 4.5 && u.mode < 5.5) {
@@ -3302,7 +3387,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
     // Direct term shadowed (#250); GI probe term unshadowed.
-    let shadow = pointShadow(in.worldPos, n);
+    let shadow = pointShadow(in.worldPos, n) * sdfSoftShadow(in.worldPos, n, in.position.xy);
     rgb = base * (u.ambient + u.lightColor * diff * atten * shadow
         + u.giIntensity * giIrradiance(in.worldPos, n) / 3.14159265)
         + u.lightColor * spec * atten * shadow;
@@ -3560,6 +3645,7 @@ layout(location=4) in vec4 tangentIn;
 uniform mat4 uViewProj; uniform mat4 uModel;
 out vec3 vWorld; out vec3 vNormal; out vec3 vColor;
 out vec2 vUv; out vec4 vTangent;
+
 void main() {
   vec4 world = uModel * vec4(position, 1.0);
   vWorld = world.xyz;
@@ -3598,6 +3684,11 @@ uniform sampler2D uGiTex;
 uniform vec4 uShadowParams; uniform float uReceiveShadow;
 uniform vec3 uGiOrigin; uniform float uGiIntensity;
 uniform vec3 uGiSpacing; uniform vec3 uGiDims;
+precision highp sampler3D;
+uniform sampler3D uSdfTex;
+uniform vec3 uSdfOrigin; uniform float uSdfEnabled;
+uniform vec3 uSdfExtent; uniform float uSdfVoxel;
+uniform vec4 uSdfParams;
 out vec4 fragColor;
 vec3 shIrradiance(vec3 nIn) {
   vec3 n = normalize(nIn);
@@ -3617,11 +3708,16 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   // Alpha texel k = visibility moment k (0..5 axis-bin mean
   // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
   // alpha < 0 = no visibility data, weight 1.
-  vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
+  // #425 anti-tiling (mirrors sampleGIProbeGrid): normal-biased
+  // sample point (0.25 x min spacing) + smoothstep fractions.
+  vec3 n = normalize(nIn);
+  vec3 samplePos = worldPos + n * 0.25
+    * min(uGiSpacing.x, min(uGiSpacing.y, uGiSpacing.z));
+  vec3 g = clamp((samplePos - uGiOrigin) / uGiSpacing,
     vec3(0.0), uGiDims - vec3(1.0));
   vec3 base = min(floor(g), uGiDims - vec3(2.0));
-  vec3 frac = g - base;
-  vec3 n = normalize(nIn);
+  vec3 f0 = g - base;
+  vec3 frac = f0 * f0 * (vec3(3.0) - 2.0 * f0);
   float basis[9];
   basis[0] = 0.28209479; basis[1] = 0.48860252*n.y; basis[2] = 0.48860252*n.z;
   basis[3] = 0.48860252*n.x; basis[4] = 1.158825*(n.x*n.x - n.y*n.y);
@@ -3642,7 +3738,7 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
             + int(uGiDims.y) * (int(base.z) + cz));
         vec3 probePos = uGiOrigin
           + (base + vec3(float(cx), float(cy), float(cz))) * uGiSpacing;
-        vec3 toPoint = worldPos - probePos;
+        vec3 toPoint = samplePos - probePos;
         float dist = length(toPoint);
         vec3 dir = toPoint / max(dist, 0.0001);
         vec3 ad = abs(dir);
@@ -3745,6 +3841,33 @@ vec3 perturbNormal(vec3 nIn, vec4 tangentIn, vec2 uvIn) {
   vec3 b = normalize(cross(n, t) * ((hasTex(32.0) && tangentIn.w < 0.0) ? -1.0 : 1.0));
   return normalize(t * xy.x + b * xy.y + n * map.z);
 }
+float sdfDistanceAt(vec3 p) {
+  vec3 q = max(uSdfOrigin - p, p - (uSdfOrigin + uSdfExtent));
+  float outside = length(max(q, vec3(0.0)));
+  if (outside > 0.0) return outside + uSdfVoxel;
+  return textureLod(uSdfTex, (p - uSdfOrigin) / uSdfExtent, 0.0).r;
+}
+float sdfSoftShadow(vec3 worldPos, vec3 n) {
+  // iq soft shadow (#415), GLSL mirror of the WGSL march.
+  if (uSdfEnabled < 0.5 || uReceiveShadow < 0.5) return 1.0;
+  vec3 toLight = uLightPos - worldPos;
+  float len = length(toLight);
+  if (len < 0.0001) return 1.0;
+  vec3 dir = toLight / len;
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+    vec2(0.06711056, 0.00583715))));
+  float t = max(uSdfParams.z, 0.001) + jitter * uSdfVoxel * 2.0;
+  float res = 1.0;
+  int steps = int(uSdfParams.y);
+  for (int i = 0; i < 64; i++) {
+    if (i >= steps || t >= len - max(0.25, uSdfVoxel * 4.0)) break;
+    float d = sdfDistanceAt(worldPos + n * uSdfParams.z + dir * t);
+    if (d < 0.001) { res = 0.0; break; }
+    res = min(res, uSdfParams.x * d / t);
+    t += max(d * 0.85, uSdfVoxel * 0.15);
+  }
+  return mix(1.0, clamp(res, 0.0, 1.0), uSdfParams.w);
+}
 void main() {
   // #261 alpha: MASK discards below cutoff (textured baseColor only);
   // BLEND passes texture alpha through to the framebuffer alpha.
@@ -3766,7 +3889,7 @@ void main() {
     vec3 v = normalize(uCameraPos - vWorld);
     vec3 h = normalize(l + v);
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.35;
-    float shadow = pointShadow(vWorld, n);
+    float shadow = pointShadow(vWorld, n) * sdfSoftShadow(vWorld, n);
     rgb = base * (uAmbient + uLightColor * diff * atten * shadow)
         + uLightColor * spec * atten * shadow;
   } else if (uMode > 3.5 && uMode < 4.5) {
@@ -3977,7 +4100,7 @@ void main() {
     vec3 v = normalize(uCameraPos - vWorld);
     vec3 h = normalize(l + v);
     float spec = pow(max(dot(n, h), 0.0), 48.0) * 0.12;
-    float shadow = pointShadow(vWorld, n);
+    float shadow = pointShadow(vWorld, n) * sdfSoftShadow(vWorld, n);
     rgb = base * (uAmbient + uLightColor * diff * atten * shadow
         + uGiIntensity * giIrradiance(vWorld, n) / 3.14159265)
         + uLightColor * spec * atten * shadow;
@@ -4394,6 +4517,7 @@ export class UniformPool {
 
 
 
+
 /** WebGL2 lane renderer: buffers, texture caches, shadow maps, SSAO pass, and submission for the submission layer. */
 export class WebGL2Renderer {
     backend = "webgl2";
@@ -4408,6 +4532,9 @@ export class WebGL2Renderer {
     giTextures = new WeakMap();
     giVersions = new WeakMap();
     dummyGi;
+    sdfTextures = new WeakMap();
+    sdfVersions = new WeakMap();
+    dummySdf;
     materialTextures = new WeakMap();
     fallbackTex;
     dummyCube;
@@ -4501,6 +4628,41 @@ export class WebGL2Renderer {
         this.giVersions.set(gi, gi.version ?? 0);
         return tex;
     }
+    /** SDF volume texture (#415): R16F TEXTURE_3D on unit 21,
+     *  cached per field object; dummy 1^3 without SDF. R16F is
+     *  texture-filterable in WebGL2 core, so LINEAR trilinear. */
+    sdfTexture(sdf) {
+        const gl = this.gl;
+        if (!this.dummySdf) {
+            this.dummySdf = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_3D, this.dummySdf);
+            gl.texImage3D(gl.TEXTURE_3D, 0, gl.R16F, 1, 1, 1, 0, gl.RED, gl.HALF_FLOAT, new Uint16Array([0x3c00]));
+            gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+        }
+        if (!sdf)
+            return this.dummySdf;
+        const field = sdf.field;
+        let tex = this.sdfTextures.get(field);
+        if (tex && this.sdfVersions.get(field) === (sdf.version ?? 0))
+            return tex;
+        const res = field.resolution;
+        if (!tex)
+            tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_3D, tex);
+        gl.texImage3D(gl.TEXTURE_3D, 0, gl.R16F, res, res, res, 0, gl.RED, gl.HALF_FLOAT, encodeSDFHalf(field));
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+        this.sdfTextures.set(field, tex);
+        this.sdfVersions.set(field, sdf.version ?? 0);
+        return tex;
+    }
     constructor(canvas) {
         this.canvas = canvas;
         const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
@@ -4543,6 +4705,7 @@ export class WebGL2Renderer {
             "uKeyPos",
             "uKeyColor",
             "uTexel",
+            "uNormalBias",
             "uMetalness",
             "uUseFace",
             "uLightRadius",
@@ -4568,6 +4731,12 @@ export class WebGL2Renderer {
             "uReceiveShadow",
             "uTonemap",
             "uExposure",
+            "uSdfTex",
+            "uSdfOrigin",
+            "uSdfEnabled",
+            "uSdfExtent",
+            "uSdfVoxel",
+            "uSdfParams",
         ])
             this.uniforms.set(name, gl.getUniformLocation(prog, name));
         for (let i = 0; i < 6; i++) {
@@ -5000,6 +5169,15 @@ void main() {
             gl.uniform1f(loc("uReceiveShadow"), u[106]);
             gl.uniform1f(loc("uTonemap"), u[107]); // #356 scene-level tonemap flag
             gl.uniform1f(loc("uExposure"), u[114]); // #436 exposure (shadowParams2.z)
+            gl.uniform3fv(loc("uSdfOrigin"), u.subarray(116, 119));
+            gl.uniform1f(loc("uSdfEnabled"), u[119]);
+            gl.uniform3fv(loc("uSdfExtent"), u.subarray(120, 123));
+            gl.uniform1f(loc("uSdfVoxel"), u[123]);
+            gl.uniform4fv(loc("uSdfParams"), u.subarray(124, 128));
+            gl.activeTexture(gl.TEXTURE21);
+            gl.bindTexture(gl.TEXTURE_3D, this.sdfTexture(scene.sdf));
+            gl.uniform1i(loc("uSdfTex"), 21);
+            gl.activeTexture(gl.TEXTURE0);
             if (scene.pbr && framePbr) {
                 const pb = framePbr;
                 for (let i = 0; i < 8; i++) {
@@ -5327,6 +5505,7 @@ void main() {
 
 
 
+
 /** WebGPU lane renderer: pipelines, bind groups, shadow/probe textures, and submission for the submission layer. */
 export class WebGPURenderer {
     backend = "webgpu";
@@ -5399,6 +5578,12 @@ export class WebGPURenderer {
     giTextures = new WeakMap();
     giVersions = new WeakMap();
     dummyGi;
+    sdfTextures = new WeakMap();
+    sdfVersions = new WeakMap();
+    sdfIds = new WeakMap();
+    sdfNextId = 1;
+    dummySdf;
+    sdfSampler;
     lastScene = null;
     lastError = null;
     // Pauses render() while sample() copies/maps: Dawn on the
@@ -5539,6 +5724,17 @@ export class WebGPURenderer {
                     binding: 7,
                     visibility: 0x2, // FRAGMENT
                     texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
+                },
+                {
+                    binding: 8,
+                    visibility: 0x2, // FRAGMENT
+                    // #415 SDF volume: r16float is filterable in core.
+                    texture: { sampleType: "float", viewDimension: "3d" },
+                },
+                {
+                    binding: 9,
+                    visibility: 0x2, // FRAGMENT
+                    sampler: { type: "filtering" },
                 },
             ],
         });
@@ -6056,6 +6252,52 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         this.giVersions.set(gi, gi.version ?? 0);
         return tex;
     }
+    /** SDF volume texture (#415): r16float 3D, cached per field
+     *  object, re-uploaded on version bump; dummy 1^3 without SDF. */
+    sdfTexture(sdf) {
+        if (!this.sdfSampler)
+            this.sdfSampler = this.device.createSampler({
+                magFilter: "linear",
+                minFilter: "linear",
+                addressModeU: "clamp-to-edge",
+                addressModeV: "clamp-to-edge",
+                addressModeW: "clamp-to-edge",
+            });
+        if (!this.dummySdf) {
+            this.dummySdf = this.device.createTexture({
+                size: [1, 1, 1],
+                dimension: "3d",
+                format: "r16float",
+                usage: 0x04 | 0x02,
+            });
+            this.device.queue.writeTexture({ texture: this.dummySdf }, new Uint16Array(128).fill(0x3c00), { bytesPerRow: 256, rowsPerImage: 1 }, [1, 1, 1]);
+        }
+        if (!sdf)
+            return this.dummySdf;
+        const field = sdf.field;
+        let tex = this.sdfTextures.get(field);
+        if (tex && this.sdfVersions.get(field) === (sdf.version ?? 0))
+            return tex;
+        const res = field.resolution;
+        if (!tex)
+            tex = this.device.createTexture({
+                size: [res, res, res],
+                dimension: "3d",
+                format: "r16float",
+                usage: 0x04 | 0x02, // TEXTURE_BINDING | COPY_DST
+            });
+        // writeTexture rows must be 256-byte aligned: pad each x-row.
+        const half = encodeSDFHalf(field);
+        const rowFloats = Math.ceil((res * 2) / 256) * 128;
+        const padded = new Uint16Array(rowFloats * res * res);
+        for (let z = 0; z < res; z++)
+            for (let y = 0; y < res; y++)
+                padded.set(half.subarray((z * res + y) * res, (z * res + y + 1) * res), (z * res + y) * rowFloats);
+        this.device.queue.writeTexture({ texture: tex }, padded, { bytesPerRow: rowFloats * 2, rowsPerImage: res }, [res, res, res]);
+        this.sdfTextures.set(field, tex);
+        this.sdfVersions.set(field, sdf.version ?? 0);
+        return tex;
+    }
     draw(scene, target) {
         this.frameAllocations = 0;
         const allocBuf = (size) => {
@@ -6197,6 +6439,18 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             dimension: "cube",
         });
         const giView = this.giTexture(scene.gi).createView();
+        const sdfView = this.sdfTexture(scene.sdf).createView({
+            dimension: "3d",
+        });
+        let sdfKey = "none";
+        if (scene.sdf) {
+            let id = this.sdfIds.get(scene.sdf.field);
+            if (!id) {
+                id = this.sdfNextId++;
+                this.sdfIds.set(scene.sdf.field, id);
+            }
+            sdfKey = `${id}:${scene.sdf.version ?? 0}`;
+        }
         const shadowView = (plan && this.shadowTex ? this.shadowTex : this.dummyShadow).createView({ dimension: "2d-array" });
         // #304: nearest sampler + 4-tap PCF (see layout note above);
         // depth24plus is core, no feature gate needed.
@@ -6229,7 +6483,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         for (const mesh of orderedMeshes) {
             const uniforms = packSubmissionUniforms(scene, mesh);
             const mainHash = hashFloats(uniforms);
-            const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|${this.shadowTexGen}`;
+            const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|${this.shadowTexGen}|sdf:${sdfKey}`;
             let bindGroup = this.bindGroupPool.get(bindKey);
             if (!bindGroup) {
                 let uniformBuffer = this.uniformPool.get(`main:${mainHash}`);
@@ -6249,6 +6503,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
                     { binding: 4, resource: shadowView },
                     { binding: 5, resource: shadowSampler },
                     { binding: 7, resource: giView },
+                    { binding: 8, resource: sdfView },
+                    { binding: 9, resource: this.sdfSampler },
                     {
                         binding: 6,
                         resource: { buffer: sharedPbrBuffer },
@@ -8254,15 +8510,37 @@ export function bakeGIProbeGrid(input) {
  * interpolation, same visibility), so CPU checks predict GPU
  * pixels.
  */
-export function sampleGIProbeGrid(grid, position, normal) {
+export function sampleGIProbeGrid(grid, positionIn, normal) {
     const [dx, dy] = grid.dims;
+    // #425 anti-tiling, measured on the Cornell grid (floor+ceiling
+    // scanlines): plain trilinear is only C0, so derivative breaks
+    // at every cell boundary printed square tiles on flat surfaces,
+    // and receivers sitting 0.25 below the bottom probe row made
+    // the Chebyshev renormalization jump discontinuously (max
+    // adjacent-sample luminance step 1.30). Two changes, mirrored
+    // in both giIrradiance shaders: sample from a normal-biased
+    // point (0.25 x min spacing, DDGI practice; kills the jump,
+    // max step 0.04) and smoothstep the trilinear fractions (C1;
+    // boundary second-difference 0.00117 -> 0.00014). Colour bleed
+    // moves ~1%; cheb^2 kept for doorway-leak strength.
+    const nLen = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+    const bias = 0.25 *
+        Math.min(grid.spacing[0] ?? 1, grid.spacing[1] ?? 1, grid.spacing[2] ?? 1);
+    const position = [
+        (positionIn[0] ?? 0) + (normal[0] / nLen) * bias,
+        (positionIn[1] ?? 0) + (normal[1] / nLen) * bias,
+        (positionIn[2] ?? 0) + (normal[2] / nLen) * bias,
+    ];
     const g = [0, 1, 2].map((i) => {
         const dim = grid.dims[i] ?? 2;
         const raw = ((position[i] ?? 0) - (grid.origin[i] ?? 0)) / (grid.spacing[i] ?? 1);
         return Math.min(Math.max(raw, 0), dim - 1);
     });
     const base = g.map((v, i) => Math.min(Math.floor(v), (grid.dims[i] ?? 2) - 2));
-    const frac = g.map((v, i) => v - (base[i] ?? 0));
+    const frac = g.map((v, i) => {
+        const f = v - (base[i] ?? 0);
+        return f * f * (3 - 2 * f);
+    });
     const visibility = grid.visibility;
     const rawWeights = new Float64Array(8);
     const cornerWeights = new Float64Array(8);
