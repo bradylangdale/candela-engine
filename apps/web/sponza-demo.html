@@ -20,6 +20,7 @@
   <label>GI <input id="giToggle" type="checkbox" checked></label>
   <label>Shadows <input id="shadowToggle" type="checkbox" checked></label>
   <label>GTAO <input id="aoToggle" type="checkbox" checked></label>
+  <label>SSGI <input id="ssgiToggle" type="checkbox"></label>
   <label>Light colour <input id="lightColor" type="color" value="#ffffff"></label>
   <label>Proxy debug <input id="debugToggle" type="checkbox"></label>
   <label>Cluster LOD (DAG cut) <input id="clusterToggle" type="checkbox"></label>
@@ -62,6 +63,7 @@ const params = new URLSearchParams(location.search);
 const api = params.get('api') ?? 'auto';
 const ASSET = params.get('asset') ?? 'sponza/sponza-derivative.gltf';
 if (params.get('ao') === 'off') document.querySelector('#aoToggle').checked = false;
+if (params.get('ssgi') === '1') document.querySelector('#ssgiToggle').checked = true;
 if (params.get('cluster') === 'on') document.querySelector('#clusterToggle').checked = true;
 // #434: ?rig=legacy reproduces the pre-rig hand-guessed constants
 // (negative control); default derives the rig from measured bounds.
@@ -524,6 +526,11 @@ async function main() {
       // same constants as m2-ssao-demo). ?ao=off / AO toggle omits the
       // pass entirely (before/after contact check); ?bounce=1 enables
       // multi-bounce. ?halfres=1 uses half-res + bilateral upsample.
+      // #414 SSGI fragment pass (half-res GI buffer + temporal),
+      // detail term over probe-lit colour; toggle/?ssgi=1.
+      ...(document.querySelector('#ssgiToggle').checked
+        ? { ssgi: { invProj: invert(proj), proj, radius: 6,
+            intensity: Number(params.get('ssgiIntensity') ?? 1) } } : {}),
       ...(aoOn ? { gtao: { invProj: invert(proj), proj,
             radius: rig.gtaoRadius, bias: GTAO_BIAS,
             // #436: GTAO x0.6 in Sponza only — probe visibility

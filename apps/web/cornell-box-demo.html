@@ -58,6 +58,7 @@ used to leak through (#250). Drag the scene to orbit the camera.</p>
 <button id="shadow-toggle" type="button" aria-pressed="true">Shadows on</button>
 <button id="sdf-toggle" type="button" aria-pressed="false">SDF soft shadow/AO off</button>
 <button id="animate-toggle" type="button" aria-pressed="true">Light orbiting</button>
+<button id="ssgi-toggle" type="button" aria-pressed="false">SSGI off</button>
 </div>
 <div class="controls" id="color-presets" aria-label="Light colour">
 <button class="preset" type="button" data-color="1,1,1" aria-pressed="true">White</button>
@@ -80,7 +81,7 @@ used to leak through (#250). Drag the scene to orbit the camera.</p>
 <pre id="out">running…</pre>
 </main>
 <script type="module">
-import { createEngineRenderer, lookAt, perspective, multiply, cubeGeometry,
+import { createEngineRenderer, lookAt, perspective, multiply, invert, cubeGeometry,
   translation, scale, createGIProbeGrid, sampleGIProbeGrid,
   bakeSDF, sdfBudgetReport, measureThinGeometryLeak } from './engine.js';
 
@@ -108,6 +109,10 @@ const BOXES = [
 ];
 const settings = {
   giOn: true, shadowsOn: params.get('shadows') !== '0',
+  // #414 SSGI fragment pass: off by default (probe GI is the
+  // base term), ?ssgi=1 or the toggle enables the detail term.
+  ssgiOn: params.get('ssgi') === '1',
+  ssgiIntensity: Number(params.get('ssgiIntensity') ?? 1),
   sdfOn: params.get('sdf') === '1', sdfFlat: params.get('sdf') === 'flat',
   giIntensity: 1, lightIntensity: 1.05,
   animate: params.get('animate') !== '0',
@@ -205,10 +210,9 @@ function camera() {
     TARGET[1] + dist * Math.sin(pitch),
     TARGET[2] + dist * Math.cos(pitch) * Math.cos(yaw),
   ];
-  const vp = multiply(
-    perspective(0.92, canvas.width / canvas.height, 0.1, 50),
-    lookAt(eye, TARGET, [0, 1, 0]));
-  return { eye, vp };
+  const proj = perspective(0.92, canvas.width / canvas.height, 0.1, 50);
+  const vp = multiply(proj, lookAt(eye, TARGET, [0, 1, 0]));
+  return { eye, vp, proj };
 }
 let dragging = null;
 canvas.addEventListener('pointerdown', (e) => {
@@ -230,7 +234,7 @@ function floorTint(x) {
 let frameMs = 0;
 function publish(renderer, stats) {
   const state = {
-    lane: renderer.backend, giOn: settings.giOn,
+    lane: renderer.backend, giOn: settings.giOn, ssgiOn: settings.ssgiOn,
     sdfOn: settings.sdfOn, sdfFlat: settings.sdfFlat,
     sdfBytes: sdfBudget.bytes, sdfBudgetBytes: sdfBudget.budgetBytes,
     sdfResolution: sdfField.resolution, sdfBakeMs: +sdfField.bakeMs.toFixed(2),
@@ -357,7 +361,7 @@ try {
     lightMarker.model = multiply(
       translation(...settings.lightPosition), scale(0.14, 0.14, 0.14));
     lightMarker.emissive = settings.lightColor.map((v) => v * 1.2);
-    const { eye, vp } = camera();
+    const { eye, vp, proj } = camera();
     const stats = renderer.render({
       meshes, viewProj: vp, cameraPosition: eye,
       clearColor: [0.03, 0.03, 0.04, 1], shading: 'gi', ambient: 0.015,
@@ -370,6 +374,9 @@ try {
               near: 0.05, far: 12 }
           : false },
       gi: giSubmission,
+      // #414: SSGI detail term over the probe-lit colour.
+      ...(settings.ssgiOn ? { ssgi: { invProj: invert(proj), proj,
+        radius: 3, intensity: settings.ssgiIntensity } } : {}),
       sdf: settings.sdfOn
         ? { ...sdfSubmission,
             field: settings.sdfFlat ? sdfFlatField : sdfField }
@@ -385,6 +392,20 @@ try {
   if (!settings.shadowsOn) window.__candelaCornellSetShadows(false);
   shadowToggle.addEventListener('click', () =>
     window.__candelaCornellSetShadows(!settings.shadowsOn));
+  const ssgiToggle = document.querySelector('#ssgi-toggle');
+  const syncSsgi = () => {
+    ssgiToggle.setAttribute('aria-pressed', String(settings.ssgiOn));
+    ssgiToggle.textContent = settings.ssgiOn ? 'SSGI on' : 'SSGI off';
+  };
+  syncSsgi();
+  ssgiToggle.addEventListener('click', () => {
+    settings.ssgiOn = !settings.ssgiOn;
+    syncSsgi();
+  });
+  window.__candelaCornellSetSsgi = (on) => {
+    settings.ssgiOn = !!on;
+    syncSsgi();
+  };
   if (settings.sdfOn || settings.sdfFlat)
     window.__candelaCornellSetSDF(true, settings.sdfFlat);
   document.querySelector('#sdf-toggle').addEventListener('click', () =>

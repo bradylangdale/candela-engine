@@ -263,6 +263,19 @@ export interface SubmissionScene {
   /** GTAO post pass (#314): both lanes, horizon integration. */
   gtao?: SubmissionGTAO;
   /**
+   * SSGI post pass (#414): both lanes, screen-space hemisphere
+   * march in the fragment shader (16 rays x 12 steps, mirroring
+   * the ssgi.ts CPU reference constants). Scene renders to
+   * colour+depth, the march gathers lit colour from hit
+   * surfaces into a (half-res) GI buffer with temporal history,
+   * then a composite adds it. Composite contract vs probe GI:
+   * SSGI is the screen-space detail term only — it gathers the
+   * already probe-lit scene colour, so enabling both does not
+   * re-add the probe term; intensity scales the detail term.
+   * Counts as +2 draw calls / +2 triangles when active.
+   */
+  ssgi?: SubmissionSSGI;
+  /**
    * Cascaded shadow maps (#144) for `combined` shading: engine
    * renders one depth pass per cascade, then the scene samples
    * PCF4 from the owning cascade. Counts +1 draw per cascade and
@@ -397,6 +410,27 @@ export interface SubmissionGTAO {
   multiBounce?: boolean;
   /** Half-res AO buffer + bilateral upsample (default false). */
   halfRes?: boolean;
+}
+
+/** SSGI post-pass parameters (#414). */
+export interface SubmissionSSGI {
+  /** Inverse projection matrix (view-space reconstruction). */
+  invProj: Float32Array;
+  /** Projection matrix (march sample re-projection). */
+  proj: Float32Array;
+  /** March radius in view units (CPU reference maxDist). */
+  radius: number;
+  /** Detail-term intensity multiplier; 1 when omitted. */
+  intensity?: number;
+  /** Half-res GI buffer + bilinear composite (default true). */
+  halfRes?: boolean;
+  /**
+   * Temporal history weight 0..1 (default 0.85, the CPU
+   * reference FEEDBACK_BLEND). History is invalidated by the
+   * renderer on resize, toggle-off, or camera move (viewProj
+   * change), so a moved camera never smears stale GI.
+   */
+  temporal?: number;
 }
 
 /** SSAO post-pass parameters (kernel from `ssaoKernel` helper).
