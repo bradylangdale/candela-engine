@@ -118,6 +118,10 @@ export class WebGPURenderer implements EngineRenderer {
   // #413 GPU relight: per-gi-object ping-pong SH2 textures +
   // packed-capture storage buffers; pipeline/layout shared.
   private giRelightStates = new WeakMap<object, any>();
+  // #413: CPU-side dispatch-submission cost (ms, EMA) of the two
+  // compute passes only — set up / bind-group creation excluded.
+  // GPU execution is not timestamped; this is the submit budget.
+  giRelightDispatchMs = 0;
   private giRelightPipeline: any;
   private giIrradiancePipeline: any;
   private giRelightLayout: any;
@@ -965,6 +969,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       });
     }
     const workgroups = Math.ceil(cap.probeCount / 64);
+    const dispatchStart = performance.now();
     const irrPass = encoder.beginComputePass();
     irrPass.setPipeline(this.giIrradiancePipeline);
     irrPass.setBindGroup(0, state.bindGroups[prev]);
@@ -975,6 +980,9 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     pass.setBindGroup(0, state.bindGroups[prev]);
     pass.dispatchWorkgroups(workgroups);
     pass.end();
+    this.giRelightDispatchMs =
+      this.giRelightDispatchMs * 0.9 +
+      (performance.now() - dispatchStart) * 0.1;
     state.current = next;
     return { tex: state.tex[next], parity: next };
   }

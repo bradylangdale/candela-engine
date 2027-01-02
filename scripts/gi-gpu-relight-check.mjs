@@ -9,6 +9,11 @@
 //     not a look change).
 //  3. Negative control: ?gpuDispatch=off — teleport must NOT flip
 //     (stale coefficients), proving leg 1 can fail.
+//  4. Moving-emissive sequence: centre light on the GPU tier —
+//     floor bias must sit strictly inside both endpoint biases
+//     (relight tracks the moving emissive light, no refreshCapture).
+// GI_NATIVE=1 switches to the hardware (ANGLE Vulkan) lane for
+// the named-hardware dispatch-submit ≤1.5ms assertion.
 // SwiftShader is correctness evidence only, never perf; CPU ms
 // reported per tier from the demo readout.
 //   node scripts/gi-gpu-relight-check.mjs [--out gi-gpu-relight.json]
@@ -27,7 +32,11 @@ const fail = (msg) => record.failures.push(msg);
 // Fresh browser per sampled state: the Dawn GPU process stops
 // enumerating adapters after a couple of WebGPU pages.
 const launchBrowser = () => {
-  const launchOpts = launchOptions('webgpu');
+  // GI_NATIVE=1: hardware lane (ANGLE Vulkan, default adapter) —
+  // named-hardware dispatch-submit measurement; SwiftShader
+  // (default) stays correctness-only, never perf.
+  const launchOpts = launchOptions(
+    process.env.GI_NATIVE === '1' ? 'webgpu-native' : 'webgpu');
   launchOpts.protocolTimeout = 300000;
   return puppeteer.launch(launchOpts);
 };
@@ -104,6 +113,14 @@ try {
         const opened = await openDemo(`${query}&light=0,2.55,0.6`);
         browser = opened.browser;
         console.log('  ready');
+        const adapter = await opened.page.evaluate(async () => {
+          const a = await navigator.gpu?.requestAdapter();
+          const info = a?.info ?? {};
+          return { present: Boolean(a), vendor: info.vendor ?? null,
+            device: info.device ?? null,
+            architecture: info.architecture ?? null,
+            isFallbackAdapter: a?.isFallbackAdapter ?? null };
+        });
         await settle(opened.page, 4);
         const [lx, ly, lz] = light.split(',').map(Number);
         await opened.page.evaluate(
@@ -112,7 +129,7 @@ try {
         console.log('  settled');
         const result = await sample(opened.page);
         console.log('  sampled', result.left, result.right);
-        return { ...result, errors: opened.errors };
+        return { ...result, errors: opened.errors, adapter };
       } catch (e) {
         lastError = e;
         console.log('  attempt failed:', String(e).slice(0, 160));
@@ -132,10 +149,18 @@ try {
   record.legs.gpu = {
     tier: gpuRight.state.relightTier, lane: gpuRight.state.lane,
     cpuMs: gpuRight.state.giUpdateMs, frameMs: gpuRight.state.frameMs,
+    gpuRelightMs: gpuRight.state.gpuRelightMs ?? null,
+    adapter: gpuRight.adapter ?? null,
     probes: gpuRight.state.probeCount,
     leftLight: { left: gpuLeft.left, right: gpuLeft.right },
     rightLight: { left: gpuRight.left, right: gpuRight.right },
   };
+  if (process.env.GI_NATIVE === '1') {
+    if (gpuRight.adapter?.isFallbackAdapter)
+      fail(`native lane fell back to software adapter (${JSON.stringify(gpuRight.adapter)})`);
+    if (!(gpuRight.state.gpuRelightMs <= 1.5))
+      fail(`native dispatch-submit ${gpuRight.state.gpuRelightMs}ms > 1.5ms budget`);
+  }
   if (gpuRight.state.lane !== 'webgpu')
     fail(`lane=${gpuRight.state.lane} — GPU leg not on WebGPU`);
   if (gpuRight.state.relightTier !== 'gpu')
@@ -183,6 +208,28 @@ try {
   if (!(flipOff < flipOn - 1))
     fail(`negative control flipOff=${flipOff} flipOn=${flipOn} — dispatch-off still relights`);
   if (off.errors.length) fail(`off page errors: ${off.errors.join('; ')}`);
+
+  // Leg 4: moving-emissive sequence — centre light on the GPU tier
+  // (emissive light marker follows lightPosition; no refreshCapture
+  // between states). The floor bias must track the moving light:
+  // centre bias strictly inside both endpoint biases, endpoints
+  // already asserted by leg 1.
+  const gpuCentre = await sampleState('relight=gpu', '0,2.55,0.6');
+  record.legs.movingEmissive = {
+    leftBias: gpuLeft.left - gpuLeft.right,
+    centreBias: Math.abs(gpuCentre.left - gpuCentre.right),
+    rightBias: gpuRight.right - gpuRight.left,
+    centre: { left: gpuCentre.left, right: gpuCentre.right },
+    gpuRelightMs: gpuCentre.state.gpuRelightMs ?? null,
+  };
+  if (gpuCentre.state.relightTier !== 'gpu')
+    fail(`centre leg tier=${gpuCentre.state.relightTier}`);
+  if (!(record.legs.movingEmissive.centreBias <
+      Math.min(record.legs.movingEmissive.leftBias,
+               record.legs.movingEmissive.rightBias) - 1))
+    fail(`moving-emissive centre bias=${record.legs.movingEmissive.centreBias} not inside endpoints — relight did not track the light`);
+  if (gpuCentre.errors.length)
+    fail(`centre page errors: ${gpuCentre.errors.join('; ')}`);
 } finally {
   await served.close?.();
 }

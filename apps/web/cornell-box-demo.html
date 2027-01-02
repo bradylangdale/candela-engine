@@ -220,6 +220,10 @@ function publish(renderer, stats) {
     captureBytes: gi.stats.captureBytes,
     giUpdateMs: +gi.stats.updateMs.toFixed(2),
     frameMs: +frameMs.toFixed(2),
+    // #413: CPU dispatch-submission cost (EMA, ms) of the two
+    // compute passes; null on WebGL2 / CPU tier (no dispatch).
+    gpuRelightMs: renderer.giRelightDispatchMs != null
+      ? +renderer.giRelightDispatchMs.toFixed(3) : null,
     probesUpdated: gi.stats.probesUpdated,
     probeCount: gi.stats.probeCount, bounces: grid.bounces,
     version: grid.version,
