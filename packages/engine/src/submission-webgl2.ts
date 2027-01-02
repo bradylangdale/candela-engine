@@ -13,6 +13,7 @@
  * generated artifact import-free.
  */
 
+import { encodeSDFHalf } from "./sdf";
 import type {
   EngineRenderer,
   SubmissionBackend,
@@ -20,6 +21,7 @@ import type {
   SubmissionGI,
   SubmissionSample,
   SubmissionScene,
+  SubmissionSDF,
 } from "./submission";
 import {
   GLSL_FRAG,
@@ -62,6 +64,9 @@ export class WebGL2Renderer implements EngineRenderer {
   private giTextures = new WeakMap<object, any>();
   private giVersions = new WeakMap<object, number>();
   private dummyGi: any;
+  private sdfTextures = new WeakMap<object, any>();
+  private sdfVersions = new WeakMap<object, number>();
+  private dummySdf: any;
   private materialTextures = new WeakMap<object, { tex: any; sampler: any }>();
   private fallbackTex: any;
   private dummyCube: any;
@@ -186,6 +191,61 @@ export class WebGL2Renderer implements EngineRenderer {
     return tex;
   }
 
+  /** SDF volume texture (#415): R16F TEXTURE_3D on unit 21,
+   *  cached per field object; dummy 1^3 without SDF. R16F is
+   *  texture-filterable in WebGL2 core, so LINEAR trilinear. */
+  private sdfTexture(sdf: SubmissionSDF | undefined) {
+    const gl = this.gl;
+    if (!this.dummySdf) {
+      this.dummySdf = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_3D, this.dummySdf);
+      gl.texImage3D(
+        gl.TEXTURE_3D,
+        0,
+        gl.R16F,
+        1,
+        1,
+        1,
+        0,
+        gl.RED,
+        gl.HALF_FLOAT,
+        new Uint16Array([0x3c00]),
+      );
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    }
+    if (!sdf) return this.dummySdf;
+    const field = sdf.field;
+    let tex = this.sdfTextures.get(field);
+    if (tex && this.sdfVersions.get(field) === (sdf.version ?? 0)) return tex;
+    const res = field.resolution;
+    if (!tex) tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    gl.texImage3D(
+      gl.TEXTURE_3D,
+      0,
+      gl.R16F,
+      res,
+      res,
+      res,
+      0,
+      gl.RED,
+      gl.HALF_FLOAT,
+      encodeSDFHalf(field),
+    );
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    this.sdfTextures.set(field, tex);
+    this.sdfVersions.set(field, sdf.version ?? 0);
+    return tex;
+  }
+
   constructor(canvas: any) {
     this.canvas = canvas;
     const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
@@ -252,6 +312,12 @@ export class WebGL2Renderer implements EngineRenderer {
       "uShadowParams",
       "uReceiveShadow",
       "uTonemap",
+      "uSdfTex",
+      "uSdfOrigin",
+      "uSdfEnabled",
+      "uSdfExtent",
+      "uSdfVoxel",
+      "uSdfParams",
     ])
       this.uniforms.set(name, gl.getUniformLocation(prog, name));
     for (let i = 0; i < 6; i++) {
@@ -790,6 +856,15 @@ void main() {
       gl.uniform4fv(loc("uShadowParams"), u.subarray(108, 112));
       gl.uniform1f(loc("uReceiveShadow"), u[106]);
       gl.uniform1f(loc("uTonemap"), u[107]); // #356 scene-level tonemap flag
+      gl.uniform3fv(loc("uSdfOrigin"), u.subarray(116, 119));
+      gl.uniform1f(loc("uSdfEnabled"), u[119]);
+      gl.uniform3fv(loc("uSdfExtent"), u.subarray(120, 123));
+      gl.uniform1f(loc("uSdfVoxel"), u[123]);
+      gl.uniform4fv(loc("uSdfParams"), u.subarray(124, 128));
+      gl.activeTexture(gl.TEXTURE21);
+      gl.bindTexture(gl.TEXTURE_3D, this.sdfTexture(scene.sdf));
+      gl.uniform1i(loc("uSdfTex"), 21);
+      gl.activeTexture(gl.TEXTURE0);
       if (scene.pbr && framePbr) {
         const pb = framePbr;
         for (let i = 0; i < 8; i++) {

@@ -23,7 +23,8 @@ describe("PhysicsWorld #217 scene queries", () => {
     expect(world.raycastHit([0, 0, 0], [0, 0, -1], 4)).toBeNull();
     const all = world.raycastAll([0, 0, 0], [0, 0, -1]);
     expect(all.map((h) => h.bodyId)).toEqual([near, far]);
-    expect(all[0]!.toi).toBeLessThan(all[1]!.toi);
+    expect(all).toHaveLength(2);
+    expect(all[0]?.toi).toBeLessThan(all[1]?.toi ?? Number.POSITIVE_INFINITY);
     const projection = world.projectPoint([0, 2, -5]);
     expect(projection?.bodyId).toBe(near);
     expect(projection?.point[1]).toBeCloseTo(0.5, 4);
