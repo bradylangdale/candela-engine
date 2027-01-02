@@ -4,7 +4,7 @@
      lanes), dynamic GI from the shared proxy set (#264), physics
      crates + a joint contraption on the shared proxies, staged
      loading with a visible error state. No lane code, no twin
-     renderer: importGltfScene + SPONZA_PROXIES + createGIProbeGrid
+     renderer: importGltfScene + deriveSponzaRig (#434) + createGIProbeGrid
      from engine.js (#204 bundle). Regenerate engine.js:
      node scripts/build-engine-web.mjs -->
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Candela #265 — Sponza: dynamic GI + physics</title></head>
@@ -48,7 +48,7 @@ label{display:flex;gap:.4rem;align-items:center}
 @media (max-width:700px){#controls{flex-direction:column;align-items:flex-start}}
 </style>
 <script type="module">
-import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_RADIUS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS, clusterToggleProof, detectWebGL2MultiDraw, frustumFromMatrix, transformPoint, transformDirection } from './engine.js';
+import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS, deriveSponzaRig, measuredBoundsFromPrimitives, clusterToggleProof, detectWebGL2MultiDraw, frustumFromMatrix, transformPoint, transformDirection } from './engine.js';
 import { PhysicsWorld } from './physics.js';
 
 const out = document.querySelector('#out');
@@ -64,6 +64,16 @@ const api = params.get('api') ?? 'auto';
 const ASSET = params.get('asset') ?? 'sponza/sponza-derivative.gltf';
 if (params.get('ao') === 'off') document.querySelector('#aoToggle').checked = false;
 if (params.get('relight') === 'cpu') document.querySelector('#giRelightToggle').checked = false;
+if (params.get('cluster') === 'on') document.querySelector('#clusterToggle').checked = true;
+// #434: ?rig=legacy reproduces the pre-rig hand-guessed constants
+// (negative control); default derives the rig from measured bounds.
+const rigMode = params.get('rig') === 'legacy' ? 'legacy' : 'measured';
+// Capture size override (?w=640): same aspect, cheaper SwiftShader frames.
+const captureW = Number(params.get('w'));
+if (Number.isFinite(captureW) && captureW >= 320 && captureW <= 1920) {
+  canvas.width = Math.round(captureW);
+  canvas.height = Math.round(captureW * 2 / 3);
+}
 const log = (...a) => { out.textContent += '\n' + a.join(' '); };
 const stage = (name, pct) => { statusEl.textContent = `Stage: ${name}`; bar.value = pct; };
 
@@ -142,8 +152,28 @@ async function main() {
   const alignment = meshBounds
     ? { min: meshBounds.min.map((v, i) => round3(SPONZA_SCENE_BOUNDS.min[i] - v)),
         max: meshBounds.max.map((v, i) => round3(v - SPONZA_SCENE_BOUNDS.max[i])) } : null;
-  // #265 deferred leg — proxy coverage vs mesh: envelope surface
-  // coverage of the same proxy set the GI/physics consume.
+  // #434: measure the staged asset (volumetric prims only; the flat
+  // master_material swatch strip does not define building extent)
+  // and derive the whole lighting rig from those bounds.
+  const measuredBounds = measuredBoundsFromPrimitives(scene.meshes.map((prim) => prim.worldBounds));
+  const rig = deriveSponzaRig(measuredBounds, rigMode);
+  const rigCounters = {
+    mode: rig.mode,
+    measuredBounds: { min: rig.measuredBounds.min.map(round3), max: rig.measuredBounds.max.map(round3) },
+    interiorBounds: { min: rig.interiorBounds.min.map(round3), max: rig.interiorBounds.max.map(round3) },
+    grid: { origin: rig.grid.origin.map(round3), spacing: rig.grid.spacing.map(round3),
+      dims: rig.grid.dims, probeCount: rig.grid.probeCount,
+      topY: round3(rig.grid.origin[1] + rig.grid.spacing[1] * (rig.grid.dims[1] - 1)) },
+    proxyCount: rig.proxies.length,
+    sunDir: rig.sunDir.map(round3), keyPosition: rig.keyPosition.map(round3),
+    csmTarget: rig.csmTarget.map(round3), csmHalfExtent: round3(rig.csmHalfExtent),
+    csmFar: round3(rig.csmFar), gtaoRadius: rig.gtaoRadius,
+    lightPosition: rig.lightPosition.map(round3),
+  };
+  window.__sponzaRig = rigCounters;
+  log('RIG_JSON: ' + JSON.stringify(rigCounters));
+  // #265 deferred leg — proxy coverage of the authored baseline set
+  // (the rig proxy set GI/physics consume is counted in rigCounters).
   const coverage = (() => { const r = proxyCoverageReport(SPONZA_PROXIES);
     return { count: r.count, uncoveredFraction: r.uncoveredFraction,
       largestUncoveredRegion: r.largestUncoveredRegion,
@@ -205,6 +235,12 @@ async function main() {
     window.__sponzaClusterMode = on ? 'on' : 'off';
   };
   const clusterProof = (async () => {
+    // skipProof captures don't need the cluster cut unless asked:
+    // the proof is minutes of CPU under SwiftShader contention.
+    if (params.get('skipProof') === '1' && !document.querySelector('#clusterToggle').checked) {
+      clusterEl.textContent = 'cluster: proof skipped (skipProof)';
+      return;
+    }
     const positions = [];
     const worldNormals = [];
     const worldUvs = [];
@@ -294,9 +330,9 @@ async function main() {
   stage('GI capture', 70);
   const tCap = performance.now();
   const gi = createGIProbeGrid({
-    boxes: toGIBoxes(SPONZA_PROXIES),
-    light: { position: [0, 3.2, 0], color: [1, 1, 1], intensity: 1.2 },
-    origin: [-10, 0, -8], spacing: [1.5, 1.5, 1.5], dims: [14, 4, 11],
+    boxes: toGIBoxes(rig.proxies),
+    light: { position: rig.lightPosition, color: [1, 1, 1], intensity: 1.2 },
+    origin: rig.grid.origin, spacing: rig.grid.spacing, dims: rig.grid.dims,
     bounces: 2, samples: 128, probesPerFrame: 384,
     // #319 atrium proof: probe rays that miss sample the sky gradient
     // (horizon->zenith) instead of black, so open atrium surfaces are
@@ -317,27 +353,27 @@ async function main() {
   };
   stage('renderer init', 85);
   const renderer = await createEngineRenderer(canvas, { api: api === 'auto' ? undefined : api, deferPresentUntilSample: true });
-  laneEl.textContent = `Lane: ${renderer.backend} — merged shading, GI ${document.querySelector('#giToggle').checked ? 'on' : 'off'}, GI relight ${renderer.backend === 'webgpu' && document.querySelector('#giRelightToggle').checked ? 'GPU compute' : 'CPU' + (renderer.backend === 'webgl2' ? ' (WebGL2 fallback tier)' : '')}`;
+  laneEl.textContent = `Lane: ${renderer.backend} — merged shading, rig ${rig.mode}, GI ${document.querySelector('#giToggle').checked ? 'on' : 'off'}, GI relight ${renderer.backend === 'webgpu' && document.querySelector('#giRelightToggle').checked ? 'GPU compute' : 'CPU' + (renderer.backend === 'webgl2' ? ' (WebGL2 fallback tier)' : '')}`;
   statusEl.textContent = 'Ready';
 
-  // --- CSM key light (merged-demo pattern, Sponza-scale half extent) ---
-  const KEY_POS = [-14, 12, -14];
-  const CSM_COUNT = 6, CSM_RES = 512, CSM_HALF = 12;
-  const splits = [0.1];
+  // --- CSM key light (#434: sun placement + cascade fit from rig) ---
+  const KEY_POS = rig.keyPosition;
+  const CSM_COUNT = 6, CSM_RES = 512, CSM_HALF = rig.csmHalfExtent;
+  const splits = [rig.csmNear];
   for (let i = 1; i < CSM_COUNT; i++) {
     const t = i / CSM_COUNT;
-    splits.push((0.1 * (30 / 0.1) ** t + (0.1 + (30 - 0.1) * t)) / 2);
+    splits.push((rig.csmNear * (rig.csmFar / rig.csmNear) ** t + (rig.csmNear + (rig.csmFar - rig.csmNear) * t)) / 2);
   }
-  splits.push(30);
-  const shadowView = lookAt(KEY_POS, [0, 2, 0], [0, 1, 0]);
+  splits.push(rig.csmFar);
+  const shadowView = lookAt(KEY_POS, rig.csmTarget, [0, 1, 0]);
   const cascadeVPs = [];
   for (let ci = 0; ci < CSM_COUNT; ci++)
     cascadeVPs.push(multiply(ortho(-CSM_HALF, CSM_HALF, -CSM_HALF, CSM_HALF, splits[0], splits[ci + 1]), shadowView));
-  const cascadeBias = cascadeVPs.map((_, ci) => 1.3 * (2 * CSM_HALF / CSM_RES) * 0.943 / (splits[ci + 1] - 0.1));
+  const cascadeBias = cascadeVPs.map((_, ci) => 1.3 * (2 * CSM_HALF / CSM_RES) * 0.943 / (splits[ci + 1] - rig.csmNear));
 
   // --- physics: shared proxies (one set) + crates + joint ---
   const world = new PhysicsWorld();
-  for (const b of SPONZA_PROXIES) {
+  for (const b of rig.proxies) {
     const center = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
     world.addBody('box', [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]],
       { fixed: true, position: center, friction: 0.5 });
@@ -370,10 +406,12 @@ async function main() {
   resetCrates();
   window.__physics = world;
   window.__jointPair = () => jointPair;
-  window.__sponzaGTAOProof = { api, aoPass: document.querySelector('#aoToggle').checked, directions: GTAO_DIRECTIONS, radius: GTAO_RADIUS, intensity: GTAO_INTENSITY };
+  window.__sponzaGTAOProof = { api, aoPass: document.querySelector('#aoToggle').checked, directions: GTAO_DIRECTIONS, radius: rig.gtaoRadius, intensity: GTAO_INTENSITY };
 
   // --- camera (orbit presets) ---
   let az = 0.6, polar = 1.1, dist = 26;
+  const camParam = (params.get('cam') ?? '').split(',').map(Number);
+  if (camParam.length === 3 && camParam.every(Number.isFinite)) [az, polar, dist] = camParam;
   const target = [0, 2.5, 0];
   const eyeFrom = () => {
     const t = polar, s = Math.sin(t), c = Math.cos(t);
@@ -409,7 +447,10 @@ async function main() {
   document.querySelector('#reset').onclick = resetCrates;
   document.querySelector('#joint').onclick = toggleJoint;
 
-  const lightState = { x: 0, y: 3.2, z: 0, intensity: 1.2, color: [1, 1, 1] };
+  const lightState = { x: rig.lightPosition[0], y: rig.lightPosition[1], z: rig.lightPosition[2], intensity: 1.2, color: [1, 1, 1] };
+  document.querySelector('#lightX').value = lightState.x;
+  document.querySelector('#lightY').value = lightState.y;
+  document.querySelector('#lightZ').value = lightState.z;
   const bindRange = (id, key) => document.querySelector(id).addEventListener('input', (e) => { lightState[key] = Number(e.target.value); });
   bindRange('#lightX', 'x'); bindRange('#lightY', 'y'); bindRange('#lightZ', 'z'); bindRange('#lightI', 'intensity');
   document.querySelector('#lightColor').addEventListener('input', (e) => {
@@ -417,7 +458,7 @@ async function main() {
     lightState.color = [parseInt(v.slice(1, 3), 16) / 255, parseInt(v.slice(3, 5), 16) / 255, parseInt(v.slice(5, 7), 16) / 255];
   });
 
-  const debugGeoRaw = proxyDebugGeometry(SPONZA_PROXIES);
+  const debugGeoRaw = proxyDebugGeometry(rig.proxies);
   const debugData = new Float32Array(debugGeoRaw.vertexCount * 9);
   for (let v = 0; v < debugGeoRaw.vertexCount; v++) {
     debugData[v * 9] = debugGeoRaw.positions[v * 3];
@@ -489,7 +530,7 @@ async function main() {
       // pass entirely (before/after contact check); ?bounce=1 enables
       // multi-bounce. ?halfres=1 uses half-res + bilateral upsample.
       ...(aoOn ? { gtao: { invProj: invert(proj), proj,
-            radius: GTAO_RADIUS, bias: GTAO_BIAS, intensity: GTAO_INTENSITY,
+            radius: rig.gtaoRadius, bias: GTAO_BIAS, intensity: GTAO_INTENSITY,
             multiBounce: params.get('bounce') === '1',
             halfRes: params.get('halfres') === '1' } } : {}),
       gi: giSubmission,
@@ -526,6 +567,15 @@ async function main() {
   const shadowEl = document.querySelector('#shadowToggle'); const wasShadow = shadowEl.checked;
   const aoEl = document.querySelector('#aoToggle'); const wasAo = aoEl.checked;
   try {
+    if (params.get('skipProof') === '1') {
+      // No proof sample() will release the present gate; do it here
+      // or the interactive canvas never presents.
+      renderer.releasePresentGate();
+      window.__sponzaReport = { ok: true, skippedProof: true, lane: renderer.backend,
+        primitives: scene.meshes.length, captureMs, meshBounds, alignment, coverage, rig: rigCounters, error: null };
+      log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
+      window.__candela = { ok: true, frame: 1, api, lane: renderer.backend, primitives: scene.meshes.length };
+    } else {
     // GI relight at demo probe settings: one update() after setLights,
     // timed via the grid's own updateMs (probes relit, shadow rays).
     const tRelight = performance.now();
@@ -559,7 +609,7 @@ async function main() {
     try { skyOnFresh = await skyOnRenderer.sample(); } catch (e) { log('sky-on sample:', String(e?.message ?? e)); throw e; }
     gi.setSky(undefined);
     // Hysteresis blend (0.85) moves coefficients only ~23% per update
-    // and probesPerFrame (384) < grid (616): settle with several
+    // and probesPerFrame (384) < grid (980 measured / 616 legacy): settle with several
     // full-grid passes, not one update, or the leg measures blend lag.
     for (let i = 0; i < 4; i++) gi.update(1 / 60);
     const skyOffRenderer = await freshRenderer();
@@ -677,16 +727,17 @@ async function main() {
     const spread = rots[0].map((_, k) => Math.max(...rots.map(r => r[k])) - Math.min(...rots.map(r => r[k])));
     const jointRange = Math.round(Math.max(...spread) * 1000) / 1000;
     window.__sponzaReport = {
-      ok: scene.meshes.length === 405 && giDelta > 0.5 && shadowDelta > 0.25 && skyTintDelta > 2 && aoCloseDelta > 0 && aoClosePixDelta > 0.01 && settle.finalSpeed < 0.5 && settle.initialSpeed > 0.5 && jointRange > 0.01,
+      ok: scene.meshes.length === 405 && (rig.mode === 'legacy' || (rigCounters.grid.topY > 13 && rigCounters.csmHalfExtent > 12 && rigCounters.gtaoRadius >= 2 && rigCounters.gtaoRadius <= 3)) && giDelta > 0.5 && shadowDelta > 0.25 && skyTintDelta > 2 && aoCloseDelta > 0 && aoClosePixDelta > 0.01 && settle.finalSpeed < 0.5 && settle.initialSpeed > 0.5 && jointRange > 0.01,
       lane: renderer.backend, primitives: scene.meshes.length,
       captureMs, giDelta, shadowDelta, skyTintDelta, skyChan, aoDelta, aoPixDelta, aoCloseDelta, aoClosePixDelta, settle, jointRange,
       drawCalls: firstStats?.drawCalls ?? null, triangles: firstStats?.triangles ?? null, frameMs: proofFrameMs,
-      relightMs, relightTier: window.__sponzaRelight ?? 'cpu', probesRelit: relightStats?.probesUpdated ?? null, meshBounds, alignment, coverage,
+      relightMs, relightTier: window.__sponzaRelight ?? 'cpu', probesRelit: relightStats?.probesUpdated ?? null, meshBounds, alignment, coverage, rig: rigCounters,
       error: null,
     };
     log(`sponza report: ${JSON.stringify(window.__sponzaReport)}`);
     log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
     window.__candela = { ok: window.__sponzaReport.ok, frame: 1, api, lane: window.__sponzaReport.lane, primitives: window.__sponzaReport.primitives };
+    }
   } catch (e) {
     giEl.checked = wasGi; shadowEl.checked = wasShadow; aoEl.checked = wasAo;
     // Reset the present gate: a failed proof must still leave a
