@@ -227,6 +227,7 @@ export class WebGL2Renderer implements EngineRenderer {
       "uKeyPos",
       "uKeyColor",
       "uTexel",
+      "uNormalBias",
       "uMetalness",
       "uUseFace",
       "uLightRadius",
