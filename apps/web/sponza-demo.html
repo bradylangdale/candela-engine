@@ -88,7 +88,7 @@ function showError(msg) {
   log('SPONZA_JSON: ' + JSON.stringify(window.__sponzaReport));
 }
 
-async function decodeTexture(doc, texRef, assetBase) {
+async function decodeTexture(doc, texRef, assetBase, srgb = true) {
   const tex = doc.textures?.[texRef.index];
   if (!tex) return null;
   const img = doc.images?.[tex.source];
@@ -102,8 +102,11 @@ async function decodeTexture(doc, texRef, assetBase) {
   c.getContext('2d').drawImage(bitmap, 0, 0);
   const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
   const samplerDef = tex.sampler !== undefined ? doc.samplers?.[tex.sampler] : undefined;
-  return { data: px, width: c.width, height: c.height, srgb: true,
-           sampler: samplerDef ? mapGltfSampler(samplerDef) : DEFAULT_SAMPLER };
+  // #428: anisotropy 8 (lanes clamp: WebGL2 4, WebGPU 16) — grazing
+  // floor/walls mip-smear without it. baseColor/emissive sRGB,
+  // metallicRoughness/normal linear.
+  return { data: px, width: c.width, height: c.height, srgb,
+           sampler: { ...(samplerDef ? mapGltfSampler(samplerDef) : DEFAULT_SAMPLER), anisotropy: 8 } };
 }
 
 function interleave(prim) {
@@ -179,22 +182,43 @@ async function main() {
   stage('texture upload', 45);
   const texCache = new Map();
   let textureFailures = 0;
+  // #428: decode every PBR slot the engine already parses — baseColor
+  // (sRGB) plus metallicRoughness + normal (linear) — and pass
+  // alphaMode/alphaCutoff/doubleSided/normalScale/baseColorFactor
+  // through instead of dropping them (dirt_decal rendered opaque
+  // black, glass/lamp_glass lost doubleSided). Cached by
+  // colour-space + texture index so both paths share uploads.
+  const decodeSlot = async (ref, srgb) => {
+    if (!ref) return null;
+    const key = `${srgb ? 'srgb' : 'linear'}:${ref.index}`;
+    if (!texCache.has(key)) {
+      texCache.set(key, decodeTexture(doc, ref, assetBase, srgb).catch((e) => { textureFailures++; log('texture decode failed:', String(e?.message ?? e)); return null; }));
+    }
+    return texCache.get(key);
+  };
+  const buildMaterial = async (prim) => {
+    const textures = {};
+    const bc = await decodeSlot(prim.material.textures?.baseColor, true);
+    if (bc) textures.baseColor = bc;
+    const mr = await decodeSlot(prim.material.textures?.metallicRoughness, false);
+    if (mr) textures.metallicRoughness = mr;
+    const nm = await decodeSlot(prim.material.textures?.normal, false);
+    if (nm) textures.normal = nm;
+    return {
+      metalness: prim.material.metallicFactor, roughness: prim.material.roughnessFactor,
+      alphaMode: prim.material.alphaMode, alphaCutoff: prim.material.alphaCutoff,
+      doubleSided: prim.material.doubleSided, normalScale: prim.material.normalScale,
+      baseColorFactor: prim.material.baseColorFactor ?? [1, 1, 1, 1],
+      textures,
+    };
+  };
   const meshBuild = async () => {
     const meshes = [];
     for (const prim of scene.meshes) {
-      let textures;
-      const bc = prim.material.textures?.baseColor;
-      if (bc) {
-        if (!texCache.has(bc.index)) {
-          texCache.set(bc.index, decodeTexture(doc, bc, assetBase).catch((e) => { textureFailures++; log('texture decode failed:', String(e?.message ?? e)); return null; }));
-        }
-        const tex = await texCache.get(bc.index);
-        if (tex) textures = { baseColor: tex };
-      }
       meshes.push({
         geometry: interleave(prim),
         model: prim.worldMatrix,
-        ...(textures ? { material: { metalness: prim.material.metallicFactor, roughness: prim.material.roughnessFactor, textures } } : {}),
+        material: await buildMaterial(prim),
       });
     }
     return meshes;
@@ -306,15 +330,11 @@ async function main() {
         data[o + 3] = worldNormals[v][0]; data[o + 4] = worldNormals[v][1]; data[o + 5] = worldNormals[v][2];
         data[o + 6] = 1; data[o + 7] = 1; data[o + 8] = 1;
       }
-      const material = { metalness: prim.material.metallicFactor, roughness: prim.material.roughnessFactor, textures: {} };
-      const bc = prim.material.textures?.baseColor;
-      if (bc) {
-        if (!texCache.has(bc.index)) {
-          texCache.set(bc.index, decodeTexture(doc, bc, assetBase).catch((e) => { textureFailures++; log('texture decode failed:', String(e?.message ?? e)); return null; }));
-        }
-        const tex = await texCache.get(bc.index);
-        if (tex) material.textures.baseColor = tex;
-      }
+      // #428: same material passthrough as the per-primitive path.
+      // Tangents are not carried through the cut yet (proof buffers
+      // are position/normal/uv only) — shader falls back to a
+      // perpendicular TBN; attribute-aware simplify leg owns that.
+      const material = await buildMaterial(prim);
       cutMeshes.push({ geometry: { data, indices: new Uint32Array(list.indices), uvs: new Float32Array(worldUvs) }, material });
       cutDrawn += list.indices.length / 3;
     }

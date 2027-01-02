@@ -48,10 +48,11 @@ function modeOf(scene: SubmissionScene): number {
  * 2 BLEND), 105 `alphaCutoff`, 106 `receiveShadow` (#250; was
  * pad), 107 `tonemap` (#356 scene-level flag; was pad), 108-111
  * `shadowParams` (enabled, bias, normalBias, texel), 112-115
- * `shadowParams2` (near, far, exposure, -), 116-119 `sdfOrigin`+enabled,
- * 120-123 `sdfExtent`+voxelSize, 124-127 `sdfParams` (softness,
- * maxSteps, bias, intensity) (#415).
+ * `shadowParams2` (near, far, exposure, -). Slot 99 (was `giPad`) is
+ * `baseColorAlpha` (#428): baseColorFactor alpha, default 1.
  * Slot 114 is `scene.exposure` (#436, default 1).
+ * 116-119 `sdfOrigin`+enabled, 120-123 `sdfExtent`+voxelSize,
+ * 124-127 `sdfParams` (softness, maxSteps, bias, intensity) (#415).
  * Shadow rows append after the #260/#261 tail so texture/alpha
  * offsets never move. */
 export const SUBMISSION_UNIFORM_FLOATS =
@@ -217,6 +218,7 @@ export function packSubmissionUniforms(
   // #260 texture flags: only set when a textured material is present,
   // so factor-only meshes keep the exact pre-#260 packing.
   const mat = mesh.material;
+  u[99] = mat?.baseColorFactor?.[3] ?? 1;
   if (mat) {
     let flags = 0;
     if (mat.textures?.baseColor) flags |= 1;

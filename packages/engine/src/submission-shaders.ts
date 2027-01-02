@@ -19,7 +19,7 @@ struct Uniforms {
   sh: array<vec4f, 9>,
   metalness: f32, useFace: f32, texFlags: f32, normalScale: f32,
   giOrigin: vec3f, giIntensity: f32,
-  giSpacing: vec3f, giPad: f32,
+  giSpacing: vec3f, baseColorAlpha: f32,
   giDims: vec3f, occlusionStrength: f32,
   alphaMode: f32, alphaCutoff: f32, receiveShadow: f32, tonemap: f32,
   shadowParams: vec4f, shadowParams2: vec4f,
@@ -275,7 +275,7 @@ fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
   // BLEND passes texture alpha through to the framebuffer alpha.
   var outAlpha = 1.0;
   if (hasTex(1.0)) {
-    let a = textureSample(baseColorTex, baseColorSamp, in.uv).a;
+    let a = textureSample(baseColorTex, baseColorSamp, in.uv).a * u.baseColorAlpha;
     if (u.alphaMode > 0.5 && u.alphaMode < 1.5 && a < u.alphaCutoff) { discard; }
     if (u.alphaMode > 1.5) { outAlpha = a; }
   }
@@ -701,7 +701,7 @@ uniform mat4 uShadowView; uniform float uSplits[7]; uniform float uCascadeBias[6
 uniform vec3 uKeyPos; uniform vec3 uKeyColor; uniform float uTexel; uniform float uNormalBias;
 uniform float uMetalness; uniform float uUseFace;
 uniform float uTexFlags; uniform float uNormalScale; uniform float uOcclusionStrength;
-uniform float uAlphaMode; uniform float uAlphaCutoff;
+uniform float uAlphaMode; uniform float uAlphaCutoff; uniform float uBaseColorAlpha;
 uniform float uTonemap; // #356 scene-level tonemap flag (packed slot 107)
 uniform float uExposure; // #436 scene exposure, pre-ACES (packed slot 114)
 uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
@@ -900,7 +900,7 @@ void main() {
   // BLEND passes texture alpha through to the framebuffer alpha.
   float outAlpha = 1.0;
   if (hasTex(1.0)) {
-    float a = textureLod(uBaseColorTex, vUv, 0.0).a;
+    float a = textureLod(uBaseColorTex, vUv, 0.0).a * uBaseColorAlpha;
     if (uAlphaMode > 0.5 && uAlphaMode < 1.5 && a < uAlphaCutoff) discard;
     if (uAlphaMode > 1.5) outAlpha = a;
   }
