@@ -2081,7 +2081,9 @@ export async function clusterToggleProof(
     let sourceMax = 0;
     let simplifiedMax = 0;
     let worstRatio = 0;
-    let worst: { materialId: string; sourceMax: number; simplifiedMax: number } | undefined;
+    let worst:
+      | { materialId: string; sourceMax: number; simplifiedMax: number }
+      | undefined;
     for (const list of onIndexLists) {
       const source = groups.find((g) => g.materialId === list.materialId);
       if (!source) continue;
@@ -2089,10 +2091,15 @@ export async function clusterToggleProof(
       pass &&= gate.pass;
       sourceMax = Math.max(sourceMax, gate.sourceMax);
       simplifiedMax = Math.max(simplifiedMax, gate.simplifiedMax);
-      const ratio = gate.sourceMax > 0 ? gate.simplifiedMax / gate.sourceMax : 0;
+      const ratio =
+        gate.sourceMax > 0 ? gate.simplifiedMax / gate.sourceMax : 0;
       if (ratio > worstRatio) {
         worstRatio = ratio;
-        worst = { materialId: list.materialId, sourceMax: gate.sourceMax, simplifiedMax: gate.simplifiedMax };
+        worst = {
+          materialId: list.materialId,
+          sourceMax: gate.sourceMax,
+          simplifiedMax: gate.simplifiedMax,
+        };
       }
     }
     uvGate = {

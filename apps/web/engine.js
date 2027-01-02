@@ -11412,7 +11412,11 @@ export async function clusterToggleProof(positions, groups, frustum, options) {
             const ratio = gate.sourceMax > 0 ? gate.simplifiedMax / gate.sourceMax : 0;
             if (ratio > worstRatio) {
                 worstRatio = ratio;
-                worst = { materialId: list.materialId, sourceMax: gate.sourceMax, simplifiedMax: gate.simplifiedMax };
+                worst = {
+                    materialId: list.materialId,
+                    sourceMax: gate.sourceMax,
+                    simplifiedMax: gate.simplifiedMax,
+                };
             }
         }
         uvGate = {
