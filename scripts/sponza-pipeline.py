@@ -14,7 +14,7 @@ The downloaded zip / extracted source stay in --workdir (never committed);
 the derivative goes to --outdir. Re-running reproduces the same output
 hash: clustering is deterministic (first-occurrence representatives).
 """
-import argparse, hashlib, io, json, shutil, struct, sys, urllib.request, zipfile
+import argparse, hashlib, io, json, shutil, struct, subprocess, sys, tempfile, urllib.request, zipfile
 from pathlib import Path
 
 import numpy as np
@@ -28,7 +28,7 @@ ATTRIBUTION = (
     "graphics-research/samples.html. Scene commissioned by Frank Meinl, "
     "sponsored by Anton Kaplanyan. For personal use and educational use. "
     "Limited commercial use for marketing and print purposes. "
-    "Derivative: attribute-aware vertex-cluster decimation (UV/normal-bounded) + texture resize; geometry, "
+    "Derivative: meshoptimizer attribute-aware simplification (UV/normal-weighted QEM) + texture resize; geometry, "
     "materials and textures otherwise unmodified."
 )
 FALLBACK = (
@@ -92,144 +92,29 @@ def read_accessor(gltf, data, idx):
 
 
 
-def _group_vertices(pos, attrs, cells, uv_tol, normal_cos):
-    """Hash grouping by (position cell, UV bucket, normal bucket, tangent
-    handedness). Two vertices merge only if they share a position cell
-    AND their TEXCOORD_0 falls in the same ``uv_tol`` bucket (TEXCOORD_1
-    lightmap UVs in the same 0.01 bucket) AND their normals quantize to
-    the same bucket. Vertices across a UV seam or hard normal edge
-    therefore never merge — the failure mode of the old position-only
-    clustering, which snapped geometry to a representative while keeping
-    that representative's UVs and smeared every texture (#428).
-    ``normal_cos`` is retained in the signature for the adaptive loop;
-    bucket width derives from it. Returns (remap, groups).
-    """
-    lo, hi = pos.min(0), pos.max(0)
-    extent = hi - lo
-    cell = np.where(extent / cells > 0, extent / cells, 1.0)
-    parts = [np.floor((pos - lo) / cell).astype(np.int64)]
-    if attrs and "TEXCOORD_0" in attrs:
-        parts.append(np.floor(attrs["TEXCOORD_0"][0] / uv_tol).astype(np.int64))
-    if attrs and "TEXCOORD_1" in attrs:
-        parts.append(np.floor(attrs["TEXCOORD_1"][0] / max(0.01, uv_tol * 0.1)).astype(np.int64))
-    if attrs and "NORMAL" in attrs:
-        step = max(0.35, 1.4 - normal_cos)
-        parts.append(np.round(attrs["NORMAL"][0] / step).astype(np.int64))
-    if attrs and "TANGENT" in attrs:
-        parts.append((attrs["TANGENT"][0][:, 3:4] < 0).astype(np.int64))
-    key = np.hstack(parts)
-    seen = {}
-    remap = np.empty(len(pos), np.int64)
-    groups = []
-    for i, k in enumerate(map(tuple, key)):
-        gid = seen.get(k)
-        if gid is None:
-            gid = len(groups)
-            seen[k] = gid
-            groups.append([])
-        groups[gid].append(i)
-        remap[i] = gid
-    return remap, groups
+def _compact(attrs, indices):
+    """Drop unreferenced vertices, remap indices. Attributes of kept
+    vertices are the original values (meshoptimizer collapses edges to
+    existing vertices), so UVs/normals stay exact at kept vertices."""
+    used = np.unique(indices)
+    remap = np.full(max(int(indices.max()) + 1, 1), -1, np.int64)
+    remap[used] = np.arange(len(used))
+    return ({k: (v[0][used], v[1], v[2]) for k, v in attrs.items()},
+            remap[indices].astype(np.uint32))
 
-
-def _merge_attrs(attrs, groups):
-    """Average float attributes over each group (centroid position, mean
-    UV/normal/tangent) instead of keeping a first representative, then
-    renormalize normals and tangents. Non-float attributes keep the
-    first member's value."""
-    merged = {}
-    for name, (arr, ct, typ) in attrs.items():
-        if arr.dtype.kind != "f":
-            merged[name] = (arr[[g[0] for g in groups]], ct, typ)
-            continue
-        out = np.empty((len(groups), arr.shape[1]), np.float64)
-        for gi, members in enumerate(groups):
-            if name == "POSITION":
-                # Medoid, not centroid: a centroid can cross triangle
-                # edges on sparse large triangles (the Sponza floor),
-                # inverting winding and opening black backface gaps.
-                # A real member vertex keeps the surface tiling intact.
-                centroid = arr[members].mean(axis=0)
-                d = np.linalg.norm(arr[members] - centroid, axis=1)
-                out[gi] = arr[members[int(np.argmin(d))]]
-            else:
-                out[gi] = arr[members].mean(axis=0)
-        if name == "NORMAL":
-            n = np.linalg.norm(out, axis=1, keepdims=True)
-            out = out / np.where(n > 0, n, 1.0)
-        elif name == "TANGENT":
-            n = np.linalg.norm(out[:, :3], axis=1, keepdims=True)
-            out[:, :3] = out[:, :3] / np.where(n > 0, n, 1.0)
-            out[:, 3] = np.sign(out[:, 3] + 1e-12)
-        merged[name] = (out.astype(arr.dtype), ct, typ)
-    return merged
-
-
-def cluster_primitive(pos, indices, target_verts, attrs=None):
-    """Attribute-aware vertex clustering (#428 root cause 1).
-
-    Position grid cells bound geometric error; UV/normal/tangent tests
-    bound attribute error, so a merged vertex's UV is never more than
-    ``uv_tol`` from every member it replaces. Cell count and uv_tol
-    adapt until the kept count approaches ``target_verts``.
-    With ``attrs`` returns (merged_attrs, remapped uint32 indices, stats);
-    without, the legacy (keep_mask, indices) pair.
-    """
-    pos = np.asarray(pos)
-    if len(pos) <= target_verts:
-        if attrs is not None:
-            return attrs, indices.astype(np.uint32), {"uv_err_mean": 0.0, "uv_err_p95": 0.0}
-        return np.ones(len(pos), bool), indices.astype(np.uint32)
-    extent = pos.max(0) - pos.min(0)
-    if extent.max() <= 0:
-        if attrs is not None:
-            return attrs, indices.astype(np.uint32), {"uv_err_mean": 0.0, "uv_err_p95": 0.0}
-        return np.ones(len(pos), bool), indices.astype(np.uint32)
-    cells = max(2, int(round(target_verts ** (1 / 3.0))))
-    uv_tol, normal_cos = 0.03, 0.85
-    remap = groups = None
-    for _ in range(8):
-        remap, groups = _group_vertices(pos, attrs, cells, uv_tol, normal_cos)
-        kept = len(groups)
-        if 0.8 * target_verts <= kept <= 1.15 * target_verts:
-            break
-        if kept > target_verts:
-            # Merge harder: bigger position cells, looser UV bound.
-            cells = max(2, int(cells / max(1.15, (kept / target_verts) ** 0.5)))
-            uv_tol *= 1.6
-            normal_cos = max(0.3, normal_cos - 0.1)
-        else:
-            cells = int(cells * max(1.15, (target_verts / max(1, kept)) ** 0.5)) + 1
-    tris = indices.reshape(-1, 3)
-    remapped = remap[tris]
-    ok = ((remapped[:, 0] != remapped[:, 1]) &
-          (remapped[:, 1] != remapped[:, 2]) &
-          (remapped[:, 0] != remapped[:, 2]))
-    new_idx = remapped[ok].reshape(-1).astype(np.uint32)
-    if attrs is None:
-        keep = np.zeros(len(pos), bool)
-        keep[[g[0] for g in groups]] = True
-        # Legacy callers index kept attrs by keep-mask order; remap indices
-        # from group ids to that order (identical: groups are created in
-        # first-occurrence order, as are kept representatives).
-        return keep, new_idx
-    merged = _merge_attrs(attrs, groups)
-    stats = {"uv_err_mean": 0.0, "uv_err_p95": 0.0, "uv_tol": uv_tol}
-    if "TEXCOORD_0" in attrs:
-        err = np.linalg.norm(
-            attrs["TEXCOORD_0"][0] - merged["TEXCOORD_0"][0][remap], axis=1)
-        stats["uv_err_mean"] = float(err.mean())
-        stats["uv_err_p95"] = float(np.percentile(err, 95))
-    return merged, new_idx, stats
 
 def decimate(gltf, data, tri_budget, preserve_tris=1000):
-    """Return (meshes, stats): every primitive as {name:(arr,ct,typ), indices:uint32}
-    so the writer never needs source accessor ids again. Preserved primitives
-    (<= preserve_tris tris, or BLEND material) keep all their vertices."""
+    """Return (meshes, stats). Clustered primitives go through
+    meshoptimizer simplifyWithAttributes (scripts/sponza-decimate.mjs):
+    QEM edge collapse where TEXCOORD_0/TEXCOORD_1/normal/tangent error
+    is weighted into the collapse cost, so UV seams and hard normals
+    resist collapse and sparse surfaces keep their area. Preserved
+    primitives (<= preserve_tris tris, or BLEND material) keep all
+    their vertices."""
     total = sum(gltf["accessors"][p["indices"]]["count"] // 3
                 for m in gltf["meshes"] for p in m["primitives"] if "indices" in p)
     scale = max(0.02, min(1.0, tri_budget / max(1, total)))
-    meshes, stats = [], []
+    meshes, stats, jobs = [], [], []
     for mi, mesh in enumerate(gltf["meshes"]):
         prims = []
         for p in mesh.get("primitives", []):
@@ -240,20 +125,57 @@ def decimate(gltf, data, tri_budget, preserve_tris=1000):
             ntris = len(idx) // 3 if idx is not None else 0
             mat = p.get("material")
             blend = mat is not None and gltf["materials"][mat].get("alphaMode") == "BLEND"
+            prim = {"attrs": attrs, "indices": idx, "material": mat}
+            prims.append(prim)
             if idx is None or "POSITION" not in attrs or ntris <= preserve_tris or blend:
-                prims.append({"attrs": attrs, "indices": idx, "material": mat})
                 stats.append((mesh.get("name", str(mi)), ntris, ntris, "preserved"))
-                continue
-            pos = attrs["POSITION"][0]
-            # Tri ratio runs ~1.7x the vertex ratio (representative mapping
-            # preserves most triangles), so undershoot the vertex target.
-            target_verts = max(100, int(len(pos) * scale * 0.45))
-            merged, new_idx, cstats = cluster_primitive(pos, idx, target_verts, attrs)
-            prims.append({"attrs": merged, "indices": new_idx, "material": mat})
-            stats.append((mesh.get("name", str(mi)), ntris, len(new_idx) // 3,
-                          f"attr-clustered {len(pos)}->{len(merged['POSITION'][0])} verts "
-                          f"uv_err mean={cstats['uv_err_mean']:.4f} p95={cstats['uv_err_p95']:.4f}"))
+            else:
+                jobs.append((prim, mesh.get("name", str(mi)), ntris))
+                stats.append(None)  # filled after simplification
         meshes.append({"name": mesh.get("name", ""), "primitives": prims})
+    if jobs:
+        meta, blob = [], bytearray()
+        for prim, _name, ntris in jobs:
+            attrs = prim["attrs"]
+            pos = attrs["POSITION"][0].astype(np.float32)
+            parts, weights = [], []
+            for attr_name, w in (("TEXCOORD_0", 2.0), ("TEXCOORD_1", 2.0),
+                                 ("NORMAL", 0.5), ("TANGENT", 0.25)):
+                if attr_name in attrs:
+                    arr = attrs[attr_name][0].astype(np.float32)
+                    if attr_name == "TANGENT":
+                        arr = arr[:, :3]
+                    parts.append(arr)
+                    weights += [w] * arr.shape[1]
+            attr = np.hstack(parts).astype(np.float32) if parts else np.zeros((len(pos), 1), np.float32)
+            if not weights:
+                weights = [0.0]
+            idx = prim["indices"]
+            meta.append({"verts": len(pos), "tris": ntris, "scale": scale,
+                         "posOff": len(blob), "attrOff": len(blob) + pos.nbytes,
+                         "idxOff": len(blob) + pos.nbytes + attr.nbytes,
+                         "attrStride": attr.shape[1], "weights": weights,
+                         "targetError": 0.01})
+            blob += pos.tobytes() + attr.tobytes() + idx.tobytes()
+        script = Path(__file__).parent / "sponza-decimate.mjs"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "meta.json").write_text(json.dumps(meta))
+            (td / "blob.bin").write_bytes(bytes(blob))
+            subprocess.run(["node", str(script), str(td / "meta.json"),
+                            str(td / "blob.bin"), str(td / "out.bin"),
+                            str(td / "out.json")], check=True)
+            results = json.loads((td / "out.json").read_text())
+            out = np.frombuffer((td / "out.bin").read_bytes(), dtype=np.uint32)
+        offset = 0
+        stat_i = [i for i, s in enumerate(stats) if s is None]
+        for (prim, name, ntris), res, si in zip(jobs, results, stat_i):
+            new_idx = out[offset:offset + res["tris"] * 3]
+            offset += res["tris"] * 3
+            prim["attrs"], prim["indices"] = _compact(prim["attrs"], new_idx)
+            stats[si] = (name, ntris, res["tris"],
+                         f"meshopt-attr {len(prim['attrs']['POSITION'][0])} verts "
+                         f"error={res['error']:.4f}")
     return meshes, stats
 
 def build_output(gltf, meshes, outdir, tex_map, tex_map_images=None):
@@ -363,7 +285,7 @@ def main():
         "tools": {"python": sys.version.split()[0], "numpy": np.__version__,
                   "PIL": __import__("PIL").__version__ if a.resize else None},
         "transform_log": log,
-        "determinism": "attribute-aware clustering: deterministic greedy grouping, averaged attributes; re-run reproduces output hash",
+        "determinism": "meshoptimizer simplifyWithAttributes is deterministic for fixed input/weights; re-run reproduces output hash",
     }
     (outdir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print(json.dumps(manifest, indent=2))
