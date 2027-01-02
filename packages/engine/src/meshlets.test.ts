@@ -1086,6 +1086,32 @@ describe("simplifyMeshlet (meshoptimizer LockBorder)", () => {
     expect(simplified.every((i) => inputSet.has(i))).toBe(true);
   });
 
+  it("maps output back to caller numbering for a sparse subset of a large scene", async () => {
+    // Regression guard for referenced-vertex compaction: the range
+    // references only a grid embedded at a large offset in a
+    // scene-sized positions array (the Sponza demo shape: 202k
+    // verts, ~150 referenced per low DAG node). Output must be a
+    // reduced subset of the *offset* input indices, never local
+    // 0-based compaction indices.
+    const { positions: grid, indices } = gridMesh(8, 8);
+    const pad = 50000;
+    const positions: Vec3[] = [
+      ...Array.from({ length: pad }, (_, i) => [1000 + i, 1000, 1000] as Vec3),
+      ...grid,
+    ];
+    const offsetIndices = indices.map((i) => i + pad);
+    const { indices: simplified, error } = await simplifyMeshlet(
+      positions,
+      offsetIndices,
+      { targetRatio: 0.5, targetError: 0.25 },
+    );
+    expect(simplified.length).toBeLessThan(offsetIndices.length);
+    expect(simplified.length % 3).toBe(0);
+    expect(error).toBeLessThanOrEqual(0.25);
+    const inputSet = new Set(offsetIndices);
+    expect(simplified.every((i) => inputSet.has(i))).toBe(true);
+  });
+
   it("validates ratio, error, and index bounds", async () => {
     const { positions, indices } = gridMesh(2, 2);
     await expect(

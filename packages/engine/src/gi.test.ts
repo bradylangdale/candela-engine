@@ -214,6 +214,53 @@ describe("scene-capture GI probe grid (#234)", () => {
     expect(bright).toBeGreaterThanOrEqual(brightBefore * 0.9);
   });
 
+  it("no square tiling: floor/ceiling scanlines are smooth (#425)", () => {
+    // Brady spotted square tiles on Cornell floor+ceiling (GI on,
+    // both lanes). Plain trilinear is C0 (derivative breaks at
+    // cell boundaries) and Chebyshev renormalization jumped for
+    // receivers below the bottom probe row. Gate: mean luminance
+    // second-difference at known x cell boundaries + max adjacent
+    // step along floor/ceiling scanlines. Pre-fix measured
+    // bndMean 0.00117 / maxStep 1.30 (red); normal bias +
+    // smoothstep fractions measure 0.00014 / 0.039 (green).
+    const grid = bakeCornell();
+    const lum = (v: [number, number, number]) =>
+      0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+    let bndSum = 0;
+    let bndCount = 0;
+    let maxStep = 0;
+    const planes: [number, [number, number, number]][] = [
+      [0, [0, 1, 0]],
+      [3, [0, -1, 0]],
+    ];
+    for (const [y, n] of planes)
+      for (const z of [-1.6, -1.1, -0.6, -0.1, 0.4, 0.9, 1.4]) {
+        const vs: [number, number][] = [];
+        for (let x = -1.9; x <= 1.9001; x += 0.005)
+          vs.push([x, lum(sampleGIProbeGrid(grid, [x, y, z], n))]);
+        for (let i = 1; i < vs.length - 1; i++) {
+          const gx = ((vs[i]?.[0] ?? 0) + 1.75) / 0.5;
+          if (Math.abs(gx - Math.round(gx)) < 0.02) {
+            bndSum += Math.abs(
+              (vs[i - 1]?.[1] ?? 0) -
+                2 * (vs[i]?.[1] ?? 0) +
+                (vs[i + 1]?.[1] ?? 0),
+            );
+            bndCount++;
+          }
+          maxStep = Math.max(
+            maxStep,
+            Math.abs((vs[i]?.[1] ?? 0) - (vs[i - 1]?.[1] ?? 0)),
+          );
+        }
+      }
+    const bndMean = bndSum / bndCount;
+    expect(bndMean, `boundary second-diff mean=${bndMean}`).toBeLessThan(
+      0.0004,
+    );
+    expect(maxStep, `max adjacent step=${maxStep}`).toBeLessThan(0.08);
+  });
+
   it("rejects degenerate grids loudly", () => {
     expect(() =>
       bakeGIProbeGrid({

@@ -1625,11 +1625,37 @@ export async function simplifyMeshlet(
   }
   if (indices.length === 0) return { indices: [], error: 0 };
   await MeshoptSimplifier.ready;
-  const flat = new Float32Array(positions.length * 3);
-  for (let i = 0; i < positions.length; i++) {
-    flat[i * 3] = positions[i]![0];
-    flat[i * 3 + 1] = positions[i]![1];
-    flat[i * 3 + 2] = positions[i]![2];
+  // Compact to the vertices this range actually references before
+  // calling meshoptimizer. `positions` is the whole scene (Sponza:
+  // 202,076 verts) while a low DAG node's merged range references
+  // ~150; flattening the full array — and handing meshoptimizer a
+  // 202k vertex_count to build its remap/adjacency over — on every
+  // one of ~3.6k internal nodes made the cluster proof minutes of
+  // main-thread CPU in the Sponza demo, starving the WebGPU proof
+  // legs that publish __sponzaReport (self-serve-sponza-webgpu
+  // "no __sponzaReport after 2 attempts" on #420/#431 heads, while
+  // the 600s crack-check wait passed). Referenced-only compaction
+  // keeps the same LockBorder simplify over the same triangles;
+  // output indices are mapped back to the caller's numbering.
+  const remap = new Map<number, number>();
+  const referenced: number[] = [];
+  const localIndices = new Uint32Array(indices.length);
+  for (let i = 0; i < indices.length; i++) {
+    const idx = indices[i]!;
+    let local = remap.get(idx);
+    if (local === undefined) {
+      local = referenced.length;
+      remap.set(idx, local);
+      referenced.push(idx);
+    }
+    localIndices[i] = local;
+  }
+  const flat = new Float32Array(referenced.length * 3);
+  for (let i = 0; i < referenced.length; i++) {
+    const p = positions[referenced[i]!]!;
+    flat[i * 3] = p[0];
+    flat[i * 3 + 1] = p[1];
+    flat[i * 3 + 2] = p[2];
   }
   // meshoptimizer asserts targetCount % 3 === 0; floor to a triangle
   // multiple (never below one triangle) so non-%6 counts don't assert.
@@ -1638,14 +1664,17 @@ export async function simplifyMeshlet(
     Math.floor((indices.length * targetRatio) / 3) * 3,
   );
   const [out, error] = MeshoptSimplifier.simplify(
-    Uint32Array.from(indices),
+    localIndices,
     flat,
     3,
     targetCount,
     targetError,
     ["LockBorder", ...(options.flags ?? [])],
   );
-  return { indices: Array.from(out), error };
+  return {
+    indices: Array.from(out, (local) => referenced[local]!),
+    error,
+  };
 }
 
 /** Options for the UV-aware simplify pass. */
@@ -1835,6 +1864,7 @@ export async function buildDagSimplified(
     return out;
   };
   const out: DagNode[] = [];
+  let simplifiedCount = 0;
   for (const node of nodes) {
     if (node.children.length === 0) {
       computed.set(node.id, 0);
@@ -1878,6 +1908,16 @@ export async function buildDagSimplified(
         ? { simplifiedIndices: simplified }
         : {}),
     });
+    // Cooperative macrotask yield every 128 internal nodes: each
+    // simplifyMeshlet await resolves as a microtask, so without
+    // this the whole DAG build is one microtask chain that
+    // starves timers, rAF, GPU sample() completions and CDP
+    // evaluates for its full duration (Sponza: minutes pre-
+    // compaction, ~50s after on a slow VM). Yielding lets a
+    // browser caller interleave rendering/proof work; in Node it
+    // costs ~14 timer turns for the Sponza DAG. Output unchanged.
+    if (++simplifiedCount % 128 === 0)
+      await new Promise((resolve) => setTimeout(resolve, 0));
   }
   return out;
 }
@@ -2013,8 +2053,8 @@ export async function clusterToggleProof(
   // the full index range with error 0 for large merged ranges, so every
   // cut node stays a per-material root at error 0 and drawn stays at
   // source. A 0.25 world-unit bound gives real simplified ranges on the
-  // staged Sponza (drawn 225,165 vs source 459,697, max emitted error
-  // 0.063 px at the check camera) while staying well under the 2 px gate.
+  // staged Sponza (drawn 240,610 vs source 459,697, max emitted error
+  // 0.12 px at the check camera) while staying well under the 2 px gate.
   const nodes = await buildDagSimplified(
     positions,
     groups,

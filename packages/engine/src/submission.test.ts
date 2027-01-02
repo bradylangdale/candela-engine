@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   createEngineRenderer,
@@ -589,6 +590,29 @@ describe("packCSMUniforms / packPBRUniforms (#244 S4)", () => {
       normalBias: 0.05,
     });
     expect(u[135]).toBeCloseTo(0.05);
+  });
+
+  it("WebGL2: every loc() uniform has a resolved location", () => {
+    // Regression: uNormalBias was uploaded via loc() but missing from
+    // the constructor's location list, so loc() returned undefined and
+    // gl.uniform1f silently no-opped — CSM normal bias never reached
+    // the WebGL2 lane (golden diff 0) while WebGPU moved. Any future
+    // loc("uX") must be resolvable or this fails.
+    const src = readFileSync(
+      new URL("./submission-webgl2.ts", import.meta.url),
+      "utf8",
+    );
+    const used = new Set(
+      [...src.matchAll(/loc\("([A-Za-z0-9_]+)"\)/g)].map((m) => m[1]),
+    );
+    const listBlock =
+      /for \(const name of \[([\s\S]*?)\]\)/.exec(src)?.[1] ?? "";
+    const resolved = new Set(
+      [...listBlock.matchAll(/"([A-Za-z0-9_]+)"/g)].map((m) => m[1]),
+    );
+    expect(used.size).toBeGreaterThan(0);
+    expect([...used].filter((n) => !resolved.has(n))).toEqual([]);
+    expect(resolved.has("uNormalBias")).toBe(true);
   });
 
   it("CSM: texel defaults to 0 (shader substitutes 1/1024)", () => {
