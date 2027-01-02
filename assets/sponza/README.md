@@ -22,8 +22,20 @@ not a git commit.
 
 1. Fetches `https://cdrdv2.intel.com/v1/dl/getContent/830833`, records
    sha256; extracts only the glTF, `.bin`, credits, and `textures/*.png`.
-2. Decimates per primitive by deterministic numpy vertex clustering
-   (first representative per grid cell, adaptive grid). Primitives with
+2. Decimates per primitive with meshoptimizer
+   `simplifyWithAttributes` via `scripts/sponza-decimate.mjs` (#428):
+   QEM edge collapse with TEXCOORD_0/TEXCOORD_1 (weight 2), normal
+   (0.5) and tangent (0.25) error in the collapse cost, LockBorder,
+   target error min(0.01 relative, 0.02m absolute / primitive extent)
+   — a flat relative 0.01 let 16m arch-wall primitives deviate ~16cm
+   and chord across the intrados, rendering arches inflated. The old
+   position-only vertex clustering snapped
+   geometry to representatives and smeared UVs across seams;
+   attribute-bucket clustering collapsed sparse surfaces (floor slab
+   area 688 -> 463). Meshopt keeps kept-vertex attributes exact and
+   preserves area (floor 688 -> 683). Requires node + meshoptimizer
+   (packages/engine dependency; run pnpm install first).
+   Per-primitive simplification error is logged in the manifest. Primitives with
    <= 1000 tris and the single BLEND material are preserved verbatim.
    The source has no MASK materials (27 OPAQUE, 1 BLEND), so there are
    no alpha-tested cards to drop.

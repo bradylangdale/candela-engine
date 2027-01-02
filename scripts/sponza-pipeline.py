@@ -14,7 +14,7 @@ The downloaded zip / extracted source stay in --workdir (never committed);
 the derivative goes to --outdir. Re-running reproduces the same output
 hash: clustering is deterministic (first-occurrence representatives).
 """
-import argparse, hashlib, io, json, shutil, struct, sys, urllib.request, zipfile
+import argparse, hashlib, io, json, shutil, struct, subprocess, sys, tempfile, urllib.request, zipfile
 from pathlib import Path
 
 import numpy as np
@@ -28,7 +28,7 @@ ATTRIBUTION = (
     "graphics-research/samples.html. Scene commissioned by Frank Meinl, "
     "sponsored by Anton Kaplanyan. For personal use and educational use. "
     "Limited commercial use for marketing and print purposes. "
-    "Derivative: vertex-cluster decimation + texture resize; geometry, "
+    "Derivative: meshoptimizer attribute-aware simplification (UV/normal-weighted QEM) + texture resize; geometry, "
     "materials and textures otherwise unmodified."
 )
 FALLBACK = (
@@ -90,52 +90,31 @@ def read_accessor(gltf, data, idx):
         return out.reshape(-1), acc["componentType"], acc["type"]
     return arr.reshape(-1, ncomp) if ncomp > 1 else arr, acc["componentType"], acc["type"]
 
-def cluster_primitive(pos, indices, target_verts, rng=1e-9):
-    """Vertex clustering: group positions into grid cells, keep the first
-    representative per cell, remap indices, drop degenerate triangles.
-    Returns (keep_mask over original verts, remapped uint32 indices)."""
-    if len(pos) <= target_verts:
-        return np.ones(len(pos), bool), indices.astype(np.uint32)
-    lo, hi = pos.min(0), pos.max(0)
-    extent = hi - lo
-    if extent.max() <= 0:
-        return np.ones(len(pos), bool), indices.astype(np.uint32)
-    # Adaptive grid: start at the cube-root estimate, grow until the kept
-    # count approaches target_verts (sparse occupancy otherwise collapses).
-    cells = max(2, int(round(target_verts ** (1 / 3.0))))
-    while True:
-        cell = np.where(extent / cells > 0, extent / cells, 1.0)
-        key = np.floor((pos - lo) / cell).astype(np.int64)
-        uniq = len({tuple(k) for k in key})
-        if uniq >= 0.9 * target_verts or cells >= 256:
-            break
-        cells = int(cells * 1.5) + 1
-    key = np.floor((pos - lo) / cell).astype(np.int64)
-    key[:, 0] *= 10**6; key[:, 1] *= 10**6 + 1; key[:, 2] *= 10**6 + 2
-    seen = {}
-    keep = np.zeros(len(pos), bool)
-    remap = np.empty(len(pos), np.int64)
-    new_id = 0
-    for i, k in enumerate(map(tuple, key)):
-        if k not in seen:
-            seen[k] = new_id; new_id += 1; keep[i] = True
-        remap[i] = seen[k]
-    tris = indices.reshape(-1, 3)
-    remapped = remap[tris]
-    ok = (remapped >= 0).all(axis=1) & \
-         (remapped[:, 0] != remapped[:, 1]) & \
-         (remapped[:, 1] != remapped[:, 2]) & \
-         (remapped[:, 0] != remapped[:, 2])
-    return keep, remapped[ok].reshape(-1).astype(np.uint32)
+
+
+def _compact(attrs, indices):
+    """Drop unreferenced vertices, remap indices. Attributes of kept
+    vertices are the original values (meshoptimizer collapses edges to
+    existing vertices), so UVs/normals stay exact at kept vertices."""
+    used = np.unique(indices)
+    remap = np.full(max(int(indices.max()) + 1, 1), -1, np.int64)
+    remap[used] = np.arange(len(used))
+    return ({k: (v[0][used], v[1], v[2]) for k, v in attrs.items()},
+            remap[indices].astype(np.uint32))
+
 
 def decimate(gltf, data, tri_budget, preserve_tris=1000):
-    """Return (meshes, stats): every primitive as {name:(arr,ct,typ), indices:uint32}
-    so the writer never needs source accessor ids again. Preserved primitives
-    (<= preserve_tris tris, or BLEND material) keep all their vertices."""
+    """Return (meshes, stats). Clustered primitives go through
+    meshoptimizer simplifyWithAttributes (scripts/sponza-decimate.mjs):
+    QEM edge collapse where TEXCOORD_0/TEXCOORD_1/normal/tangent error
+    is weighted into the collapse cost, so UV seams and hard normals
+    resist collapse and sparse surfaces keep their area. Preserved
+    primitives (<= preserve_tris tris, or BLEND material) keep all
+    their vertices."""
     total = sum(gltf["accessors"][p["indices"]]["count"] // 3
                 for m in gltf["meshes"] for p in m["primitives"] if "indices" in p)
     scale = max(0.02, min(1.0, tri_budget / max(1, total)))
-    meshes, stats = [], []
+    meshes, stats, jobs = [], [], []
     for mi, mesh in enumerate(gltf["meshes"]):
         prims = []
         for p in mesh.get("primitives", []):
@@ -146,20 +125,64 @@ def decimate(gltf, data, tri_budget, preserve_tris=1000):
             ntris = len(idx) // 3 if idx is not None else 0
             mat = p.get("material")
             blend = mat is not None and gltf["materials"][mat].get("alphaMode") == "BLEND"
+            prim = {"attrs": attrs, "indices": idx, "material": mat}
+            prims.append(prim)
             if idx is None or "POSITION" not in attrs or ntris <= preserve_tris or blend:
-                prims.append({"attrs": attrs, "indices": idx, "material": mat})
                 stats.append((mesh.get("name", str(mi)), ntris, ntris, "preserved"))
-                continue
-            pos = attrs["POSITION"][0]
-            # Tri ratio runs ~1.7x the vertex ratio (representative mapping
-            # preserves most triangles), so undershoot the vertex target.
-            target_verts = max(100, int(len(pos) * scale * 0.45))
-            keep, new_idx = cluster_primitive(pos, idx, target_verts)
-            prims.append({"attrs": {k: (v[0][keep], v[1], v[2]) for k, v in attrs.items()},
-                          "indices": new_idx, "material": mat})
-            stats.append((mesh.get("name", str(mi)), ntris, len(new_idx) // 3,
-                          f"clustered {len(pos)}->{int(keep.sum())} verts"))
+            else:
+                jobs.append((prim, mesh.get("name", str(mi)), ntris))
+                stats.append(None)  # filled after simplification
         meshes.append({"name": mesh.get("name", ""), "primitives": prims})
+    if jobs:
+        meta, blob = [], bytearray()
+        for prim, _name, ntris in jobs:
+            attrs = prim["attrs"]
+            pos = attrs["POSITION"][0].astype(np.float32)
+            parts, weights = [], []
+            for attr_name, w in (("TEXCOORD_0", 2.0), ("TEXCOORD_1", 2.0),
+                                 ("NORMAL", 0.5), ("TANGENT", 0.25)):
+                if attr_name in attrs:
+                    arr = attrs[attr_name][0].astype(np.float32)
+                    if attr_name == "TANGENT":
+                        arr = arr[:, :3]
+                    parts.append(arr)
+                    weights += [w] * arr.shape[1]
+            attr = np.hstack(parts).astype(np.float32) if parts else np.zeros((len(pos), 1), np.float32)
+            if not weights:
+                weights = [0.0]
+            idx = prim["indices"]
+            # meshoptimizer targetError is RELATIVE to primitive extent:
+            # a flat 0.01 lets a 16m arch-wall primitive deviate ~16cm,
+            # chording across the concave intrados so arches render
+            # inflated/thickened (Brady, #428 collage). Cap absolute
+            # deviation at 2cm as well: min(1% relative, 0.02m/extent).
+            extent = float((pos.max(0) - pos.min(0)).max()) if len(pos) else 0.0
+            target_error = min(0.01, 0.02 / max(extent, 1e-6))
+            meta.append({"verts": len(pos), "tris": ntris, "scale": scale,
+                         "posOff": len(blob), "attrOff": len(blob) + pos.nbytes,
+                         "idxOff": len(blob) + pos.nbytes + attr.nbytes,
+                         "attrStride": attr.shape[1], "weights": weights,
+                         "targetError": target_error})
+            blob += pos.tobytes() + attr.tobytes() + idx.tobytes()
+        script = Path(__file__).parent / "sponza-decimate.mjs"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "meta.json").write_text(json.dumps(meta))
+            (td / "blob.bin").write_bytes(bytes(blob))
+            subprocess.run(["node", str(script), str(td / "meta.json"),
+                            str(td / "blob.bin"), str(td / "out.bin"),
+                            str(td / "out.json")], check=True)
+            results = json.loads((td / "out.json").read_text())
+            out = np.frombuffer((td / "out.bin").read_bytes(), dtype=np.uint32)
+        offset = 0
+        stat_i = [i for i, s in enumerate(stats) if s is None]
+        for (prim, name, ntris), res, si in zip(jobs, results, stat_i):
+            new_idx = out[offset:offset + res["tris"] * 3]
+            offset += res["tris"] * 3
+            prim["attrs"], prim["indices"] = _compact(prim["attrs"], new_idx)
+            stats[si] = (name, ntris, res["tris"],
+                         f"meshopt-attr {len(prim['attrs']['POSITION'][0])} verts "
+                         f"error={res['error']:.4f}")
     return meshes, stats
 
 def build_output(gltf, meshes, outdir, tex_map, tex_map_images=None):
@@ -269,7 +292,7 @@ def main():
         "tools": {"python": sys.version.split()[0], "numpy": np.__version__,
                   "PIL": __import__("PIL").__version__ if a.resize else None},
         "transform_log": log,
-        "determinism": "vertex clustering keeps first representative per cell; re-run reproduces output hash",
+        "determinism": "meshoptimizer simplifyWithAttributes is deterministic for fixed input/weights; re-run reproduces output hash",
     }
     (outdir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print(json.dumps(manifest, indent=2))
