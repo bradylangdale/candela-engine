@@ -48,16 +48,19 @@ try {
     await page.goto(
       `${base}/apps/web/cornell-box-demo.html?sample=1&api=webgpu&animate=0&shadows=0&w=480&h=360&${query}`,
       { waitUntil: 'domcontentloaded', timeout: 60000 });
-    // Pause as soon as the hook exists: unpaused rAF floods the
-    // async GPU queue (SwiftShader compute ~300ms/frame vs 60fps
-    // submits) and sample() then waits behind minutes of backlog.
-    await page.waitForFunction(
-      () => typeof window.__candelaCornellSetPaused === 'function',
-      { timeout: 180000, polling: 50 });
-    await page.evaluate(() => window.__candelaCornellSetPaused(true));
+    // Wait for the first published frame before pausing: the
+    // render loop short-circuits when paused (rAF re-request only,
+    // no publish), so pausing as soon as the hook exists deadlocks
+    // the ok wait whenever the poll wins the race against the
+    // first rAF tick — CI under load hit 180s ×3 on every attempt.
+    // One published frame is enough to set ok; pause immediately
+    // after so unpaused rAF cannot flood the async GPU queue
+    // (SwiftShader compute ~300ms/frame vs 60fps submits) and
+    // sample() waits behind minutes of backlog.
     await page.waitForFunction(
       () => window.__candelaCornell?.ok === true,
       { timeout: 180000, polling: 100 });
+    await page.evaluate(() => window.__candelaCornellSetPaused(true));
     return { page, errors, browser };
   };
   // Pace frames so the async GPU queue cannot flood ahead of
