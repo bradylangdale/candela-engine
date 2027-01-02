@@ -1083,6 +1083,43 @@ describe("simplifyMeshlet (meshoptimizer LockBorder)", () => {
     expect(simplified.every((i) => inputSet.has(i))).toBe(true);
   });
 
+  it("applies the #442 absolute cap when targetError is omitted", async () => {
+    // Curved surface: ratio-0.5 cut has real error, so the cap bites.
+    const nx = 16;
+    const ny = 16;
+    const positions: Vec3[] = [];
+    for (let y = 0; y <= ny; y++)
+      for (let x = 0; x <= nx; x++)
+        positions.push([
+          x,
+          y,
+          0.4 * Math.sin((Math.PI * x) / nx) * Math.sin((Math.PI * y) / ny),
+        ]);
+    const indices: number[] = [];
+    const idx = (x: number, y: number) => y * (nx + 1) + x;
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+        indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+      }
+    const cap = Math.min(0.01, 0.02 / 16); // extent 16
+    const capped = await simplifyMeshlet(positions, indices, {
+      targetRatio: 0.5,
+    });
+    expect(capped.error).toBeLessThanOrEqual(cap);
+    const unconstrained = await simplifyMeshlet(positions, indices, {
+      targetRatio: 0.5,
+      targetError: 0,
+    });
+    // The cap binds: capped returns fewer-or-equal indices than the
+    // unconstrained cut (which returns the full range at error 0).
+    expect(capped.indices.length).toBeLessThanOrEqual(
+      unconstrained.indices.length,
+    );
+    expect(capped.indices.length).toBeLessThan(indices.length);
+    expect(capped.indices.length % 3).toBe(0);
+  });
+
   it("validates ratio, error, and index bounds", async () => {
     const { positions, indices } = gridMesh(2, 2);
     await expect(
@@ -1121,6 +1158,20 @@ describe("buildDagSimplified", () => {
     expect(
       internal.some((n) => n.error < (byId.get(n.id)?.error ?? Infinity)),
     ).toBe(true);
+  });
+
+  it("bounds internal errors by the #442 absolute cap with no targetError", async () => {
+    const { positions, indices } = gridMesh(6, 6); // extent 6
+    const groups = [{ materialId: "flat", indices }];
+    const meshlets = partitionMeshlets(positions, groups, {
+      maxTriangles: 4,
+    });
+    const nodes = await buildDagSimplified(positions, groups, meshlets, {
+      targetRatio: 0.5,
+    });
+    const internal = nodes.filter((n) => n.children.length > 0);
+    expect(internal.length).toBeGreaterThan(0);
+    for (const n of internal) expect(n.error).toBeLessThanOrEqual(0.01);
   });
 
   it("stores simplified geometry and drops drawn triangles on a coarse cut", async () => {

@@ -11055,9 +11055,8 @@ export async function simplifyMeshlet(positions, indices, options = {}) {
     const targetRatio = options.targetRatio ?? 0.5;
     if (!(targetRatio > 0 && targetRatio <= 1))
         throw new RangeError(`targetRatio must be in (0, 1], got ${targetRatio}`);
-    const targetError = options.targetError ?? 0;
-    if (!(targetError >= 0))
-        throw new RangeError(`targetError must be >= 0, got ${targetError}`);
+    if (options.targetError !== undefined && !(options.targetError >= 0))
+        throw new RangeError(`targetError must be >= 0, got ${options.targetError}`);
     if (indices.length % 3 !== 0)
         throw new RangeError(`indices length ${indices.length} is not a multiple of 3`);
     for (const idx of indices) {
@@ -11069,6 +11068,24 @@ export async function simplifyMeshlet(positions, indices, options = {}) {
     }
     if (indices.length === 0)
         return { indices: [], error: 0 };
+    // #442: no targetError named → absolute cap from the referenced
+    // positions' extent (max axis span). meshoptimizer targetError is
+    // relative to primitive extent, so ratio-only cuts chord large
+    // primitives unconstrained. Explicit 0 stays unconstrained.
+    let targetError = options.targetError;
+    if (targetError === undefined) {
+        let lo = [Infinity, Infinity, Infinity];
+        let hi = [-Infinity, -Infinity, -Infinity];
+        for (const idx of indices) {
+            const p = positions[idx];
+            for (let c = 0; c < 3; c++) {
+                lo[c] = Math.min(lo[c], p[c]);
+                hi[c] = Math.max(hi[c], p[c]);
+            }
+        }
+        const span = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+        targetError = span > 0 ? Math.min(0.01, 0.02 / span) : 0.01;
+    }
     await MeshoptSimplifier.ready;
     const flat = new Float32Array(positions.length * 3);
     for (let i = 0; i < positions.length; i++) {
