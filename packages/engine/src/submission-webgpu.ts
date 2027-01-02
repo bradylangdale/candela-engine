@@ -14,6 +14,7 @@
  * keeping the generated artifact import-free.
  */
 
+import { encodeSDFHalf } from "./sdf";
 import type {
   EngineRenderer,
   SubmissionBackend,
@@ -23,6 +24,7 @@ import type {
   SubmissionMesh,
   SubmissionSample,
   SubmissionScene,
+  SubmissionSDF,
 } from "./submission";
 import { FALLBACK_TEX_KEY } from "./submission";
 import {
@@ -126,6 +128,12 @@ export class WebGPURenderer implements EngineRenderer {
   private giIrradiancePipeline: any;
   private giRelightLayout: any;
   private dummyGi: any;
+  private sdfTextures = new WeakMap<object, any>();
+  private sdfVersions = new WeakMap<object, number>();
+  private sdfIds = new WeakMap<object, number>();
+  private sdfNextId = 1;
+  private dummySdf: any;
+  private sdfSampler: any;
   private lastScene: SubmissionScene | null = null;
   private lastError: string | null = null;
   // Pauses render() while sample() copies/maps: Dawn on the
@@ -267,6 +275,17 @@ export class WebGPURenderer implements EngineRenderer {
           binding: 7,
           visibility: 0x2, // FRAGMENT
           texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
+        },
+        {
+          binding: 8,
+          visibility: 0x2, // FRAGMENT
+          // #415 SDF volume: r16float is filterable in core.
+          texture: { sampleType: "float", viewDimension: "3d" },
+        },
+        {
+          binding: 9,
+          visibility: 0x2, // FRAGMENT
+          sampler: { type: "filtering" },
         },
       ],
     });
@@ -987,6 +1006,64 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     return { tex: state.tex[next], parity: next };
   }
 
+  /** SDF volume texture (#415): r16float 3D, cached per field
+   *  object, re-uploaded on version bump; dummy 1^3 without SDF. */
+  private sdfTexture(sdf: SubmissionSDF | undefined) {
+    if (!this.sdfSampler)
+      this.sdfSampler = this.device.createSampler({
+        magFilter: "linear",
+        minFilter: "linear",
+        addressModeU: "clamp-to-edge",
+        addressModeV: "clamp-to-edge",
+        addressModeW: "clamp-to-edge",
+      });
+    if (!this.dummySdf) {
+      this.dummySdf = this.device.createTexture({
+        size: [1, 1, 1],
+        dimension: "3d",
+        format: "r16float",
+        usage: 0x04 | 0x02,
+      });
+      this.device.queue.writeTexture(
+        { texture: this.dummySdf },
+        new Uint16Array(128).fill(0x3c00),
+        { bytesPerRow: 256, rowsPerImage: 1 },
+        [1, 1, 1],
+      );
+    }
+    if (!sdf) return this.dummySdf;
+    const field = sdf.field;
+    let tex = this.sdfTextures.get(field);
+    if (tex && this.sdfVersions.get(field) === (sdf.version ?? 0)) return tex;
+    const res = field.resolution;
+    if (!tex)
+      tex = this.device.createTexture({
+        size: [res, res, res],
+        dimension: "3d",
+        format: "r16float",
+        usage: 0x04 | 0x02, // TEXTURE_BINDING | COPY_DST
+      });
+    // writeTexture rows must be 256-byte aligned: pad each x-row.
+    const half = encodeSDFHalf(field);
+    const rowFloats = Math.ceil((res * 2) / 256) * 128;
+    const padded = new Uint16Array(rowFloats * res * res);
+    for (let z = 0; z < res; z++)
+      for (let y = 0; y < res; y++)
+        padded.set(
+          half.subarray((z * res + y) * res, (z * res + y + 1) * res),
+          (z * res + y) * rowFloats,
+        );
+    this.device.queue.writeTexture(
+      { texture: tex },
+      padded,
+      { bytesPerRow: rowFloats * 2, rowsPerImage: res },
+      [res, res, res],
+    );
+    this.sdfTextures.set(field, tex);
+    this.sdfVersions.set(field, sdf.version ?? 0);
+    return tex;
+  }
+
   private draw(scene: SubmissionScene, target: any): any {
     this.frameAllocations = 0;
     const allocBuf = (size: number) => {
@@ -1143,6 +1220,18 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       dimension: "cube",
     });
     const giView = (giRelit?.tex ?? this.giTexture(scene.gi)).createView();
+    const sdfView = this.sdfTexture(scene.sdf).createView({
+      dimension: "3d",
+    });
+    let sdfKey = "none";
+    if (scene.sdf) {
+      let id = this.sdfIds.get(scene.sdf.field);
+      if (!id) {
+        id = this.sdfNextId++;
+        this.sdfIds.set(scene.sdf.field, id);
+      }
+      sdfKey = `${id}:${scene.sdf.version ?? 0}`;
+    }
     const shadowView = (
       plan && this.shadowTex ? this.shadowTex : this.dummyShadow
     ).createView({ dimension: "2d-array" });
@@ -1177,7 +1266,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     for (const mesh of orderedMeshes) {
       const uniforms = packSubmissionUniforms(scene, mesh);
       const mainHash = hashFloats(uniforms);
-      const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|gpu${giRelit?.parity ?? -1}|${this.shadowTexGen}`;
+      const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|gpu${giRelit?.parity ?? -1}|${this.shadowTexGen}|sdf:${sdfKey}`;
       let bindGroup = this.bindGroupPool.get(bindKey);
       if (!bindGroup) {
         let uniformBuffer = this.uniformPool.get(`main:${mainHash}`);
@@ -1197,6 +1286,8 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
           { binding: 4, resource: shadowView },
           { binding: 5, resource: shadowSampler },
           { binding: 7, resource: giView },
+          { binding: 8, resource: sdfView },
+          { binding: 9, resource: this.sdfSampler },
           {
             binding: 6,
             resource: { buffer: sharedPbrBuffer },
