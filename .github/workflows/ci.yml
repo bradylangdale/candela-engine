@@ -467,6 +467,10 @@ jobs:
       - run: |
           node scripts/sponza-cluster-check.mjs --report sponza-cluster-check.json
           cat sponza-cluster-check.json
+          node scripts/sponza-dag-cap-check.mjs --report sponza-dag-cap-check.json
+          cat sponza-dag-cap-check.json
+          node scripts/sponza-dag-cap-crop-check.mjs --out sponza-dag-cap-crop-check.json --evidence sponza-dag-cap-crop-artifacts
+          cat sponza-dag-cap-crop-check.json
           node scripts/sponza-cluster-crack-check.mjs --out sponza-cluster-crack-check.json --evidence sponza-cluster-crack-artifacts
           cat sponza-cluster-crack-check.json
           node scripts/sponza-cluster-crack-check.mjs --profile webgpu-vulkan --out sponza-cluster-crack-check-webgpu.json --evidence sponza-cluster-crack-artifacts-webgpu
@@ -477,8 +481,11 @@ jobs:
           name: self-serve-cluster
           path: |
             sponza-cluster-check.json
+            sponza-dag-cap-check.json
+            sponza-dag-cap-crop-check.json
             sponza-cluster-crack-check.json
             sponza-cluster-crack-check-webgpu.json
+            sponza-dag-cap-crop-artifacts/
             sponza-cluster-crack-artifacts/
             sponza-cluster-crack-artifacts-webgpu/
           if-no-files-found: warn
