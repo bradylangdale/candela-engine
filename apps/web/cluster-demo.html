@@ -12,8 +12,12 @@
      (offsets/counts/indices/dropped). Tier gate (stated, not silent):
      this leg runs the headless dispatch executor on the same buffer
      contract the WebGPU WGSL passes write (count -> prefix -> fill);
-     the fragment-shader consumption of the dispatched buffers and the
-     WebGL2 capped-count label are next increments, not claimed here.
+     the fragment-shader consumption of the dispatched buffers is the
+     remaining next increment, not claimed here. The WebGL2 tier leg is
+     implemented below: a probe canvas detects WebGL2 and the page
+     labels the lane + the per-cluster cap instead of claiming a
+     fragment shader. Scaling (16/64/256 assignment ms) is measured
+     best-of-3 on this page and published in __clusterReport.
      Contract: window.__clusterReport (published only after both legs
      ran) + window.__clusterToggle() for the check script. -->
 <html lang="en"><head><meta charset="utf-8">
@@ -38,7 +42,7 @@ assigned-light count across depth slices. Toggle the dispatch off and
 the frame goes black: no dispatch, no lights — the negative control.</p>
 <p><strong>Tier gate (stated, not silent):</strong> headless dispatch
 executor leg only; fragment-shader consumption of the dispatched
-buffers and the WebGL2 capped-count label are next increments.</p>
+buffers is the next increment. <span id="tier">WebGL2 tier: probing…</span></p>
 <canvas id="scene" width="480" height="270"></canvas>
 <div class="controls">
 <button id="toggle" type="button">Clustered dispatch: ON — click to skip dispatch</button>
@@ -98,6 +102,30 @@ function render(dispatch) {
 
 const on = render(true);
 const ref = assignLights(lights, grid);
+// WebGL2 tier leg: probe a throwaway canvas — the label states the
+// lane and the per-cluster cap; no fragment-shader claim.
+let webgl2Available = false;
+try {
+  const probe = document.createElement('canvas');
+  webgl2Available = !!probe.getContext('webgl2');
+} catch { webgl2Available = false; }
+const tier = webgl2Available ? 'webgl2' : 'no-webgl2';
+document.getElementById('tier').textContent =
+  `WebGL2 tier: ${tier} — CPU dispatch executor, capped at ${grid.maxLightsPerCluster} lights/cluster (no fragment-shader consumption yet).`;
+// Scaling leg: best-of-3 assignment ms for 16/64/256 lights on the
+// same grid, named lane/hardware/resolution (correctness only on
+// SwiftShader; perf is executor CPU time, not a frame render).
+const scaling = [16, 64, 256].map((count) => {
+  const scene = manyLightScene(count);
+  let best = Infinity, total = 0;
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    const r = executeClusterAssignment(scene, grid, { dispatch: true });
+    const dt = performance.now() - t0;
+    if (dt < best) { best = dt; total = r.total; }
+  }
+  return { count, total, ms: Math.round(best * 100) / 100, lane: 'headless-executor', resolution: `${W}x${H}` };
+});
 const parity = on.result.total === ref.total &&
   on.result.counts.every((c, i) => c === ref.counts[i]) &&
   on.result.offsets.every((c, i) => c === ref.offsets[i]) &&
@@ -113,6 +141,8 @@ const report = {
   onMeanLuminance: on.meanLuminance, offMeanLuminance: off.meanLuminance,
   onDropped: Array.from(on.result.dropped).reduce((a, b) => a + b, 0),
   hardware: navigator.userAgent,
+  tier, webgl2Available, cappedLightCount: grid.maxLightsPerCluster,
+  scaling,
 };
 render(true);
 statusEl.textContent = `dispatch ON — ${on.result.total} assignments across ${GX}x${GY}x${grid.depthSlices} clusters (parity ${parity ? 'PASS' : 'FAIL'})`;

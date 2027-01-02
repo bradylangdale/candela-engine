@@ -37,6 +37,20 @@ try {
     fail(`mean luminance on=${report.onMeanLuminance} off=${report.offMeanLuminance} — no visible delta`);
   if (!Number.isFinite(report.onDropped) || report.onDropped < 0)
     fail(`onDropped=${report.onDropped}`);
+  if (!['webgl2', 'no-webgl2'].includes(report.tier))
+    fail(`tier=${report.tier} — want webgl2/no-webgl2 label`);
+  if (report.cappedLightCount !== report.grid.maxLightsPerCluster)
+    fail(`cappedLightCount=${report.cappedLightCount} — want grid cap ${report.grid.maxLightsPerCluster}`);
+  const counts = Array.isArray(report.scaling) ? report.scaling.map((s) => s.count) : [];
+  if (JSON.stringify(counts) !== JSON.stringify([16, 64, 256]))
+    fail(`scaling counts=${JSON.stringify(counts)} — want [16,64,256]`);
+  else {
+    const totals = report.scaling.map((s) => s.total);
+    if (!(totals[0] < totals[1] && totals[1] < totals[2]))
+      fail(`scaling totals=${JSON.stringify(totals)} — not strictly increasing`);
+    for (const s of report.scaling)
+      if (!Number.isFinite(s.ms) || s.ms < 0) fail(`scaling ${s.count}: ms=${s.ms}`);
+  }
 
   const toggled = await page.evaluate(() => window.__clusterToggle());
   record.legs.toggle = toggled;
