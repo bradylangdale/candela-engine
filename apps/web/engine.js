@@ -2706,6 +2706,7 @@ export function packCSMUniforms(csm, remapDepth = false) {
     u.set(csm.keyPosition, 128);
     u[131] = csm.texel ?? 0;
     u.set(csm.keyColor, 132);
+    u[135] = csm.normalBias ?? 0.02; // was `pad` — normal bias (see SubmissionCSM)
     return u;
 }
 /** Pack PBR scene lighting into the shared lane layout (76 floats). */
@@ -2866,7 +2867,7 @@ struct Uniforms {
 struct CSMUniforms {
   shadowView: mat4x4f, cascadeVP: array<mat4x4f, 6>,
   splits: array<vec4f, 2>, cascadeBias: array<vec4f, 2>,
-  keyPos: vec3f, texel: f32, keyColor: vec3f, pad: f32,
+  keyPos: vec3f, texel: f32, keyColor: vec3f, normalBias: f32,
 }
 fn splitAt(i: i32) -> f32 { return csm.splits[i / 4][i % 4]; }
 fn biasAt(i: i32) -> f32 { return csm.cascadeBias[i / 4][i % 4]; }
@@ -3115,12 +3116,16 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
           + pbr.lightColor[i].xyz * spec * atten;
       }
     }
-    let lPos = csm.shadowView * vec4f(in.worldPos, 1.0);
+    // Normal bias: sample from worldPos pushed along the normal
+    // (mirrors pointShadow) so shadow edges attach to the caster
+    // footprint instead of peter-panning off it.
+    let sPos = in.worldPos + n * csm.normalBias;
+    let lPos = csm.shadowView * vec4f(sPos, 1.0);
     var ci = 5;
     for (var i: i32 = 0; i < 6; i = i + 1) {
       if (-lPos.z < splitAt(i + 1)) { ci = i; break; } }
     var shadow = 1.0;
-    let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
+    let sClip = csm.cascadeVP[ci] * vec4f(sPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
       // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
       // packCSMUniforms remapDepth), so d is NDC z, and texture
@@ -3162,12 +3167,16 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
       clamp(u.pad0, 0.0, 1.0) * u.pad1).rgb;
     let diff = textureSampleLevel(envTex, envSamp, n, u.pad1).rgb;
     let probe = shIrradiance(in.normal);
-    let lPos = csm.shadowView * vec4f(in.worldPos, 1.0);
+    // Normal bias: sample from worldPos pushed along the normal
+    // (mirrors pointShadow) so shadow edges attach to the caster
+    // footprint instead of peter-panning off it.
+    let sPos = in.worldPos + n * csm.normalBias;
+    let lPos = csm.shadowView * vec4f(sPos, 1.0);
     var ci = 5;
     for (var i: i32 = 0; i < 6; i = i + 1) {
       if (-lPos.z < splitAt(i + 1)) { ci = i; break; } }
     var shadow = 1.0;
-    let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
+    let sClip = csm.cascadeVP[ci] * vec4f(sPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
       // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
       // packCSMUniforms remapDepth), so d is NDC z, and texture
@@ -3224,12 +3233,16 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     }
     if (hasTex(4.0)) { n = perturbNormal(in.normal, in.tangent, in.uv); }
     if (hasTex(16.0)) { occ = mix(1.0, textureSample(occlusionTex, occlusionSamp, in.uv).r, u.occlusionStrength); }
-    let lPos = csm.shadowView * vec4f(in.worldPos, 1.0);
+    // Normal bias: sample from worldPos pushed along the normal
+    // (mirrors pointShadow) so shadow edges attach to the caster
+    // footprint instead of peter-panning off it.
+    let sPos = in.worldPos + n * csm.normalBias;
+    let lPos = csm.shadowView * vec4f(sPos, 1.0);
     var ci = 5;
     for (var i: i32 = 0; i < 6; i = i + 1) {
       if (-lPos.z < splitAt(i + 1)) { ci = i; break; } }
     var shadow = 1.0;
-    let sClip = csm.cascadeVP[ci] * vec4f(in.worldPos, 1.0);
+    let sClip = csm.cascadeVP[ci] * vec4f(sPos, 1.0);
     if (all(abs(sClip.xy) < vec2(1.0))) {
       // WebGPU: cascadeVP remapped to clip z ∈ [0, w] (shadowPlan /
       // packCSMUniforms remapDepth), so d is NDC z, and texture
@@ -3470,7 +3483,7 @@ uniform sampler2D uOcclusionTex;
 uniform samplerCube uEnvTex; uniform float uRoughness; uniform float uMaxLevel;
 uniform sampler2D uShadowMaps[6]; uniform mat4 uShadowVPs[6];
 uniform mat4 uShadowView; uniform float uSplits[7]; uniform float uCascadeBias[6];
-uniform vec3 uKeyPos; uniform vec3 uKeyColor; uniform float uTexel;
+uniform vec3 uKeyPos; uniform vec3 uKeyColor; uniform float uTexel; uniform float uNormalBias;
 uniform float uMetalness; uniform float uUseFace;
 uniform float uTexFlags; uniform float uNormalScale; uniform float uOcclusionStrength;
 uniform float uAlphaMode; uniform float uAlphaCutoff;
@@ -3660,17 +3673,21 @@ void main() {
     vec3 spec = textureLod(uEnvTex, refl, clamp(uRoughness, 0.0, 1.0) * uMaxLevel).rgb;
     vec3 diff = textureLod(uEnvTex, n, uMaxLevel).rgb;
     vec3 probe = shIrradiance(vNormal);
-    vec4 lPos = uShadowView * vec4(vWorld, 1.0);
+    // Normal bias: sample from vWorld pushed along n (mirrors
+    // pointShadow) so shadow edges attach to the caster footprint
+    // instead of peter-panning off it.
+    vec3 sPos = vWorld + n * uNormalBias;
+    vec4 lPos = uShadowView * vec4(sPos, 1.0);
     int ci = 5;
     for (int i = 0; i < 6; i++) { if (-lPos.z < uSplits[i + 1]) { ci = i; break; } }
     float shadow = 1.0;
     vec4 sClip = vec4(0.0);
-    if (ci == 0) sClip = uShadowVPs[0] * vec4(vWorld, 1.0);
-    if (ci == 1) sClip = uShadowVPs[1] * vec4(vWorld, 1.0);
-    if (ci == 2) sClip = uShadowVPs[2] * vec4(vWorld, 1.0);
-    if (ci == 3) sClip = uShadowVPs[3] * vec4(vWorld, 1.0);
-    if (ci == 4) sClip = uShadowVPs[4] * vec4(vWorld, 1.0);
-    if (ci == 5) sClip = uShadowVPs[5] * vec4(vWorld, 1.0);
+    if (ci == 0) sClip = uShadowVPs[0] * vec4(sPos, 1.0);
+    if (ci == 1) sClip = uShadowVPs[1] * vec4(sPos, 1.0);
+    if (ci == 2) sClip = uShadowVPs[2] * vec4(sPos, 1.0);
+    if (ci == 3) sClip = uShadowVPs[3] * vec4(sPos, 1.0);
+    if (ci == 4) sClip = uShadowVPs[4] * vec4(sPos, 1.0);
+    if (ci == 5) sClip = uShadowVPs[5] * vec4(sPos, 1.0);
     if (all(lessThan(abs(sClip.xy), vec2(1.0)))) {
       vec2 suv = sClip.xy * 0.5 + 0.5;
       float d = sClip.z * 0.5 + 0.5;
@@ -3726,17 +3743,21 @@ void main() {
           + uLightColor8[i] * spec * atten;
       }
     }
-    vec4 lPos = uShadowView * vec4(vWorld, 1.0);
+    // Normal bias: sample from vWorld pushed along n (mirrors
+    // pointShadow) so shadow edges attach to the caster footprint
+    // instead of peter-panning off it.
+    vec3 sPos = vWorld + n * uNormalBias;
+    vec4 lPos = uShadowView * vec4(sPos, 1.0);
     int ci = 5;
     for (int i = 0; i < 6; i++) { if (-lPos.z < uSplits[i + 1]) { ci = i; break; } }
     float shadow = 1.0;
     vec4 sClip = vec4(0.0);
-    if (ci == 0) sClip = uShadowVPs[0] * vec4(vWorld, 1.0);
-    if (ci == 1) sClip = uShadowVPs[1] * vec4(vWorld, 1.0);
-    if (ci == 2) sClip = uShadowVPs[2] * vec4(vWorld, 1.0);
-    if (ci == 3) sClip = uShadowVPs[3] * vec4(vWorld, 1.0);
-    if (ci == 4) sClip = uShadowVPs[4] * vec4(vWorld, 1.0);
-    if (ci == 5) sClip = uShadowVPs[5] * vec4(vWorld, 1.0);
+    if (ci == 0) sClip = uShadowVPs[0] * vec4(sPos, 1.0);
+    if (ci == 1) sClip = uShadowVPs[1] * vec4(sPos, 1.0);
+    if (ci == 2) sClip = uShadowVPs[2] * vec4(sPos, 1.0);
+    if (ci == 3) sClip = uShadowVPs[3] * vec4(sPos, 1.0);
+    if (ci == 4) sClip = uShadowVPs[4] * vec4(sPos, 1.0);
+    if (ci == 5) sClip = uShadowVPs[5] * vec4(sPos, 1.0);
     if (all(lessThan(abs(sClip.xy), vec2(1.0)))) {
       vec2 suv = sClip.xy * 0.5 + 0.5;
       float d = sClip.z * 0.5 + 0.5;
@@ -3790,17 +3811,21 @@ void main() {
     }
     if (hasTex(4.0)) n = perturbNormal(vNormal, vTangent, vUv);
     if (hasTex(16.0)) occ = mix(1.0, textureLod(uOcclusionTex, vUv, 0.0).r, uOcclusionStrength);
-    vec4 lPos = uShadowView * vec4(vWorld, 1.0);
+    // Normal bias: sample from vWorld pushed along n (mirrors
+    // pointShadow) so shadow edges attach to the caster footprint
+    // instead of peter-panning off it.
+    vec3 sPos = vWorld + n * uNormalBias;
+    vec4 lPos = uShadowView * vec4(sPos, 1.0);
     int ci = 5;
     for (int i = 0; i < 6; i++) { if (-lPos.z < uSplits[i + 1]) { ci = i; break; } }
     float shadow = 1.0;
     vec4 sClip = vec4(0.0);
-    if (ci == 0) sClip = uShadowVPs[0] * vec4(vWorld, 1.0);
-    if (ci == 1) sClip = uShadowVPs[1] * vec4(vWorld, 1.0);
-    if (ci == 2) sClip = uShadowVPs[2] * vec4(vWorld, 1.0);
-    if (ci == 3) sClip = uShadowVPs[3] * vec4(vWorld, 1.0);
-    if (ci == 4) sClip = uShadowVPs[4] * vec4(vWorld, 1.0);
-    if (ci == 5) sClip = uShadowVPs[5] * vec4(vWorld, 1.0);
+    if (ci == 0) sClip = uShadowVPs[0] * vec4(sPos, 1.0);
+    if (ci == 1) sClip = uShadowVPs[1] * vec4(sPos, 1.0);
+    if (ci == 2) sClip = uShadowVPs[2] * vec4(sPos, 1.0);
+    if (ci == 3) sClip = uShadowVPs[3] * vec4(sPos, 1.0);
+    if (ci == 4) sClip = uShadowVPs[4] * vec4(sPos, 1.0);
+    if (ci == 5) sClip = uShadowVPs[5] * vec4(sPos, 1.0);
     if (all(lessThan(abs(sClip.xy), vec2(1.0)))) {
       vec2 suv = sClip.xy * 0.5 + 0.5;
       float d = sClip.z * 0.5 + 0.5;
@@ -4783,6 +4808,7 @@ void main() {
                 gl.uniform1fv(loc("uCascadeBias"), c.subarray(120, 126));
                 gl.uniform3fv(loc("uKeyPos"), c.subarray(128, 131));
                 gl.uniform1f(loc("uTexel"), c[131]);
+                gl.uniform1f(loc("uNormalBias"), c[135]);
                 gl.uniform3fv(loc("uKeyColor"), c.subarray(132, 135));
                 gl.activeTexture(gl.TEXTURE0);
             }
@@ -10523,6 +10549,25 @@ export const GL_TRIANGLES = 0x0004;
 export const GL_UNSIGNED_SHORT = 0x1401;
 /** WebGL2 32-bit unsigned index type. */
 export const GL_UNSIGNED_INT = 0x1403;
+/**
+ * Feature-detect `WEBGL_multi_draw` (#404 leg 2): open a throwaway
+ * WebGL2 context and report whether the extension is present, so the
+ * proof's `multiDraw` option can fall back to per-range draws when it
+ * is absent. Returns false outside a DOM environment (no `document`)
+ * or when context creation / extension lookup throws — callers treat
+ * false as "per-range fallback", never as an error.
+ */
+export function detectWebGL2MultiDraw() {
+    if (typeof document === "undefined")
+        return false;
+    try {
+        const gl = document.createElement("canvas").getContext("webgl2");
+        return !!gl && !!gl.getExtension("WEBGL_multi_draw");
+    }
+    catch {
+        return false;
+    }
+}
 /**
  * Dispatch WebGL2 submissions (#320 follow-on): one `drawElements` per
  * range, or a single `multiDrawElementsANGLE` per submission when the

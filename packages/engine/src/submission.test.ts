@@ -563,6 +563,20 @@ describe("packCSMUniforms / packPBRUniforms (#244 S4)", () => {
     expect([u[128], u[129], u[130]]).toEqual([7, 8, 9]);
     expect(u[131]).toBeCloseTo(0.001); // texel
     expect([u[132], u[133], u[134]]).toEqual([0.7, 0.8, 0.9].map(Math.fround));
+    expect(u[135]).toBeCloseTo(0.02); // normalBias default
+  });
+
+  it("CSM: explicit normalBias lands at 135", () => {
+    const u = packCSMUniforms({
+      keyPosition: [0, 0, 0],
+      keyColor: [1, 1, 1],
+      shadowView: new Float32Array(16),
+      splits: [0, 0, 0, 0, 0, 0, 0],
+      cascadeVPs: Array.from({ length: 6 }, () => new Float32Array(16)),
+      cascadeBias: [0, 0, 0, 0, 0, 0],
+      normalBias: 0.05,
+    });
+    expect(u[135]).toBeCloseTo(0.05);
   });
 
   it("CSM: texel defaults to 0 (shader substitutes 1/1024)", () => {
