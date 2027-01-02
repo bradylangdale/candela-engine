@@ -445,8 +445,10 @@ const SPONZA_SUN_DIR: [number, number, number] = [
   SUN_RAW[2] / SUN_LEN,
 ];
 
-/** Sponza-scale GTAO radius (m): indirect/contact scale of a
- *  23 m hall, vs the 0.6 m Cornell calibration (unchanged there). */
+/**
+ * Sponza-scale GTAO radius (m): indirect/contact scale of a
+ * 23 m hall, vs the 0.6 m Cornell calibration (unchanged there).
+ */
 export const SPONZA_GTAO_RADIUS = 2.5;
 
 /**
