@@ -55,6 +55,33 @@ describe("generateMipChain", () => {
     expect(px).toBe(128); // exact half of black/white checker
   });
 
+  it("sRGB checker averages in linear space: 1x1 is ~188, not 128 (#435)", () => {
+    // Encoded-space averaging gives 128, which hardware sRGB decode
+    // turns into 0.216 linear — far darker than the true 0.5 mean.
+    // Linear average 0.5 re-encodes to 188.
+    const data = new Uint8Array(4 * 4 * 4);
+    for (let y = 0; y < 4; y++)
+      for (let x = 0; x < 4; x++) {
+        const v = (x + y) % 2 === 0 ? 255 : 0;
+        const i = (y * 4 + x) * 4;
+        data[i] = v;
+        data[i + 1] = v;
+        data[i + 2] = v;
+        data[i + 3] = x % 2 === 0 ? 255 : 0;
+      }
+    const chain = generateMipChain({ data, width: 4, height: 4, srgb: true });
+    expect(chain[2]?.data[0]).toBe(188);
+    expect(chain[2]?.data[3]).toBe(128); // alpha stays linear
+    // A constant sRGB colour is a fixed point of every level.
+    const flat = generateMipChain({
+      data: new Uint8Array(2 * 2 * 4).fill(90),
+      width: 2,
+      height: 2,
+      srgb: true,
+    });
+    expect(flat[1]?.data[0]).toBe(90);
+  });
+
   it("1x1 source yields a single level", () => {
     const chain = generateMipChain(fallbackTexture());
     expect(chain).toHaveLength(1);

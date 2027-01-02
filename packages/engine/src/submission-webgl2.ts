@@ -564,8 +564,12 @@ void main() {
   /** Material texture upload (#260): mip chain from generateMipChain,
    *  sRGB internal format for baseColor/emissive, sampler params from
    *  the texture's SubmissionSampler (anisotropy where the lane has
-   *  the extension, clamped to 4). Units: 16 baseColor, 17 MR,
-   *  18 normal, 19 emissive, 20 occlusion. */
+   *  the extension, clamped to the extension maximum). Units:
+   *  16 baseColor, 17 MR, 18 normal, 19 emissive, 20 occlusion.
+   *  SRGB8_ALPHA8 is core WebGL2 (#435): there is no
+   *  SRGB8_ALPHA8_EXT extension to probe (EXT_sRGB was WebGL1), and
+   *  probing it returned null, silently uploading sRGB albedo as
+   *  RGBA8 with no decode on this lane. */
   private materialTexture(
     tex: SubmissionTexture | undefined,
     slot: string,
@@ -601,8 +605,7 @@ void main() {
     const chain = generateMipChain(src);
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
-    const srgbExt = gl.getExtension("SRGB8_ALPHA8_EXT");
-    const internal = src.srgb && srgbExt ? gl.SRGB8_ALPHA8_EXT : gl.RGBA8;
+    const internal = src.srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8;
     chain.forEach((level, lvl) => {
       gl.texImage2D(
         gl.TEXTURE_2D,
@@ -643,12 +646,19 @@ void main() {
             ? gl.LINEAR
             : gl.LINEAR_MIPMAP_LINEAR;
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
+    // Bound the sampled mip range to the uploaded chain (#435) so
+    // implicit-LOD sampling never reads an unuploaded level.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, chain.length - 1);
     const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
     if (aniso && samp.anisotropy)
       gl.texParameterf(
         gl.TEXTURE_2D,
         aniso.TEXTURE_MAX_ANISOTROPY_EXT,
-        Math.min(4, samp.anisotropy),
+        Math.min(
+          gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1,
+          samp.anisotropy,
+        ),
       );
     entry = { tex: t, sampler: null };
     this.materialTextures.set(src, entry);
