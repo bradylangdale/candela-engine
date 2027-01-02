@@ -94,9 +94,17 @@ try {
 
   const capture = async (name) => {
     // #452: with skipProof there is no proof-leg settle before the
-    // first capture; wait for presented frames so the screenshot is
-    // the toggled state, not a stale canvas.
-    await waitForFrames(page, 3, 120000);
+    // first capture; wait for a presented frame so the screenshot is
+    // the toggled state, not a stale canvas. One frame suffices: the
+    // toggle handler is synchronous (renderClusterCounters only) and
+    // buildScene reads the checkbox per frame, so the first rAF tick
+    // after setToggle already renders the new state — the previous
+    // 3-frame settle was belt-and-braces, and on SwiftShader CI the
+    // extra frames are the wall-clock difference between the 9.4m
+    // WebGL2 and 12.2m WebGPU legs (crack-webgpu over the 10m proof
+    // target). The OFF control still bounds animation noise between
+    // captures.
+    await waitForFrames(page, 1, 120000);
     const rect = await page.evaluate(() => {
       const r = document.querySelector('#scene').getBoundingClientRect();
       return { x: r.x, y: r.y, width: r.width, height: r.height };
