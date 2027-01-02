@@ -1,0 +1,40 @@
+{
+  "profile": "webgl2",
+  "ok": true,
+  "errors": [],
+  "crop": {
+    "onVsOff": {
+      "rect": {
+        "x0": 77,
+        "x1": 231,
+        "y0": 51,
+        "y1": 221
+      },
+      "pixels": 26180,
+      "maxDelta": 45,
+      "over25Count": 3
+    },
+    "control": {
+      "rect": {
+        "x0": 77,
+        "x1": 231,
+        "y0": 51,
+        "y1": 221
+      },
+      "pixels": 26180,
+      "maxDelta": 1,
+      "over25Count": 0
+    },
+    "wholeFrameOnVsOff": 0.000020213249785234222,
+    "files": {
+      "off": "C:\\Users\\brady\\candela-engine-w3\\evidence\\442-cluster-cap-crop\\cap-crop-off.png",
+      "on": "C:\\Users\\brady\\candela-engine-w3\\evidence\\442-cluster-cap-crop\\cap-crop-on.png",
+      "offControl": "C:\\Users\\brady\\candela-engine-w3\\evidence\\442-cluster-cap-crop\\cap-crop-off-2.png"
+    }
+  },
+  "cut": {
+    "meshes": 28,
+    "drawnTriangles": 240610,
+    "sourceTriangles": 459697
+  }
+}
