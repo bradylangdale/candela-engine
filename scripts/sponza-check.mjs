@@ -66,7 +66,11 @@ try {
   // assertions unchanged.
   let report = null;
   for (let attempt = 1; attempt <= 2 && report == null; attempt++) {
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    // Navigation can exceed 30s: module top-level await parses the
+    // 135MB derivative before DOMContentLoaded on SwiftShader
+    // (#441 both lanes: navigation timeout, report never reached).
+    // Same assertions; navigation budget matches report budget.
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 300000 });
     try {
       await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 300000, polling: 1000 });
       report = await page.evaluate(() => window.__sponzaReport ?? null);
