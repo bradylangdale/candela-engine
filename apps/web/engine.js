@@ -11074,8 +11074,8 @@ export async function simplifyMeshlet(positions, indices, options = {}) {
     // primitives unconstrained. Explicit 0 stays unconstrained.
     let targetError = options.targetError;
     if (targetError === undefined) {
-        let lo = [Infinity, Infinity, Infinity];
-        let hi = [-Infinity, -Infinity, -Infinity];
+        const lo = [Infinity, Infinity, Infinity];
+        const hi = [-Infinity, -Infinity, -Infinity];
         for (const idx of indices) {
             const p = positions[idx];
             for (let c = 0; c < 3; c++) {

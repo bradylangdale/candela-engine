@@ -1637,8 +1637,8 @@ export async function simplifyMeshlet(
   // primitives unconstrained. Explicit 0 stays unconstrained.
   let targetError = options.targetError;
   if (targetError === undefined) {
-    let lo = [Infinity, Infinity, Infinity];
-    let hi = [-Infinity, -Infinity, -Infinity];
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
     for (const idx of indices) {
       const p = positions[idx]!;
       for (let c = 0; c < 3; c++) {
@@ -1646,11 +1646,7 @@ export async function simplifyMeshlet(
         hi[c] = Math.max(hi[c]!, p[c]!);
       }
     }
-    const span = Math.max(
-      hi[0]! - lo[0]!,
-      hi[1]! - lo[1]!,
-      hi[2]! - lo[2]!,
-    );
+    const span = Math.max(hi[0]! - lo[0]!, hi[1]! - lo[1]!, hi[2]! - lo[2]!);
     targetError = span > 0 ? Math.min(0.01, 0.02 / span) : 0.01;
   }
   await MeshoptSimplifier.ready;
