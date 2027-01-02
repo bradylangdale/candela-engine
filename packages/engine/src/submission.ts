@@ -273,8 +273,54 @@ export interface SubmissionScene {
   pbr?: SubmissionPBR;
   /** Scene-capture GI probe grid for `gi` shading (#234). */
   gi?: SubmissionGI;
+  /**
+   * Octahedral radiance cache (#416): WebGPU compute dispatch
+   * ray-traces analytic boxes per probe and the fragment shader
+   * adds `albedo * irradiance` from the cache. WebGL2 has no
+   * compute lane: the term is unavailable there (intensity 0 in
+   * effect) and demos must say so, never fake it on CPU.
+   */
+  octa?: SubmissionOcta;
   /** Baked SDF soft shadow (#415), lit/gi direct term. */
   sdf?: SubmissionSDF;
+}
+
+/** One analytic box for the octa compute ray-trace (#416). */
+export interface SubmissionOctaBox {
+  min: readonly [number, number, number];
+  max: readonly [number, number, number];
+  albedo: readonly [number, number, number];
+  emissive?: readonly [number, number, number];
+}
+
+/**
+ * Octahedral cache scene input (#416): probe grid (origin /
+ * spacing / dims, x-fastest, positions derived) + analytic
+ * boxes + the light hits are shaded with in the compute pass.
+ * RES 8x8 bins/probe, 128 rays/probe by default. Intensity 0 =
+ * octa off (no dispatch, exact-zero term). `version` bumps when
+ * boxes/probes change so the renderer re-uploads them; the
+ * light is read every frame (moving-light re-light).
+ */
+export interface SubmissionOcta {
+  origin: readonly [number, number, number];
+  spacing: readonly [number, number, number];
+  dims: readonly [number, number, number];
+  boxes: SubmissionOctaBox[];
+  light: {
+    position: readonly [number, number, number];
+    color: readonly [number, number, number];
+    intensity: number;
+  };
+  /** Miss radiance; dark blue-grey when omitted. */
+  sky?: readonly [number, number, number];
+  /** Term multiplier; 1 when omitted, 0 = off/no dispatch. */
+  intensity?: number;
+  /** Rays per probe; 128 when omitted. */
+  rays?: number;
+  /** Ray far distance; 32 when omitted. */
+  maxDist?: number;
+  version?: number;
 }
 
 /**
@@ -469,6 +515,15 @@ export interface EngineRenderer {
     mainDrawCalls: number;
     mainTriangles: number;
     presented: boolean;
+    /** Octa compute dispatch accounting (#416); absent/zero when
+     *  octa is off or the lane has no compute (WebGL2). */
+    octa?: {
+      dispatches: number;
+      workgroups: number;
+      probes: number;
+      rays: number;
+      cacheBytes: number;
+    };
   };
   /** Backend info strings (version/vendor/renderer when known). */
   info(): {
