@@ -15,7 +15,14 @@ import {
   shadowDrawCalls,
   shadowPlan,
 } from "./submission";
-import { GLSL_FRAG, WGSL } from "./submission-shaders";
+import {
+  GLSL_FRAG,
+  SSGI_COMPOSITE_FRAG,
+  SSGI_COMPOSITE_WGSL,
+  SSGI_FRAG,
+  SSGI_WGSL,
+  WGSL,
+} from "./submission-shaders";
 
 const scene = {
   meshes: [
@@ -755,5 +762,22 @@ describe("unified shading composition (#355)", () => {
   it("no mode still claims the deferred env term", () => {
     expect(WGSL).not.toContain("no env/fill");
     expect(GLSL_FRAG).not.toContain("no env/fill");
+  });
+});
+
+describe("#414 SSGI fragment pass shader contract", () => {
+  it("both lanes march 16 rays x 12 steps with thickness + temporal", () => {
+    for (const src of [SSGI_WGSL, SSGI_FRAG]) {
+      expect(src).toContain("16");
+      expect(src).toContain("12");
+      expect(src).toContain("2.39996322972865"); // golden angle
+      expect(src.toLowerCase()).toContain("thickness");
+      expect(src.toLowerCase()).toContain("temporal");
+      expect(src.toLowerCase()).toContain("history");
+    }
+  });
+  it("composite adds GI to scene colour in both lanes", () => {
+    expect(SSGI_COMPOSITE_WGSL).toContain("color + gi");
+    expect(SSGI_COMPOSITE_FRAG).toContain("color + gi");
   });
 });
