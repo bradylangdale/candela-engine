@@ -144,7 +144,16 @@ def _merge_attrs(attrs, groups):
             continue
         out = np.empty((len(groups), arr.shape[1]), np.float64)
         for gi, members in enumerate(groups):
-            out[gi] = arr[members].mean(axis=0)
+            if name == "POSITION":
+                # Medoid, not centroid: a centroid can cross triangle
+                # edges on sparse large triangles (the Sponza floor),
+                # inverting winding and opening black backface gaps.
+                # A real member vertex keeps the surface tiling intact.
+                centroid = arr[members].mean(axis=0)
+                d = np.linalg.norm(arr[members] - centroid, axis=1)
+                out[gi] = arr[members[int(np.argmin(d))]]
+            else:
+                out[gi] = arr[members].mean(axis=0)
         if name == "NORMAL":
             n = np.linalg.norm(out, axis=1, keepdims=True)
             out = out / np.where(n > 0, n, 1.0)

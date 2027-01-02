@@ -63,9 +63,12 @@ class AttributeClusterTest(unittest.TestCase):
             pos, idx, 300, self._attrs(pos, uv, nrm))
         self.assertLess(len(merged["POSITION"][0]), len(pos))
         self.assertLess(stats["uv_err_p95"], 0.25)
-        # Averaging: merged position equals merged UV on this plane.
-        np.testing.assert_allclose(
-            merged["POSITION"][0][:, :2], merged["TEXCOORD_0"][0], atol=1e-5)
+        # UVs are group means; positions are medoid members (real surface
+        # vertices, so sparse-triangle tiling/winding cannot invert).
+        # On this plane both stay within the UV error bound of each other.
+        delta = np.linalg.norm(
+            merged["POSITION"][0][:, :2] - merged["TEXCOORD_0"][0], axis=1)
+        self.assertLess(float(np.percentile(delta, 95)), 0.25)
 
 if __name__ == "__main__":
     unittest.main()
