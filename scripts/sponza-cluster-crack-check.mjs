@@ -41,7 +41,17 @@ function diffRatio(a, b, threshold = 16) {
 }
 
 const server = await serveRepo();
-const browser = await puppeteer.launch(launchOptions(profile, exe));
+// protocolTimeout must exceed the longest wait below (600s
+// __sponzaReport): puppeteer's 180s CDP default kills the polling
+// evaluate while the page main thread is busy, so the 300s
+// __sponzaClusterCut wait died at ~187s with a bare "Waiting
+// failed" and the stated budget never existed (CI on 9ca01fd).
+// 660s is a backstop above the 600s wait, not a longer wait —
+// timeouts and assertions unchanged (same fix as sponza-check).
+const browser = await puppeteer.launch({
+  ...launchOptions(profile, exe),
+  protocolTimeout: 660000,
+});
 try {
   const page = await browser.newPage();
   const errors = collectPageErrors(page);
