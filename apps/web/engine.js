@@ -4366,6 +4366,7 @@ export class WebGL2Renderer {
             "uKeyPos",
             "uKeyColor",
             "uTexel",
+            "uNormalBias",
             "uMetalness",
             "uUseFace",
             "uLightRadius",
