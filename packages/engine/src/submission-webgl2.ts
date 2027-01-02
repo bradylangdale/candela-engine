@@ -318,6 +318,7 @@ export class WebGL2Renderer implements EngineRenderer {
       "uSdfExtent",
       "uSdfVoxel",
       "uSdfParams",
+      "uExposure",
     ])
       this.uniforms.set(name, gl.getUniformLocation(prog, name));
     for (let i = 0; i < 6; i++) {
@@ -865,6 +866,7 @@ void main() {
       gl.bindTexture(gl.TEXTURE_3D, this.sdfTexture(scene.sdf));
       gl.uniform1i(loc("uSdfTex"), 21);
       gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1f(loc("uExposure"), u[114]); // #436 exposure (shadowParams2.z)
       if (scene.pbr && framePbr) {
         const pb = framePbr;
         for (let i = 0; i < 8; i++) {
