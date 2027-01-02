@@ -1,0 +1,191 @@
+{
+  "profile": "webgl2",
+  "ok": true,
+  "errors": [],
+  "views": {
+    "default": {
+      "onVsOff": 0.000020213249785234222,
+      "offControl": 0,
+      "files": {
+        "off": "C:\\Users\\brady\\candela-engine-w3\\evidence\\442-cluster-cap\\default-off.png",
+        "on": "C:\\Users\\brady\\candela-engine-w3\\evidence\\442-cluster-cap\\default-on.png",
+        "offControl": "C:\\Users\\brady\\candela-engine-w3\\evidence\\442-cluster-cap\\default-off-2.png"
+      }
+    },
+    "door": {
+      "onVsOff": 0,
+      "files": {
+        "off": "C:\\Users\\brady\\candela-engine-w3\\evidence\\442-cluster-cap\\door-off.png",
+        "on": "C:\\Users\\brady\\candela-engine-w3\\evidence\\442-cluster-cap\\door-on.png"
+      }
+    }
+  },
+  "cut": {
+    "meshes": 28,
+    "drawnTriangles": 240610,
+    "sourceTriangles": 459697
+  },
+  "report": {
+    "ok": true,
+    "lane": "webgl2",
+    "primitives": 405,
+    "captureMs": 198,
+    "giDelta": 51.58,
+    "shadowDelta": 2.94,
+    "skyTintDelta": 2.34,
+    "skyChan": {
+      "on": [
+        66.27471354166667,
+        64.7125390625,
+        57.10112630208334
+      ],
+      "off": [
+        76.619580078125,
+        74.24863118489583,
+        65.1101904296875
+      ]
+    },
+    "aoDelta": 12.67,
+    "aoPixDelta": 0.6999,
+    "aoCloseDelta": 19.49,
+    "aoClosePixDelta": 0.6122,
+    "settle": {
+      "initialSpeed": 4.9,
+      "finalSpeed": 0
+    },
+    "jointRange": 0.769,
+    "drawCalls": 2857,
+    "triangles": 3218132,
+    "frameMs": 265,
+    "relightMs": 17.5,
+    "probesRelit": 384,
+    "meshBounds": {
+      "min": [
+        -16.246,
+        -1.131,
+        -9.402
+      ],
+      "max": [
+        20.001,
+        18.757,
+        14.364
+      ]
+    },
+    "alignment": {
+      "min": [
+        6.246,
+        1.131,
+        1.402
+      ],
+      "max": [
+        10.001,
+        12.757,
+        6.364
+      ]
+    },
+    "coverage": {
+      "count": 23,
+      "uncoveredFraction": 0.020833333333333332,
+      "largestUncoveredRegion": {
+        "min": [
+          -2.5,
+          0,
+          8
+        ],
+        "max": [
+          2.5,
+          3,
+          8
+        ]
+      },
+      "unionBounds": {
+        "min": [
+          -10,
+          -0.2,
+          -8
+        ],
+        "max": [
+          10,
+          6.2,
+          8
+        ]
+      }
+    },
+    "rig": {
+      "mode": "measured",
+      "measuredBounds": {
+        "min": [
+          -16.246,
+          -1.131,
+          -9.402
+        ],
+        "max": [
+          20.001,
+          18.757,
+          10.395
+        ]
+      },
+      "interiorBounds": {
+        "min": [
+          -11.501,
+          0.001,
+          -6.149
+        ],
+        "max": [
+          11.498,
+          15.7,
+          6.151
+        ]
+      },
+      "grid": {
+        "origin": [
+          -10.679,
+          0.786,
+          -5.271
+        ],
+        "spacing": [
+          1.643,
+          1.57,
+          1.757
+        ],
+        "dims": [
+          14,
+          10,
+          7
+        ],
+        "probeCount": 980,
+        "topY": 14.915
+      },
+      "proxyCount": 33,
+      "sunDir": [
+        -0.551,
+        0.828,
+        -0.105
+      ],
+      "keyPosition": [
+        -16.762,
+        33.06,
+        -3.205
+      ],
+      "csmTarget": [
+        -0.002,
+        7.85,
+        0.001
+      ],
+      "csmHalfExtent": 15.221,
+      "csmFar": 60.884,
+      "gtaoRadius": 2.5,
+      "lightPosition": [
+        -0.002,
+        3.14,
+        0.001
+      ]
+    },
+    "error": null
+  },
+  "recut": {
+    "before": 240610,
+    "afterDoor": 208888,
+    "changed": true
+  }
+}

@@ -1,0 +1,340 @@
+{
+  "ok": true,
+  "issue": 442,
+  "primitives": 405,
+  "materials": 28,
+  "leafCount": 3610,
+  "proofMs": 6864,
+  "sourceTriangles": 459697,
+  "drawn": {
+    "webgl2": 240610,
+    "webgpu": 240610,
+    "offWebgl2": 459697,
+    "droppedFraction": 0.47659001472709195,
+    "maxEmittedErrorPx": 0.11936735361814499
+  },
+  "cap": {
+    "label": "cap",
+    "totalNodes": 7192,
+    "internalNodes": 3582,
+    "simplifiedInternal": 3565,
+    "levels": [
+      {
+        "depth": 1,
+        "nodes": 1101,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 0.9999047964811325,
+        "simplified": 1090
+      },
+      {
+        "depth": 2,
+        "nodes": 676,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 6.404928469875421,
+        "simplified": 674
+      },
+      {
+        "depth": 3,
+        "nodes": 456,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 10.973971029602936,
+        "simplified": 455
+      },
+      {
+        "depth": 4,
+        "nodes": 313,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 15.000176850164948,
+        "simplified": 312
+      },
+      {
+        "depth": 5,
+        "nodes": 236,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 15.000176850164948,
+        "simplified": 235
+      },
+      {
+        "depth": 6,
+        "nodes": 176,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 15.000176850164948,
+        "simplified": 175
+      },
+      {
+        "depth": 7,
+        "nodes": 142,
+        "maxError": 0.009998331777751446,
+        "maxErrorOverCap": 15.009654278736662,
+        "simplified": 142
+      },
+      {
+        "depth": 8,
+        "nodes": 112,
+        "maxError": 0.009998331777751446,
+        "maxErrorOverCap": 15.009654278736662,
+        "simplified": 112
+      },
+      {
+        "depth": 9,
+        "nodes": 92,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 15.009654278736662,
+        "simplified": 92
+      },
+      {
+        "depth": 10,
+        "nodes": 77,
+        "maxError": 0.009998331777751446,
+        "maxErrorOverCap": 18.104820414079725,
+        "simplified": 77
+      },
+      {
+        "depth": 11,
+        "nodes": 56,
+        "maxError": 0.009997240267693996,
+        "maxErrorOverCap": 18.104820414079725,
+        "simplified": 56
+      },
+      {
+        "depth": 12,
+        "nodes": 43,
+        "maxError": 0.009998331777751446,
+        "maxErrorOverCap": 18.104820414079725,
+        "simplified": 43
+      },
+      {
+        "depth": 13,
+        "nodes": 31,
+        "maxError": 0.009997240267693996,
+        "maxErrorOverCap": 18.104820414079725,
+        "simplified": 31
+      },
+      {
+        "depth": 14,
+        "nodes": 21,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 15.84534450821595,
+        "simplified": 21
+      },
+      {
+        "depth": 15,
+        "nodes": 15,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 12.924154605160696,
+        "simplified": 15
+      },
+      {
+        "depth": 16,
+        "nodes": 9,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 15.31847512531912,
+        "simplified": 9
+      },
+      {
+        "depth": 17,
+        "nodes": 7,
+        "maxError": 0.009997240267693996,
+        "maxErrorOverCap": 15.31847512531912,
+        "simplified": 7
+      },
+      {
+        "depth": 18,
+        "nodes": 6,
+        "maxError": 0.009999047964811325,
+        "maxErrorOverCap": 15.31847512531912,
+        "simplified": 6
+      },
+      {
+        "depth": 19,
+        "nodes": 5,
+        "maxError": 0.009997240267693996,
+        "maxErrorOverCap": 15.31847512531912,
+        "simplified": 5
+      },
+      {
+        "depth": 20,
+        "nodes": 4,
+        "maxError": 0.009998331777751446,
+        "maxErrorOverCap": 15.31847512531912,
+        "simplified": 4
+      },
+      {
+        "depth": 21,
+        "nodes": 2,
+        "maxError": 0.009980111382901669,
+        "maxErrorOverCap": 15.331332963216092,
+        "simplified": 2
+      },
+      {
+        "depth": 22,
+        "nodes": 2,
+        "maxError": 0.009980111382901669,
+        "maxErrorOverCap": 17.36985024307559,
+        "simplified": 2
+      }
+    ]
+  },
+  "unconstrained": {
+    "label": "unconstrained",
+    "totalNodes": 7192,
+    "internalNodes": 3582,
+    "simplifiedInternal": 2185,
+    "levels": [
+      {
+        "depth": 1,
+        "nodes": 1101,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 483
+      },
+      {
+        "depth": 2,
+        "nodes": 676,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 372
+      },
+      {
+        "depth": 3,
+        "nodes": 456,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 253
+      },
+      {
+        "depth": 4,
+        "nodes": 313,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 203
+      },
+      {
+        "depth": 5,
+        "nodes": 236,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 171
+      },
+      {
+        "depth": 6,
+        "nodes": 176,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 134
+      },
+      {
+        "depth": 7,
+        "nodes": 142,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 116
+      },
+      {
+        "depth": 8,
+        "nodes": 112,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 97
+      },
+      {
+        "depth": 9,
+        "nodes": 92,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 84
+      },
+      {
+        "depth": 10,
+        "nodes": 77,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 72
+      },
+      {
+        "depth": 11,
+        "nodes": 56,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 56
+      },
+      {
+        "depth": 12,
+        "nodes": 43,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 42
+      },
+      {
+        "depth": 13,
+        "nodes": 31,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 31
+      },
+      {
+        "depth": 14,
+        "nodes": 21,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 21
+      },
+      {
+        "depth": 15,
+        "nodes": 15,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 15
+      },
+      {
+        "depth": 16,
+        "nodes": 9,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 9
+      },
+      {
+        "depth": 17,
+        "nodes": 7,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 7
+      },
+      {
+        "depth": 18,
+        "nodes": 6,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 6
+      },
+      {
+        "depth": 19,
+        "nodes": 5,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 5
+      },
+      {
+        "depth": 20,
+        "nodes": 4,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 4
+      },
+      {
+        "depth": 21,
+        "nodes": 2,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 2
+      },
+      {
+        "depth": 22,
+        "nodes": 2,
+        "maxError": 0,
+        "maxErrorOverCap": 0,
+        "simplified": 2
+      }
+    ]
+  }
+}
