@@ -118,10 +118,19 @@ try {
   // captures must exercise the re-cut, not the fixed hall cut.
   const hallDrawn = record.cut?.drawnTriangles;
   await page.click('#viewDoor');
+  // 120s was too short on CI (Chrome 159 / SwiftShader slow VM):
+  // run 53231640004 on 94ab052 timed out here before any view was
+  // captured (views {}, recut null, errors ['Waiting failed:
+  // 120000ms exceeded'], lane webgl2), while the same head passes
+  // locally with recut 240610 -> 208888. The re-cut rebuilds the
+  // full DAG proof (buildDagSimplified + applyClusterCut), the
+  // same slow-main-thread mechanism as the __sponzaClusterCut wait
+  // above, so it gets the same 300s budget; protocolTimeout 660s
+  // already covers it. No assertion or threshold changed.
   await page.waitForFunction(
     (before) => window.__sponzaClusterCut != null &&
       window.__sponzaClusterCut.drawnTriangles !== before,
-    { timeout: 120000 },
+    { timeout: 300000 },
     hallDrawn,
   );
   const doorCut = await page.evaluate(() => window.__sponzaClusterCut ?? null);
