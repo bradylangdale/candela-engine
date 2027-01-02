@@ -724,3 +724,61 @@ export function executeClusterAssignment(
   }
   return { grid, indices, offsets, counts, rawCounts, dropped, total: running };
 }
+
+/** Submission cluster light: world-space position + colour for the
+ * fragment-shader term (#418). `intensity` defaults to 1. */
+export interface SubmissionClusterLight {
+  position: readonly [number, number, number];
+  color: readonly [number, number, number];
+  radius: number;
+  intensity?: number;
+}
+
+/** Pack submission cluster lights for binding 1 of @group(2):
+ * 32 bytes each — position vec3 + radius, then colour vec3 + intensity
+ * (vec3 slots are 16-byte aligned in WGSL, matching `ClusterLight`). */
+export function encodeSubmissionClusterLights(
+  lights: readonly SubmissionClusterLight[],
+): Float32Array {
+  const out = new Float32Array(lights.length * 8);
+  for (const [i, light] of lights.entries()) {
+    out[i * 8] = light.position[0];
+    out[i * 8 + 1] = light.position[1];
+    out[i * 8 + 2] = light.position[2];
+    out[i * 8 + 3] = light.radius;
+    out[i * 8 + 4] = light.color[0];
+    out[i * 8 + 5] = light.color[1];
+    out[i * 8 + 6] = light.color[2];
+    out[i * 8 + 7] = light.intensity ?? 1;
+  }
+  return out;
+}
+
+/** Pack the @group(2) cluster uniform (32 floats): world->view
+ * matrix, grid dims (x, y, slices, cap), near/far + enabled flag,
+ * then viewport size. `enabled` 0 binds the dummy group so the
+ * fragment term is exact-zero on non-cluster frames. */
+export function packClusterUniforms(
+  grid: ClusterGrid,
+  view: Float32Array,
+  viewport: readonly [number, number],
+  enabled: boolean,
+): Float32Array {
+  validateClusterGrid(grid);
+  if (view.length !== 16) {
+    throw new RangeError(`packClusterUniforms: view must be 16 floats, got ${view.length}`);
+  }
+  const out = new Float32Array(32);
+  out.set(view.subarray(0, 16), 0);
+  out[16] = grid.clusterX;
+  out[17] = grid.clusterY;
+  out[18] = grid.depthSlices;
+  out[19] = grid.maxLightsPerCluster;
+  out[20] = grid.near;
+  out[21] = grid.far;
+  out[22] = enabled ? 1 : 0;
+  out[23] = 0;
+  out[24] = viewport[0];
+  out[25] = viewport[1];
+  return out;
+}

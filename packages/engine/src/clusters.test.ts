@@ -15,8 +15,10 @@ import {
   encodeClusterLights,
   encodeClusterParams,
   encodeClusterTexture,
+  encodeSubmissionClusterLights,
   executeClusterAssignment,
   manyLightScene,
+  packClusterUniforms,
   validateClusterGrid,
 } from "./clusters";
 import { mat4Identity } from "./math";
@@ -325,5 +327,33 @@ describe("executeClusterAssignment (#418 dispatch executor)", () => {
     );
     expect(totals[1]).toBeGreaterThan(totals[0]!);
     expect(totals[2]).toBeGreaterThan(totals[1]!);
+  });
+
+  it("encodeSubmissionClusterLights packs 32-byte position+radius, colour+intensity", () => {
+    const buf = encodeSubmissionClusterLights([
+      { position: [1, 2, 3], color: [0.5, 0.25, 0.125], radius: 4, intensity: 2 },
+      { position: [0, 0, 0], color: [1, 1, 1], radius: 1 },
+    ]);
+    expect(buf.length).toBe(16);
+    expect(Array.from(buf.subarray(0, 8))).toEqual([1, 2, 3, 4, 0.5, 0.25, 0.125, 2]);
+    expect(Array.from(buf.subarray(8, 16))).toEqual([0, 0, 0, 1, 1, 1, 1, 1]);
+  });
+
+  it("packClusterUniforms lays out view, dims, range, viewport", () => {
+    const grid: ClusterGrid = {
+      clusterX: 4, clusterY: 3, depthSlices: 2, fovY: Math.PI / 3,
+      aspect: 2, near: 0.5, far: 50, maxLightsPerCluster: 7,
+    };
+    const packed = packClusterUniforms(grid, mat4Identity(), [640, 480], true);
+    expect(packed.length).toBe(32);
+    expect(packed[0]).toBe(1);
+    expect(packed[16]).toBe(4);
+    expect(packed[18]).toBe(2);
+    expect(packed[20]).toBe(0.5);
+    expect(packed[22]).toBe(1);
+    expect(packed[24]).toBe(640);
+    expect(packed[25]).toBe(480);
+    expect(packClusterUniforms(grid, mat4Identity(), [1, 1], false)[22]).toBe(0);
+    expect(() => packClusterUniforms(grid, new Float32Array(3), [1, 1], true)).toThrow(RangeError);
   });
 });

@@ -39,6 +39,7 @@ import {
   resolvePointShadow,
 } from "./submission-uniforms";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
+import type { ClusterGrid, SubmissionClusterLight } from "./clusters";
 
 export {
   POINT_SHADOW_FACES,
@@ -235,6 +236,15 @@ export interface SubmissionScene {
   tonemap?: boolean;
   /** Point light for `lit`/`gi` modes (shadow opt-in, #250). */
   light?: SubmissionLight;
+  /**
+   * Clustered point lights (#418), WebGPU only: the renderer
+   * dispatches count -> prefix -> fill compute passes before the
+   * render pass and the fragment shader reads the resulting
+   * buffers by screen cell + depth slice. WebGL2 ignores it (the
+   * per-material `light` path applies). `view` is the column-major
+   * world->view matrix matching the fragment's view-space varying.
+   */
+  clusters?: SubmissionClusters;
   /** Ambient term for `lit` mode. */
   ambient?: number;
   /** SH2 probe coefficients, 27 floats, for `sh2` mode. */
@@ -264,6 +274,14 @@ export interface SubmissionScene {
   pbr?: SubmissionPBR;
   /** Scene-capture GI probe grid for `gi` shading (#234). */
   gi?: SubmissionGI;
+}
+
+/** Clustered point lights (#418): world-space lights + grid + the
+ * world->view matrix the fragment shader uses for depth slices. */
+export interface SubmissionClusters {
+  lights: readonly SubmissionClusterLight[];
+  grid: ClusterGrid;
+  view: Float32Array;
 }
 
 /**
