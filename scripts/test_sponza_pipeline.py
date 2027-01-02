@@ -26,6 +26,11 @@ class DecimateScriptTest(unittest.TestCase):
         self.assertIn("simplifyWithAttributes", script)
         self.assertIn("LockBorder", script)
 
+    def test_absolute_error_cap_present(self):
+        # Relative-only targetError inflated large-extent arch prims.
+        src = (Path(__file__).parent / "sponza-pipeline.py").read_text()
+        self.assertIn("min(0.01, 0.02 / max(extent", src)
+
 
 if __name__ == "__main__":
     unittest.main()

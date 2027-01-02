@@ -26,7 +26,10 @@ not a git commit.
    `simplifyWithAttributes` via `scripts/sponza-decimate.mjs` (#428):
    QEM edge collapse with TEXCOORD_0/TEXCOORD_1 (weight 2), normal
    (0.5) and tangent (0.25) error in the collapse cost, LockBorder,
-   target error 0.01. The old position-only vertex clustering snapped
+   target error min(0.01 relative, 0.02m absolute / primitive extent)
+   — a flat relative 0.01 let 16m arch-wall primitives deviate ~16cm
+   and chord across the intrados, rendering arches inflated. The old
+   position-only vertex clustering snapped
    geometry to representatives and smeared UVs across seams;
    attribute-bucket clustering collapsed sparse surfaces (floor slab
    area 688 -> 463). Meshopt keeps kept-vertex attributes exact and

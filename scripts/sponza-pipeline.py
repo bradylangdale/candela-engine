@@ -151,11 +151,18 @@ def decimate(gltf, data, tri_budget, preserve_tris=1000):
             if not weights:
                 weights = [0.0]
             idx = prim["indices"]
+            # meshoptimizer targetError is RELATIVE to primitive extent:
+            # a flat 0.01 lets a 16m arch-wall primitive deviate ~16cm,
+            # chording across the concave intrados so arches render
+            # inflated/thickened (Brady, #428 collage). Cap absolute
+            # deviation at 2cm as well: min(1% relative, 0.02m/extent).
+            extent = float((pos.max(0) - pos.min(0)).max()) if len(pos) else 0.0
+            target_error = min(0.01, 0.02 / max(extent, 1e-6))
             meta.append({"verts": len(pos), "tris": ntris, "scale": scale,
                          "posOff": len(blob), "attrOff": len(blob) + pos.nbytes,
                          "idxOff": len(blob) + pos.nbytes + attr.nbytes,
                          "attrStride": attr.shape[1], "weights": weights,
-                         "targetError": 0.01})
+                         "targetError": target_error})
             blob += pos.tobytes() + attr.tobytes() + idx.tobytes()
         script = Path(__file__).parent / "sponza-decimate.mjs"
         with tempfile.TemporaryDirectory() as td:
