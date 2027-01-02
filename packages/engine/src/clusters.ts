@@ -573,8 +573,10 @@ export function manyLightScene(count: number, seed = 418): PointLight[] {
   return out;
 }
 
-/** Result of one cluster-assignment dispatch: the buffer set the WGSL
- * passes write, plus the CPU-reference extras (`dropped`, `total`). */
+/**
+ * Result of one cluster-assignment dispatch: the buffer set the WGSL
+ * passes write, plus the CPU-reference extras (`dropped`, `total`).
+ */
 export interface ClusterDispatchResult {
   grid: ClusterGrid;
   /** Full-capacity indices buffer (clusterCount x cap), zero past `total`. */
@@ -589,6 +591,9 @@ export interface ClusterDispatchResult {
   total: number;
 }
 
+/**
+ * Options for one cluster-assignment dispatch execution.
+ */
 export interface ClusterDispatchOptions {
   /** When false, no pass runs: buffers stay zeroed (negative control). */
   dispatch?: boolean;
@@ -632,8 +637,10 @@ export function executeClusterAssignment(
     return { grid, indices, offsets, counts, rawCounts, dropped, total: 0 };
   }
   const n = clusterCount(grid);
-  const boxes: { min: [number, number, number]; max: [number, number, number] }[] =
-    [];
+  const boxes: {
+    min: [number, number, number];
+    max: [number, number, number];
+  }[] = [];
   for (let slice = 0; slice < grid.depthSlices; slice++) {
     for (let y = 0; y < grid.clusterY; y++) {
       for (let x = 0; x < grid.clusterX; x++) {
@@ -646,7 +653,14 @@ export function executeClusterAssignment(
     const box = boxes[c]!;
     let raw = 0;
     for (const light of lights) {
-      if (sphereIntersectsAabb([light.position[0], light.position[1], light.position[2]], light.radius, box)) raw++;
+      if (
+        sphereIntersectsAabb(
+          [light.position[0], light.position[1], light.position[2]],
+          light.radius,
+          box,
+        )
+      )
+        raw++;
     }
     rawCounts[c] = raw;
   }
@@ -670,7 +684,14 @@ export function executeClusterAssignment(
     const keptIdx: number[] = [];
     const keptDist: number[] = [];
     for (const [li, light] of lights.entries()) {
-      if (!sphereIntersectsAabb([light.position[0], light.position[1], light.position[2]], light.radius, box)) continue;
+      if (
+        !sphereIntersectsAabb(
+          [light.position[0], light.position[1], light.position[2]],
+          light.radius,
+          box,
+        )
+      )
+        continue;
       const dist = Math.hypot(
         light.position[0] - centre[0],
         light.position[1] - centre[1],
