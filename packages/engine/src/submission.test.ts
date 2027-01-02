@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   createEngineRenderer,
@@ -55,10 +56,39 @@ describe("submission layer (#204)", () => {
     expect(GLSL_FRAG).toContain("uniform float uTonemap;");
     expect(GLSL_FRAG).toContain("uTonemap > 0.5");
     expect(GLSL_FRAG).toContain("bool sceneTonemap");
-    // 5 `pbr` / 7 `merged` keep their baked ACES: flag ignored there.
+    // 4 `combined` / 5 `pbr` / 7 `merged` keep their baked ACES:
+    // flag ignored there (else exposure would apply twice, #436).
     expect(WGSL).toContain(
-      "!((u.mode > 4.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5))",
+      "!((u.mode > 3.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5))",
     );
+    expect(GLSL_FRAG).toContain(
+      "!((uMode > 3.5 && uMode < 5.5) || (uMode > 6.5 && uMode < 7.5))",
+    );
+  });
+
+  it("packs scene exposure (#436) at slot 114, default 1 (exact no-op)", () => {
+    const off = packSubmissionUniforms(scene, scene.meshes[0]!);
+    expect(off[114]).toBe(1); // omitted -> 1, existing scenes unchanged
+    const on = packSubmissionUniforms(
+      { ...scene, exposure: 1.25 },
+      scene.meshes[0]!,
+    );
+    expect(on[114]).toBe(1.25);
+    expect(on[112]).toBe(off[112]); // shadowParams2 near unmoved
+    expect(on[113]).toBe(off[113]); // shadowParams2 far unmoved
+    expect(on[107]).toBe(off[107]); // tonemap slot unmoved
+    expect(on.length).toBe(SUBMISSION_UNIFORM_FLOATS); // no layout growth
+  });
+
+  it("both shader lanes apply exposure pre-ACES (#436)", () => {
+    // WGSL: shadowParams2.z in pbr + combined + merged + scene tail.
+    expect(WGSL.split("u.shadowParams2.z").length - 1).toBe(4);
+    // GLSL mirror: uExposure declared once, applied at the same 4 sites.
+    expect(GLSL_FRAG).toContain("uniform float uExposure;");
+    expect(GLSL_FRAG.split("* uExposure").length - 1).toBe(4);
+    // Pre-ACES: exposure multiplies the ACES input `x`, never `aces`.
+    expect(WGSL).not.toContain("aces * u.shadowParams2.z");
+    expect(GLSL_FRAG).not.toContain("aces * uExposure");
   });
 
   it("packs gi mode + probe-grid uniforms (#234)", () => {
@@ -418,11 +448,39 @@ describe("submission packing: all shading modes (#244 S4)", () => {
     expect([u[100], u[101], u[102]]).toEqual([4, 5, 6]);
   });
 
-  it("uniform block size matches the WGSL Uniforms struct (116 floats)", () => {
+  it("uniform block size matches the WGSL Uniforms struct (128 floats)", () => {
     // mat4+mat4 (32) + 5 vec4 rows (20) + sh array<vec4,9> (36)
     // + metalness row (4) + gi 3 vec4 rows (12) + alpha row (4)
-    // + point-shadow 2 vec4 rows (8, #250) = 116.
-    expect(SUBMISSION_UNIFORM_FLOATS).toBe(116);
+    // + point-shadow 2 vec4 rows (8, #250) + SDF 3 vec4 rows
+    // (12, #415) = 128.
+    expect(SUBMISSION_UNIFORM_FLOATS).toBe(128);
+  });
+
+  it("#415 SDF packing: origin/extent/params, zero when absent", () => {
+    const field = {
+      resolution: 64,
+      origin: [-2, 0, -2],
+      voxelSize: 0.0625,
+      data: new Float32Array(64 ** 3),
+      instances: [],
+      bounds: { min: [-2, 0, -2], max: [2, 4, 2] },
+      bakeMs: 0,
+    };
+    const on = packSubmissionUniforms(
+      { ...scene, sdf: { field, softness: 6, maxSteps: 99 } } as never,
+      scene.meshes[0]!,
+    );
+    expect([on[116], on[117], on[118], on[119]]).toEqual([-2, 0, -2, 1]);
+    expect([on[120], on[123]]).toEqual([4, 0.0625]);
+    expect([on[124], on[125], on[127]]).toEqual([6, 64, 1]);
+    expect(on[126]).toBeCloseTo(0.05);
+    const off = packSubmissionUniforms(scene, scene.meshes[0]!);
+    expect(off[119]).toBe(0);
+    const zero = packSubmissionUniforms(
+      { ...scene, sdf: { field, intensity: 0 } } as never,
+      scene.meshes[0]!,
+    );
+    expect(zero[119]).toBe(0);
   });
 
   it("#250+#260/#261 packing composes: texFlags/alpha/receive/shadow", () => {
@@ -577,6 +635,29 @@ describe("packCSMUniforms / packPBRUniforms (#244 S4)", () => {
       normalBias: 0.05,
     });
     expect(u[135]).toBeCloseTo(0.05);
+  });
+
+  it("WebGL2: every loc() uniform has a resolved location", () => {
+    // Regression: uNormalBias was uploaded via loc() but missing from
+    // the constructor's location list, so loc() returned undefined and
+    // gl.uniform1f silently no-opped — CSM normal bias never reached
+    // the WebGL2 lane (golden diff 0) while WebGPU moved. Any future
+    // loc("uX") must be resolvable or this fails.
+    const src = readFileSync(
+      new URL("./submission-webgl2.ts", import.meta.url),
+      "utf8",
+    );
+    const used = new Set(
+      [...src.matchAll(/loc\("([A-Za-z0-9_]+)"\)/g)].map((m) => m[1]),
+    );
+    const listBlock =
+      /for \(const name of \[([\s\S]*?)\]\)/.exec(src)?.[1] ?? "";
+    const resolved = new Set(
+      [...listBlock.matchAll(/"([A-Za-z0-9_]+)"/g)].map((m) => m[1]),
+    );
+    expect(used.size).toBeGreaterThan(0);
+    expect([...used].filter((n) => !resolved.has(n))).toEqual([]);
+    expect(resolved.has("uNormalBias")).toBe(true);
   });
 
   it("CSM: texel defaults to 0 (shader substitutes 1/1024)", () => {

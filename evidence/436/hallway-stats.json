@@ -1,0 +1,50 @@
+[
+ {
+  "file": "hallway-before.png",
+  "size": [
+   962,
+   642
+  ],
+  "mean": 138.9,
+  "median": 147.3,
+  "p5": 56.3,
+  "p95": 208.3,
+  "black<16%": 1.57,
+  "blown>240%": 0.09,
+  "topThirdMean": 115.8,
+  "midThirdMean": 137.6,
+  "bottomThirdMean": 163.1
+ },
+ {
+  "file": "hallway-after.png",
+  "size": [
+   962,
+   642
+  ],
+  "mean": 101.7,
+  "median": 103.0,
+  "p5": 39.0,
+  "p95": 164.3,
+  "black<16%": 1.65,
+  "blown>240%": 0.0,
+  "topThirdMean": 82.3,
+  "midThirdMean": 97.6,
+  "bottomThirdMean": 125.1
+ },
+ {
+  "file": "hallway-exposure-half.png",
+  "size": [
+   962,
+   642
+  ],
+  "mean": 64.8,
+  "median": 63.3,
+  "p5": 21.0,
+  "p95": 117.0,
+  "black<16%": 2.98,
+  "blown>240%": 0.0,
+  "topThirdMean": 51.1,
+  "midThirdMean": 61.4,
+  "bottomThirdMean": 82.0
+ }
+]

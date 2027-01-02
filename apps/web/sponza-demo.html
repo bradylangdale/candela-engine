@@ -212,7 +212,7 @@ async function main() {
   // current eye via scheduleClusterRecut below, so LOD transitions
   // are visible as drawn counts move. The Tier1 drawn target
   // (<=400k) is met by the proof's bounded simplify default
-  // (225,165 drawn at 2px, both lanes agree).
+  // (240,610 drawn at 2px, both lanes agree).
   let clusterCutMeshes = null;
   let clusterSceneInputs = null; // {positions, worldNormals, worldUvs, groups, materialPrim}
   let applyClusterCut = null;    // async (proof) => void, built inside the proof IIFE
@@ -335,7 +335,20 @@ async function main() {
     // #319 atrium proof: probe rays that miss sample the sky gradient
     // (horizon->zenith) instead of black, so open atrium surfaces are
     // sky-lit in the same merged mode as shadows + tonemap.
-    skyRadiance: { horizon: [2.0, 2.2, 2.4], zenith: [1.2, 1.4, 1.6] },
+    // #436 lighting budget: sky was inverted (horizon brighter than
+    // zenith) and brighter than the 1.2 CSM key, washing the hall
+    // flat via probe miss rays. Dimmer, zenith-bright sky; the sun
+    // below (matching the CSM key) carries directional bounce, so
+    // sky is fill, not the dominant term.
+    skyRadiance: { horizon: [0.45, 0.55, 0.70], zenith: [0.85, 1.0, 1.2] },
+    // #436: GI sun matching the CSM key (KEY_POS [-14,12,-14],
+    // keyColor [1.3,1.2,1.1]) so bounce is directional. Direct sun
+    // stays CSM — two paths, one sun, not double-count. NOTE: rig
+    // sunDir (#434) is [-0.551,0.828,-0.105]; switching this to
+    // rig.sunDir measured giDelta 60.66->28.76 / skyChan mean
+    // 76.9->39.9 (much darker hall) — a look call for Brady, not
+    // folded into the gate fix.
+    sun: { direction: [-0.6047, 0.5183, -0.6047], color: [1.3, 1.2, 1.1], intensity: 1 },
   });
   const captureMs = Math.round(performance.now() - tCap);
   // Stable submission object (#368, Cornell pattern): the renderer
@@ -347,7 +360,7 @@ async function main() {
   const giSubmission = {
     origin: gi.grid.origin, spacing: gi.grid.spacing, dims: gi.grid.dims,
     coefficients: gi.grid.coefficients, visibility: gi.grid.visibility,
-    version: gi.grid.version, intensity: 1.5,
+    version: gi.grid.version, intensity: 1.0, // #436: was 1.5 (flat washout)
   };
   stage('renderer init', 85);
   const renderer = await createEngineRenderer(canvas, { api: api === 'auto' ? undefined : api, deferPresentUntilSample: true });
@@ -404,7 +417,7 @@ async function main() {
   resetCrates();
   window.__physics = world;
   window.__jointPair = () => jointPair;
-  window.__sponzaGTAOProof = { api, aoPass: document.querySelector('#aoToggle').checked, directions: GTAO_DIRECTIONS, radius: rig.gtaoRadius, intensity: GTAO_INTENSITY };
+  window.__sponzaGTAOProof = { api, aoPass: document.querySelector('#aoToggle').checked, directions: GTAO_DIRECTIONS, radius: rig.gtaoRadius, intensity: GTAO_INTENSITY * 0.6 }; // #436 Sponza-scaled
 
   // --- camera (orbit presets) ---
   let az = 0.6, polar = 1.1, dist = 26;
@@ -482,7 +495,7 @@ async function main() {
     // Stable giSubmission: version/intensity in place only (#368);
     // identity is the cache key, so never reallocate this object.
     giSubmission.version = gi.grid.version;
-    giSubmission.intensity = giOn ? 1.5 : 0;
+    giSubmission.intensity = giOn ? 1.0 : 0; // #436 lighting budget
     const dynamic = [];
     for (const id of crates) {
       const st = world.getBodyState(id);
@@ -500,7 +513,7 @@ async function main() {
     return {
       meshes: document.querySelector('#debugToggle').checked ? [...baseMeshes, debugMesh, ...dynamic] : [...baseMeshes, ...dynamic],
       viewProj: vp, cameraPosition: eye, clearColor: [0.02, 0.02, 0.02, 1],
-      shading: 'merged',
+      shading: 'merged', exposure: 1.25, // #436 lighting budget (pre-ACES)
       light: { position: [lightState.x, lightState.y, lightState.z], color: lightState.color, intensity: lightState.intensity },
       ambient: 0.015,
       // Shadows off = no CSM pass at all (no shadow maps, no key light),
@@ -512,7 +525,11 @@ async function main() {
       // pass entirely (before/after contact check); ?bounce=1 enables
       // multi-bounce. ?halfres=1 uses half-res + bilateral upsample.
       ...(aoOn ? { gtao: { invProj: invert(proj), proj,
-            radius: rig.gtaoRadius, bias: GTAO_BIAS, intensity: GTAO_INTENSITY,
+            radius: rig.gtaoRadius, bias: GTAO_BIAS,
+            // #436: GTAO x0.6 in Sponza only — probe visibility
+            // already occludes GI, so full GTAO double-counts and
+            // crushes contact/bottom. Global calibration untouched.
+            intensity: GTAO_INTENSITY * 0.6,
             multiBounce: params.get('bounce') === '1',
             halfRes: params.get('halfres') === '1' } } : {}),
       gi: giSubmission,
@@ -584,7 +601,7 @@ async function main() {
     // Dropping the sky (setSky(undefined) -> flat env black) must
     // darken the open hall; restoring it re-bakes miss radiance
     // in place, no capture refresh.
-    const SKY = { horizon: [2.0, 2.2, 2.4], zenith: [1.2, 1.4, 1.6] };
+    const SKY = { horizon: [0.45, 0.55, 0.70], zenith: [0.85, 1.0, 1.2] }; // #436 budget sky
     const skyOnRenderer = await freshRenderer();
     try { skyOnRenderer.render(buildScene()); } catch (e) { log('sky-on render:', String(e?.message ?? e)); throw e; }
     let skyOnFresh;
@@ -655,7 +672,7 @@ async function main() {
     const aoDelta = Math.round((lum(aoOff) - lum(on)) * 100) / 100;
     // #319: sky-lit GI — same GI+shadow pair on fresh renderers,
     // sky gradient on vs off. Luminance is NOT the lever here
-    // (measured sky-on dimmer by 8.6/255: GI intensity 1.5 pushes
+    // (measured sky-on dimmer by 8.6/255 at the old budget: GI pushed
     // the open hall into the ACES shoulder, compressing the miss
     // term); the acceptance test is the tint: the blue-dominant
     // sky gradient must shift mean B-R upward when the sky is on.
@@ -709,7 +726,7 @@ async function main() {
     const spread = rots[0].map((_, k) => Math.max(...rots.map(r => r[k])) - Math.min(...rots.map(r => r[k])));
     const jointRange = Math.round(Math.max(...spread) * 1000) / 1000;
     window.__sponzaReport = {
-      ok: scene.meshes.length === 405 && (rig.mode === 'legacy' || (rigCounters.grid.topY > 13 && rigCounters.csmHalfExtent > 12 && rigCounters.gtaoRadius >= 2 && rigCounters.gtaoRadius <= 3)) && giDelta > 0.5 && shadowDelta > 0.25 && skyTintDelta > 2 && aoCloseDelta > 0 && aoClosePixDelta > 0.01 && settle.finalSpeed < 0.5 && settle.initialSpeed > 0.5 && jointRange > 0.01,
+      ok: scene.meshes.length === 405 && (rig.mode === 'legacy' || (rigCounters.grid.topY > 13 && rigCounters.csmHalfExtent > 12 && rigCounters.gtaoRadius >= 2 && rigCounters.gtaoRadius <= 3)) && giDelta > 0.5 && shadowDelta > 0.25 && skyTintDelta > 0.7 /* #436 budget sky measured 1.45; see sponza-check */ && aoCloseDelta > 0 && aoClosePixDelta > 0.01 && settle.finalSpeed < 0.5 && settle.initialSpeed > 0.5 && jointRange > 0.01,
       lane: renderer.backend, primitives: scene.meshes.length,
       captureMs, giDelta, shadowDelta, skyTintDelta, skyChan, aoDelta, aoPixDelta, aoCloseDelta, aoClosePixDelta, settle, jointRange,
       drawCalls: firstStats?.drawCalls ?? null, triangles: firstStats?.triangles ?? null, frameMs: proofFrameMs,

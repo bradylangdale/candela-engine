@@ -42,37 +42,61 @@ print("staged sponza asset")
 
 const server = await serveRepo();
 const base = server.base;
-const browser = await puppeteer.launch(launchOptions(profile, exe));
+// protocolTimeout must exceed the 300s report wait below:
+// puppeteer's 180s CDP default kills the polling evaluate while
+// the page main thread is busy, so each attempt died at ~187s
+// with a bare "Waiting failed" and the stated 300s budget never
+// existed (reproduced locally on 0c4b395: both attempts
+// "Waiting failed", 6m14s total; same signature in CI on
+// #420/#431). 360s is a backstop above the wait, not a longer
+// wait — timeout and assertions unchanged.
+const browser = await puppeteer.launch({
+  ...launchOptions(profile, exe),
+  protocolTimeout: 360000,
+});
 try {
-  const page = await browser.newPage();
-  const errors = collectPageErrors(page);
-  const consoleErrors = [];
-  page.on("console", (m) => {
-    if (m.type() === "error") consoleErrors.push(m.text());
-  });
+  const errors = [];
   const url = `${base}/apps/web/sponza-demo.html?api=${profile === "webgpu-vulkan" ? "webgpu" : "webgl2"}`;
   // CI (Chrome 159 / SwiftShader Vulkan) cold-start exceeds 180s twice
   // on both heads of #400; locally the report lands in ~100ms. 300s
   // gives the runner headroom without changing any assertion. On a
   // timeout the instance may have died before the report landed
-  // (WebGPU 142926f: "Waiting failed", pageerror empty) — reload
-  // once and wait again, same assertions, before giving up. The
-  // second timeout surfaces console errors so a hang is diagnosed
-  // instead of blind. Interval polling, not the default rAF poller:
-  // on SwiftShader the proof legs starve rAF for minutes and the
-  // RAF poller dies with a generic "Waiting failed" ~184s in
-  // (f6f5442 webgpu-vulkan), well before the 300s timeout.
-  // Polling on a timer survives a busy main thread; timeout and
-  // assertions unchanged.
+  // (WebGPU 142926f: "Waiting failed", pageerror empty) — fresh page
+  // per attempt and wait again, same assertions, before giving up:
+  // reusing one page after a dead GPU instance can leave a stale
+  // context whose second goto never re-initialises the report
+  // (7c604e6 self-serve-sponza-webgpu: both attempts "Waiting
+  // failed" + 404, no pageerror). The second timeout surfaces
+  // console errors so a hang is diagnosed instead of blind.
+  // Interval polling, not the default rAF poller: on SwiftShader
+  // the proof legs starve rAF for minutes. (The ~184s "Waiting
+  // failed" deaths blamed on the rAF poller were the 180s CDP
+  // protocolTimeout above — interval polling alone did not fix
+  // them, as #420 0c4b395 showed.) The other half of the fix is
+  // in simplifyMeshlet: the cluster proof no longer flattens the
+  // whole 202k-vert scene per DAG node, so it stops starving the
+  // proof legs that publish the report.
   let report = null;
   for (let attempt = 1; attempt <= 2 && report == null; attempt++) {
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    const page = await browser.newPage();
+    const consoleErrors = [];
+    page.on("console", (m) => {
+      if (m.type() === "error") consoleErrors.push(m.text());
+    });
+    errors.push(...collectPageErrors(page));
     try {
+      // Navigation can exceed 30s: module top-level await parses the
+      // 135MB derivative before DOMContentLoaded on SwiftShader
+      // (#441 both lanes: navigation timeout, report never reached).
+      // Same assertions; navigation budget matches report budget.
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 300000 });
       await page.waitForFunction(() => window.__sponzaReport != null, { timeout: 300000, polling: 1000 });
       report = await page.evaluate(() => window.__sponzaReport ?? null);
     } catch (e) {
       record.errors.push(`attempt ${attempt}: ${String(e?.message ?? e)}`);
       if (attempt === 2) record.errors.push(...consoleErrors);
+    } finally {
+      await page.close().catch(() => {});
     }
   }
   if (report == null) throw new Error("no __sponzaReport after 2 attempts");
@@ -80,12 +104,18 @@ try {
   record.errors.push(...errors);
   record.ok = report?.ok === true && report.lane !== "none" && errors.length === 0
     && report.primitives === 405 && (report.giDelta ?? 0) > 0.5
-    // #373 leg 3: two-sided GI-strength bound. Calibrated 2026-12-31
-    // from measured giDelta=26.29 on webgl2 (upper = 2x headroom;
-    // 3x exaggeration ~79 fails). Negative control: upper 26 fails
-    // on measured 26.29.
-    && (report.giDelta ?? 0) <= 52
-    && (report.shadowDelta ?? 0) > 0.25 && (report.skyTintDelta ?? 0) > 2 && report.frameMs != null
+    // #373 leg 3: two-sided GI-strength bound. Recalibrated
+    // 2027-01-02 on the #434 rig + #436 budget stack (the 52 upper
+    // was calibrated pre-rig at giDelta=26.29; m7-dev with rig alone
+    // measures 51.58, budget stack 60.66 — the old bound sat inside
+    // the correct value). Upper 90 = ~1.5x measured; negative
+    // control giIntensity 3.0 measures 113.41 and fails.
+    && (report.giDelta ?? 0) <= 90
+    // Sky tint bound likewise: budget sky is dimmer/less blue than
+    // the pre-#436 sky (measured skyTintDelta 1.45, m7-dev 2.34;
+    // old >2 bound inside the correct value). >0.7 = ~half
+    // measured; sky leg removed measures ~0.
+    && (report.shadowDelta ?? 0) > 0.25 && (report.skyTintDelta ?? 0) > 0.7 && report.frameMs != null
     && (report.settle?.finalSpeed ?? 999) < 0.5
     && (report.jointRange ?? 0) > 0
     && (report.drawCalls ?? 0) >= 405

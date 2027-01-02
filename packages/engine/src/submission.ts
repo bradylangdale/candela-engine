@@ -29,6 +29,7 @@ import {
 export type { SubmissionTexture } from "./textures";
 
 import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math";
+import type { SDFField } from "./sdf";
 import {
   IDENTITY,
   modelDeterminantSign,
@@ -229,11 +230,19 @@ export interface SubmissionScene {
   /**
    * Scene-level tonemap flag (#356): bake the ACES + sRGB tail into
    * the fragment output for modes that do not already carry one
-   * (`lit`, `unlit`, `sh2`, `ibl`, `combined`, `gi`). `pbr` (5) and
-   * `merged` (7) keep their built-in ACES regardless; the flag is
+   * (`lit`, `unlit`, `sh2`, `ibl`, `gi`). `combined` (4), `pbr` (5)
+   * and `merged` (7) keep their built-in ACES regardless; the flag is
    * ignored for them. False when omitted — linear output, as before.
    */
   tonemap?: boolean;
+  /**
+   * Scene exposure (#436): linear multiplier applied pre-ACES in
+   * the modes with a baked filmic tail (`combined`, `pbr`,
+   * `merged`) and in the scene-tonemap tail. 1 when omitted —
+   * exact no-op, so existing scenes/goldens are unchanged.
+   * Packed in the free slot 114 (`shadowParams2.z`).
+   */
+  exposure?: number;
   /** Point light for `lit`/`gi` modes (shadow opt-in, #250). */
   light?: SubmissionLight;
   /**
@@ -274,6 +283,31 @@ export interface SubmissionScene {
   pbr?: SubmissionPBR;
   /** Scene-capture GI probe grid for `gi` shading (#234). */
   gi?: SubmissionGI;
+  /** Baked SDF soft shadow (#415), lit/gi direct term. */
+  sdf?: SubmissionSDF;
+}
+
+/**
+ * SDF soft shadow (#415): a baked field (sdf.ts bakeSDF) uploaded
+ * as an r16float 3D texture on both lanes; the fragment shader
+ * sphere-traces toward the point light (iq penumbra) and
+ * multiplies the lit/gi direct term, augmenting the cube shadow
+ * map (#250) — either or both may be on. Cached per field object;
+ * bump `version` after re-baking into the same object.
+ */
+export interface SubmissionSDF {
+  /** Baked field; origin/voxelSize/resolution define the volume. */
+  field: SDFField;
+  /** Penumbra softness k (smaller = harder); 8 when omitted. */
+  softness?: number;
+  /** March step budget per fragment; 32 when omitted (max 64). */
+  maxSteps?: number;
+  /** Normal offset in world units before marching; 0.05 default. */
+  bias?: number;
+  /** Shadow strength 0..1; 1 when omitted, 0 = exact no-op. */
+  intensity?: number;
+  /** Re-upload version for in-place re-bakes. */
+  version?: number;
 }
 
 /** Clustered point lights (#418): world-space lights + grid + the

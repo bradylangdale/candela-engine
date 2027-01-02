@@ -1578,7 +1578,13 @@ export function parsePagedAsset(json: string): PagedClusterAsset {
 export interface SimplifyOptions {
   /** Fraction of the input index count to aim for (default 0.5). */
   targetRatio?: number;
-  /** Max acceptable geometric error; 0 = unconstrained (default). */
+  /**
+   * Max acceptable geometric error. Omitted = absolute cap
+   * `min(0.01, 0.02 / extent)` over the referenced positions
+   * (#442; meshoptimizer targetError is relative to primitive
+   * extent, so a bare ratio cut inflates large primitives).
+   * Explicit 0 = unconstrained, named by the caller.
+   */
   targetError?: number;
   /** Extra simplifier flags beyond LockBorder. */
   flags?: Array<
@@ -1607,9 +1613,10 @@ export async function simplifyMeshlet(
   const targetRatio = options.targetRatio ?? 0.5;
   if (!(targetRatio > 0 && targetRatio <= 1))
     throw new RangeError(`targetRatio must be in (0, 1], got ${targetRatio}`);
-  const targetError = options.targetError ?? 0;
-  if (!(targetError >= 0))
-    throw new RangeError(`targetError must be >= 0, got ${targetError}`);
+  if (options.targetError !== undefined && !(options.targetError >= 0))
+    throw new RangeError(
+      `targetError must be >= 0, got ${options.targetError}`,
+    );
   if (indices.length % 3 !== 0)
     throw new RangeError(
       `indices length ${indices.length} is not a multiple of 3`,
@@ -1624,12 +1631,56 @@ export async function simplifyMeshlet(
       throw new RangeError(`position ${idx} is not a finite Vec3`);
   }
   if (indices.length === 0) return { indices: [], error: 0 };
+  // #442: no targetError named → absolute cap from the referenced
+  // positions' extent (max axis span). meshoptimizer targetError is
+  // relative to primitive extent, so ratio-only cuts chord large
+  // primitives unconstrained. Explicit 0 stays unconstrained.
+  let targetError = options.targetError;
+  if (targetError === undefined) {
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (const idx of indices) {
+      const p = positions[idx]!;
+      for (let c = 0; c < 3; c++) {
+        lo[c] = Math.min(lo[c]!, p[c]!);
+        hi[c] = Math.max(hi[c]!, p[c]!);
+      }
+    }
+    const span = Math.max(hi[0]! - lo[0]!, hi[1]! - lo[1]!, hi[2]! - lo[2]!);
+    targetError = span > 0 ? Math.min(0.01, 0.02 / span) : 0.01;
+  }
   await MeshoptSimplifier.ready;
-  const flat = new Float32Array(positions.length * 3);
-  for (let i = 0; i < positions.length; i++) {
-    flat[i * 3] = positions[i]![0];
-    flat[i * 3 + 1] = positions[i]![1];
-    flat[i * 3 + 2] = positions[i]![2];
+  // Compact to the vertices this range actually references before
+  // calling meshoptimizer. `positions` is the whole scene (Sponza:
+  // 202,076 verts) while a low DAG node's merged range references
+  // ~150; flattening the full array — and handing meshoptimizer a
+  // 202k vertex_count to build its remap/adjacency over — on every
+  // one of ~3.6k internal nodes made the cluster proof minutes of
+  // main-thread CPU in the Sponza demo, starving the WebGPU proof
+  // legs that publish __sponzaReport (self-serve-sponza-webgpu
+  // "no __sponzaReport after 2 attempts" on #420/#431 heads, while
+  // the 600s crack-check wait passed). Referenced-only compaction
+  // keeps the same LockBorder simplify over the same triangles;
+  // output indices are mapped back to the caller's numbering.
+  const remap = new Map<number, number>();
+  const referenced: number[] = [];
+  const localIndices = new Uint32Array(indices.length);
+  for (let i = 0; i < indices.length; i++) {
+    const idx = indices[i]!;
+    let local = remap.get(idx);
+    if (local === undefined) {
+      local = referenced.length;
+      remap.set(idx, local);
+      referenced.push(idx);
+    }
+    localIndices[i] = local;
+  }
+  const flat = new Float32Array(referenced.length * 3);
+  for (let i = 0; i < referenced.length; i++) {
+    const p = positions[referenced[i]!]!;
+    flat[i * 3] = p[0];
+    flat[i * 3 + 1] = p[1];
+    flat[i * 3 + 2] = p[2];
   }
   // meshoptimizer asserts targetCount % 3 === 0; floor to a triangle
   // multiple (never below one triangle) so non-%6 counts don't assert.
@@ -1638,14 +1689,17 @@ export async function simplifyMeshlet(
     Math.floor((indices.length * targetRatio) / 3) * 3,
   );
   const [out, error] = MeshoptSimplifier.simplify(
-    Uint32Array.from(indices),
+    localIndices,
     flat,
     3,
     targetCount,
     targetError,
     ["LockBorder", ...(options.flags ?? [])],
   );
-  return { indices: Array.from(out), error };
+  return {
+    indices: Array.from(out, (local) => referenced[local]!),
+    error,
+  };
 }
 
 /**
@@ -1691,6 +1745,7 @@ export async function buildDagSimplified(
     return out;
   };
   const out: DagNode[] = [];
+  let simplifiedCount = 0;
   for (const node of nodes) {
     if (node.children.length === 0) {
       computed.set(node.id, 0);
@@ -1735,6 +1790,16 @@ export async function buildDagSimplified(
         ? { simplifiedIndices: simplified }
         : {}),
     });
+    // Cooperative macrotask yield every 128 internal nodes: each
+    // simplifyMeshlet await resolves as a microtask, so without
+    // this the whole DAG build is one microtask chain that
+    // starves timers, rAF, GPU sample() completions and CDP
+    // evaluates for its full duration (Sponza: minutes pre-
+    // compaction, ~50s after on a slow VM). Yielding lets a
+    // browser caller interleave rendering/proof work; in Node it
+    // costs ~14 timer turns for the Sponza DAG. Output unchanged.
+    if (++simplifiedCount % 128 === 0)
+      await new Promise((resolve) => setTimeout(resolve, 0));
   }
   return out;
 }
@@ -1856,8 +1921,8 @@ export async function clusterToggleProof(
   // the full index range with error 0 for large merged ranges, so every
   // cut node stays a per-material root at error 0 and drawn stays at
   // source. A 0.25 world-unit bound gives real simplified ranges on the
-  // staged Sponza (drawn 225,165 vs source 459,697, max emitted error
-  // 0.063 px at the check camera) while staying well under the 2 px gate.
+  // staged Sponza (drawn 240,610 vs source 459,697, max emitted error
+  // 0.12 px at the check camera) while staying well under the 2 px gate.
   const nodes = await buildDagSimplified(
     positions,
     groups,
