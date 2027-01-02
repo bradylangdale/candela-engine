@@ -46,6 +46,13 @@ struct PBRUniforms {
 @group(0) @binding(7) var giTex: texture_2d<f32>;
 @group(0) @binding(8) var sdfTex: texture_3d<f32>;
 @group(0) @binding(9) var sdfSamp: sampler;
+struct OctaParams {
+  origin: vec4f, spacing: vec4f, dims: vec4f,
+  lightPos: vec4f, lightColor: vec4f, sky: vec4f, misc: vec4f,
+}
+@group(0) @binding(11) var<storage, read> octaCache: array<f32>;
+@group(0) @binding(12) var<uniform> octa: OctaParams;
+@group(0) @binding(13) var<storage, read> octaIrr: array<f32>;
 @group(0) @binding(3) var<uniform> csm: CSMUniforms;
 @group(0) @binding(4) var shadowTex: texture_depth_2d_array;
 @group(0) @binding(5) var shadowSamp: sampler;
@@ -202,6 +209,43 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
     }
   }
   return max(irr, vec3f(0.0));
+}
+fn octaIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
+  // Trilinear probe blend of compute-precomputed axis irradiance
+  // (#416): axis weights |n| blend -x/+x/-y/+y/-z/+z per probe.
+  // origin.w = intensity (0 = off, exact-zero term).
+  if (octa.origin.w <= 0.0) { return vec3f(0.0); }
+  let g = clamp((worldPos - octa.origin.xyz) / octa.spacing.xyz,
+    vec3f(0.0), octa.dims.xyz - vec3f(1.0));
+  let base = min(floor(g), max(octa.dims.xyz - vec3f(2.0), vec3f(0.0)));
+  let frac = clamp(g - base, vec3f(0.0), vec3f(1.0));
+  let n = normalize(nIn);
+  let an = abs(n);
+  var sum = vec3f(0.0);
+  for (var cz = 0; cz < 2; cz = cz + 1) {
+    for (var cy = 0; cy < 2; cy = cy + 1) {
+      for (var cx = 0; cx < 2; cx = cx + 1) {
+        let tri = select(1.0 - frac.x, frac.x, cx == 1)
+          * select(1.0 - frac.y, frac.y, cy == 1)
+          * select(1.0 - frac.z, frac.z, cz == 1);
+        if (tri <= 0.0) { continue; }
+        let probe = u32(base.x) + u32(cx)
+          + u32(octa.dims.x) * (u32(base.y) + u32(cy)
+            + u32(octa.dims.y) * (u32(base.z) + u32(cz)));
+        var irr = vec3f(0.0);
+        for (var a: u32 = 0u; a < 3u; a++) {
+          let axisIdx = a * 2u + select(0u, 1u, n[a] > 0.0);
+          let io = (probe * 6u + axisIdx) * 3u;
+          if (io + 2u < arrayLength(&octaIrr)) {
+            irr += an[a] * vec3f(octaIrr[io], octaIrr[io + 1u],
+              octaIrr[io + 2u]);
+          }
+        }
+        sum += tri * irr;
+      }
+    }
+  }
+  return octa.origin.w * sum;
 }
 fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   // Cube shadow map (#250): six faces in the CSM depth array,
@@ -514,6 +558,9 @@ fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
   } else if (u.mode > 1.5 && u.mode < 2.5) {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
+  // Octahedral cache term (#416): albedo x irradiance from the
+  // compute-dispatched cache; exact zero when intensity is 0.
+  rgb += base * octaIrradiance(in.worldPos, in.normal);
   // Scene-level tonemap (#356): ACES + sRGB tail for modes without
   // their own baked tonemap (4 combined / 5 pbr / 7 merged already
   // apply it inline, so the flag is ignored there — otherwise
@@ -1134,6 +1181,8 @@ void main() {
   } else if (uMode > 1.5 && uMode < 2.5) {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
+  // Octa cache (#416) is WebGPU-compute only; WebGL2 term is
+  // unavailable (no CPU fake), demos report it as such.
   // Scene-level tonemap (#356): ACES + sRGB tail for modes without
   // their own baked tonemap (4 combined / 5 pbr / 7 merged already
   // apply it inline, so the flag is ignored there — otherwise

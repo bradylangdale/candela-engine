@@ -14,6 +14,15 @@
  * keeping the generated artifact import-free.
  */
 
+import {
+  OCTA_GPU_BINS,
+  OCTA_GPU_MAX_PROBES,
+  OCTA_WORKGROUP_PROBES,
+  octaGpuCacheBytes,
+  octaGpuProbeUpdateWgsl,
+  packOctaGpuBoxes,
+  packOctaGpuParams,
+} from "./octa";
 import { encodeSDFHalf } from "./sdf";
 import type {
   EngineRenderer,
@@ -21,6 +30,7 @@ import type {
   SubmissionGeometry,
   SubmissionGI,
   SubmissionMesh,
+  SubmissionOcta,
   SubmissionSample,
   SubmissionScene,
   SubmissionSDF,
@@ -112,6 +122,14 @@ export class WebGPURenderer implements EngineRenderer {
   private giTextures = new WeakMap<object, any>();
   private giVersions = new WeakMap<object, number>();
   private dummyGi: any;
+  private octaPipeline: any;
+  private octaLayout: any;
+  private octaResources = new WeakMap<object, any>();
+  private octaIds = new WeakMap<object, number>();
+  private octaNextId = 1;
+  private dummyOctaCache: any;
+  private dummyOctaParams: any;
+  private dummyOctaIrr: any;
   private sdfTextures = new WeakMap<object, any>();
   private sdfVersions = new WeakMap<object, number>();
   private sdfIds = new WeakMap<object, number>();
@@ -261,15 +279,32 @@ export class WebGPURenderer implements EngineRenderer {
           texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
         },
         {
+          // #415 SDF volume: r16float is filterable in core.
           binding: 8,
           visibility: 0x2, // FRAGMENT
-          // #415 SDF volume: r16float is filterable in core.
           texture: { sampleType: "float", viewDimension: "3d" },
         },
         {
           binding: 9,
           visibility: 0x2, // FRAGMENT
           sampler: { type: "filtering" },
+        },
+        {
+          // #416 octa cache/params/irradiance — bindings 11-13
+          // (8/9 taken by the #415 SDF volume above).
+          binding: 11,
+          visibility: 0x2, // FRAGMENT
+          buffer: { type: "read-only-storage" },
+        },
+        {
+          binding: 12,
+          visibility: 0x2, // FRAGMENT
+          buffer: { type: "uniform" },
+        },
+        {
+          binding: 13,
+          visibility: 0x2, // FRAGMENT
+          buffer: { type: "read-only-storage" },
         },
       ],
     });
@@ -533,6 +568,26 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
       format: "depth24plus",
       usage: 0x10 | 0x04, // RENDER_ATTACHMENT | TEXTURE_BINDING
     });
+    // #416 octa compute pipeline: real dispatch, one invocation
+    // per probe, analytic-box ray-trace + hit shading in-shader.
+    const octaModule = r.device.createShaderModule({
+      code: octaGpuProbeUpdateWgsl(),
+    });
+    r.octaLayout = r.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 0x4, buffer: { type: "uniform" } },
+        { binding: 1, visibility: 0x4, buffer: { type: "read-only-storage" } },
+        { binding: 2, visibility: 0x4, buffer: { type: "read-only-storage" } },
+        { binding: 3, visibility: 0x4, buffer: { type: "storage" } },
+        { binding: 4, visibility: 0x4, buffer: { type: "storage" } },
+      ],
+    });
+    r.octaPipeline = r.device.createComputePipeline({
+      layout: r.device.createPipelineLayout({
+        bindGroupLayouts: [r.octaLayout],
+      }),
+      compute: { module: octaModule, entryPoint: "octaGpuProbeUpdateMain" },
+    });
     return r;
   }
 
@@ -790,6 +845,157 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     return tex;
   }
 
+  /** Octa cache buffers + compute bind group (#416), cached per
+   *  scene octa object; params (light) re-uploaded every frame so
+   *  a moving light re-lights. Dummy zero-intensity buffers when
+   *  octa is absent/off so the fragment term is exact zero. */
+  private octaBuffers(octa: SubmissionOcta | undefined) {
+    const zero = {
+      dispatches: 0,
+      workgroups: 0,
+      probes: 0,
+      rays: 0,
+      cacheBytes: 0,
+    };
+    if (!this.dummyOctaCache) {
+      this.dummyOctaCache = this.device.createBuffer({
+        size: OCTA_GPU_BINS * 5 * 4,
+        usage: 0x80 | 0x08, // STORAGE | COPY_DST
+      });
+      this.dummyOctaParams = this.device.createBuffer({
+        size: 28 * 4,
+        usage: 0x40 | 0x08, // UNIFORM | COPY_DST
+      });
+      this.device.queue.writeBuffer(
+        this.dummyOctaParams,
+        0,
+        new Float32Array(28),
+      );
+      this.dummyOctaIrr = this.device.createBuffer({
+        size: 18 * 4,
+        usage: 0x80 | 0x08,
+      });
+    }
+    if (!octa || (octa.intensity ?? 1) <= 0)
+      return {
+        cache: this.dummyOctaCache,
+        params: this.dummyOctaParams,
+        irr: this.dummyOctaIrr,
+        stats: zero,
+        key: "octa-off",
+        computeBindGroup: null,
+      };
+    const probeCount = octa.dims[0] * octa.dims[1] * octa.dims[2];
+    if (
+      !Number.isInteger(probeCount) ||
+      probeCount < 1 ||
+      probeCount > OCTA_GPU_MAX_PROBES
+    )
+      throw new Error(
+        `octa: probeCount ${probeCount} outside [1, ${OCTA_GPU_MAX_PROBES}] (RES 8 cache budget)`,
+      );
+    const rays = octa.rays ?? 128;
+    if (!Number.isInteger(rays) || rays < 2)
+      throw new Error(`octa: rays must be an integer >= 2, got ${rays}`);
+    let id = this.octaIds.get(octa);
+    if (!id) {
+      id = this.octaNextId++;
+      this.octaIds.set(octa, id);
+    }
+    let res = this.octaResources.get(octa);
+    const version = octa.version ?? 0;
+    if (
+      !res ||
+      res.version !== version ||
+      res.probeCount !== probeCount ||
+      res.boxCount !== octa.boxes.length
+    ) {
+      const probes = new Float32Array(probeCount * 4);
+      let i = 0;
+      for (let z = 0; z < octa.dims[2]; z++)
+        for (let y = 0; y < octa.dims[1]; y++)
+          for (let x = 0; x < octa.dims[0]; x++) {
+            probes[i++] = octa.origin[0] + x * octa.spacing[0];
+            probes[i++] = octa.origin[1] + y * octa.spacing[1];
+            probes[i++] = octa.origin[2] + z * octa.spacing[2];
+            probes[i++] = 1;
+          }
+      const mk = (data: Float32Array, usage: number) => {
+        const buf = this.device.createBuffer({
+          size: Math.max(16, data.byteLength),
+          usage,
+        });
+        this.device.queue.writeBuffer(buf, 0, data);
+        return buf;
+      };
+      const params = this.device.createBuffer({
+        size: 28 * 4,
+        usage: 0x40 | 0x08,
+      });
+      const cache = this.device.createBuffer({
+        size: octaGpuCacheBytes(probeCount),
+        usage: 0x80 | 0x08,
+      });
+      const irr = this.device.createBuffer({
+        size: probeCount * 18 * 4,
+        usage: 0x80 | 0x08,
+      });
+      const probeBuf = mk(probes, 0x80 | 0x08);
+      const boxBuf = mk(packOctaGpuBoxes(octa.boxes), 0x80 | 0x08);
+      res = {
+        version,
+        probeCount,
+        boxCount: octa.boxes.length,
+        cache,
+        params,
+        irr,
+        computeBindGroup: this.device.createBindGroup({
+          layout: this.octaLayout,
+          entries: [
+            { binding: 0, resource: { buffer: params } },
+            { binding: 1, resource: { buffer: probeBuf } },
+            { binding: 2, resource: { buffer: boxBuf } },
+            { binding: 3, resource: { buffer: cache } },
+            { binding: 4, resource: { buffer: irr } },
+          ],
+        }),
+      };
+      this.octaResources.set(octa, res);
+    }
+    this.device.queue.writeBuffer(
+      res.params,
+      0,
+      packOctaGpuParams({
+        origin: octa.origin,
+        spacing: octa.spacing,
+        dims: octa.dims,
+        probeCount,
+        lightPosition: octa.light.position,
+        lightColor: octa.light.color,
+        lightIntensity: octa.light.intensity,
+        sky: octa.sky ?? [0.02, 0.03, 0.05],
+        intensity: octa.intensity ?? 1,
+        rays,
+        maxDist: octa.maxDist ?? 32,
+        boxCount: octa.boxes.length,
+      }),
+    );
+    return {
+      cache: res.cache,
+      params: res.params,
+      irr: res.irr,
+      computeBindGroup: res.computeBindGroup,
+      key: `octa:${id}:${version}`,
+      stats: {
+        dispatches: 1,
+        workgroups: Math.ceil(probeCount / OCTA_WORKGROUP_PROBES),
+        probes: probeCount,
+        rays: probeCount * rays,
+        cacheBytes: octaGpuCacheBytes(probeCount),
+      },
+    };
+  }
+
   /** SDF volume texture (#415): r16float 3D, cached per field
    *  object, re-uploaded on version bump; dummy 1^3 without SDF. */
   private sdfTexture(sdf: SubmissionSDF | undefined) {
@@ -865,6 +1071,16 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     };
     const clear = scene.clearColor ?? [0.02, 0.04, 0.12, 1];
     const encoder = this.device.createCommandEncoder();
+    // #416: octa compute dispatch before the main pass samples
+    // the cache. One invocation per probe.
+    const octaRes = this.octaBuffers(scene.octa);
+    if (octaRes.stats.dispatches > 0) {
+      const computePass = encoder.beginComputePass();
+      computePass.setPipeline(this.octaPipeline);
+      computePass.setBindGroup(0, octaRes.computeBindGroup);
+      computePass.dispatchWorkgroups(octaRes.stats.workgroups);
+      computePass.end();
+    }
     let shadowTriangles = 0;
     const plan = shadowPlan(scene, true);
     if (plan) {
@@ -1045,7 +1261,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
     for (const mesh of orderedMeshes) {
       const uniforms = packSubmissionUniforms(scene, mesh);
       const mainHash = hashFloats(uniforms);
-      const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|${this.shadowTexGen}|sdf:${sdfKey}`;
+      const bindKey = `${mainHash}|${csmHash}|${pbrHash}|${scene.gi?.version ?? 0}|${this.shadowTexGen}|${octaRes.key}|sdf:${sdfKey}`;
       let bindGroup = this.bindGroupPool.get(bindKey);
       if (!bindGroup) {
         let uniformBuffer = this.uniformPool.get(`main:${mainHash}`);
@@ -1071,6 +1287,9 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             binding: 6,
             resource: { buffer: sharedPbrBuffer },
           },
+          { binding: 11, resource: { buffer: octaRes.cache } },
+          { binding: 12, resource: { buffer: octaRes.params } },
+          { binding: 13, resource: { buffer: octaRes.irr } },
         ]);
         this.bindGroupPool.set(bindKey, bindGroup);
       }
@@ -1232,7 +1451,12 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         triangles += 2;
       }
     }
-    return { encoder, triangles: triangles + shadowTriangles, plan };
+    return {
+      encoder,
+      triangles: triangles + shadowTriangles,
+      plan,
+      octa: octaRes.stats,
+    };
   }
 
   render(scene: SubmissionScene) {
@@ -1300,7 +1524,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
         this.lastError = String(e instanceof Error ? e.message : e);
       }
     }
-    const { encoder, triangles, plan } = this.draw(
+    const { encoder, triangles, plan, octa } = this.draw(
       scene,
       presentTarget ?? this.frameTex,
     );
@@ -1347,6 +1571,7 @@ struct DepthOut { @builtin(position) pos: vec4f, @location(3) uv: vec2f }
             ) * 6
           : 0),
       presented: presentTarget !== null,
+      octa,
     };
   }
 

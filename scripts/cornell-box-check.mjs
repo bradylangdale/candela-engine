@@ -195,8 +195,11 @@ if (!hasFlag('webgpu-presented-only')) {
       fail(`unique colors=${on.uniqueColors} < 200 (banding?)`);
 
     // Leg 2: GI off — tint collapses to direct-only near-neutral.
+    // GI-off skips gi.update(), so grid.version freezes while the
+    // render loop keeps presenting: wait on rendered frames, not
+    // relight version (version wait timed out 90000ms on 660264b).
     await page.click('#gi-toggle');
-    await waitFrames(2);
+    await waitForFrames(page, 2);
     const off = await samplePoints(POINTS);
     record.legs.giOff = off;
     const offRed = Math.abs(off.floorNearRed[0] - off.floorNearRed[1]);
