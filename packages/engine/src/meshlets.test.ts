@@ -25,6 +25,7 @@ import {
   GL_TRIANGLES,
   GL_UNSIGNED_INT,
   GL_UNSIGNED_SHORT,
+  maxTriangleUvDiameter,
   meshletReport,
   pageDrawCounters,
   parsePagedAsset,
@@ -35,7 +36,6 @@ import {
   simplifyMeshlet,
   simplifyMeshletWithAttributes,
   uvDiameterGate,
-  maxTriangleUvDiameter,
   validateDag,
 } from "./meshlets";
 
@@ -1743,11 +1743,15 @@ describe("UV-error gate (#433, issue #428)", () => {
 
   it("attribute-aware simplify passes the gate while still decimating", async () => {
     const { positions, indices, uvs } = seamFixture();
-    const { indices: simplified, error } =
-      await simplifyMeshletWithAttributes(positions, indices, uvs, {
+    const { indices: simplified, error } = await simplifyMeshletWithAttributes(
+      positions,
+      indices,
+      uvs,
+      {
         targetRatio: 0.3,
         targetError: 0.25,
-      });
+      },
+    );
     expect(simplified.length).toBeLessThan(indices.length);
     expect(simplified.length % 3).toBe(0);
     expect(error).toBeLessThanOrEqual(0.25);
