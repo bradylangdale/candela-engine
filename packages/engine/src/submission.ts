@@ -228,11 +228,19 @@ export interface SubmissionScene {
   /**
    * Scene-level tonemap flag (#356): bake the ACES + sRGB tail into
    * the fragment output for modes that do not already carry one
-   * (`lit`, `unlit`, `sh2`, `ibl`, `combined`, `gi`). `pbr` (5) and
-   * `merged` (7) keep their built-in ACES regardless; the flag is
+   * (`lit`, `unlit`, `sh2`, `ibl`, `gi`). `combined` (4), `pbr` (5)
+   * and `merged` (7) keep their built-in ACES regardless; the flag is
    * ignored for them. False when omitted — linear output, as before.
    */
   tonemap?: boolean;
+  /**
+   * Scene exposure (#436): linear multiplier applied pre-ACES in
+   * the modes with a baked filmic tail (`combined`, `pbr`,
+   * `merged`) and in the scene-tonemap tail. 1 when omitted —
+   * exact no-op, so existing scenes/goldens are unchanged.
+   * Packed in the free slot 114 (`shadowParams2.z`).
+   */
+  exposure?: number;
   /** Point light for `lit`/`gi` modes (shadow opt-in, #250). */
   light?: SubmissionLight;
   /** Ambient term for `lit` mode. */
