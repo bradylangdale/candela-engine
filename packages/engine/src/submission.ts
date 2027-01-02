@@ -109,10 +109,16 @@ export interface SubmissionMesh {
 
 /** Per-mesh PBR factors (#46 smoke demo materials). */
 export interface SubmissionMaterial {
-  /** Metalness 0..1. */
-  metalness: number;
-  /** Roughness 0..1. */
-  roughness: number;
+  /**
+   * Metalness 0..1. Default 0 (dielectric, #435) when omitted —
+   * most surfaces are not metal, and the old required field invited
+   * invented values. Note glTF's own metallicFactor default is 1;
+   * glTF loaders pass the factor explicitly, so that spec default
+   * is preserved where it applies.
+   */
+  metalness?: number;
+  /** Roughness 0..1. Default: scene roughness, else 0.9 (rough dielectric). */
+  roughness?: number;
   /** Use per-vertex colour as albedo instead of mesh colour. */
   useFaceColor?: boolean;
   /** Textured material slots (#260). Colour-space: baseColor and

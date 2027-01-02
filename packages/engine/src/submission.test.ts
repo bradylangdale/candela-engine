@@ -647,10 +647,13 @@ describe("unified shading composition (#355)", () => {
   it("merged (7) carries the mode-5 env/fill term in both lanes", () => {
     const wgsl = modeBlock(WGSL, "u.mode > 6.5 && u.mode < 7.5");
     expect(wgsl).toContain("pbr.envRadiance * (1.0 - metal)");
-    expect(wgsl).toContain("(1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0))");
+    // #435: roughness-aware env Fresnel on n.v, not the up-facing fake.
+    expect(wgsl).toContain("fEnv * pbr.envRadiance * (1.0 - rough)");
+    expect(wgsl).not.toContain("0.4 + 0.6 * max(n.y, 0.0)");
     const glsl = modeBlock(GLSL_FRAG, "uMode > 6.5 && uMode < 7.5");
     expect(glsl).toContain("uEnvRadiance * (1.0 - metal)");
-    expect(glsl).toContain("(1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0))");
+    expect(glsl).toContain("fEnv * uEnvRadiance * (1.0 - rough)");
+    expect(glsl).not.toContain("0.4 + 0.6 * max(n.y, 0.0)");
   });
 
   it("combined (4) runs the ACES + sRGB tail in both lanes", () => {
@@ -674,5 +677,46 @@ describe("unified shading composition (#355)", () => {
   it("no mode still claims the deferred env term", () => {
     expect(WGSL).not.toContain("no env/fill");
     expect(GLSL_FRAG).not.toContain("no env/fill");
+  });
+});
+
+describe("sRGB decode + mip sampling + Fresnel specular (#435)", () => {
+  it("GLSL material maps use implicit LOD, never textureLod(...,0)", () => {
+    for (const sampler of [
+      "uBaseColorTex",
+      "uMrTex",
+      "uNormalTex",
+      "uOcclusionTex",
+      "uEmissiveTex",
+    ]) {
+      expect(GLSL_FRAG).not.toContain(`textureLod(${sampler}`);
+      expect(GLSL_FRAG).toContain(`texture(${sampler}`);
+    }
+  });
+
+  it("no fake -Z view half-vector; Schlick Fresnel in both lanes", () => {
+    expect(WGSL).not.toContain("vec3f(0.0, 0.0, -1.0)");
+    expect(GLSL_FRAG).not.toContain("vec3(0.0, 0.0, -1.0)");
+    expect(WGSL).toContain("fn schlickFresnel");
+    expect(GLSL_FRAG).toContain("vec3 schlickFresnel");
+    // Dielectric F0 and (1-metal) diffuse in modes 5 and 7.
+    expect(WGSL).toContain("mix(vec3f(0.04), albedo, metal)");
+    expect(GLSL_FRAG).toContain("mix(vec3(0.04), albedo, metal)");
+    expect(WGSL).not.toContain("* metal;\n        radiance");
+  });
+
+  it("material factor defaults are dielectric/rough and clamp to [0,1]", () => {
+    const bare = packSubmissionUniforms(scene, {
+      ...scene.meshes[0]!,
+      material: {},
+    });
+    expect(bare[88]).toBe(0); // metalness default
+    expect(bare[47]).toBeCloseTo(0.9); // roughness default
+    const over = packSubmissionUniforms(scene, {
+      ...scene.meshes[0]!,
+      material: { metalness: 2, roughness: -1 },
+    });
+    expect(over[88]).toBe(1);
+    expect(over[47]).toBe(0);
   });
 });

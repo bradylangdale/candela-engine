@@ -8,7 +8,11 @@
  * metallicRoughness/normal/occlusion stay linear. `generateMipChain`
  * box-averages the base image so both lanes can upload every level
  * (WebGL2 `generateMipmap` is not used — explicit levels keep the
- * WebGPU and WebGL2 paths identical).
+ * WebGPU and WebGL2 paths identical). For `srgb` sources the average
+ * is taken in linear space and re-encoded per level (#435): the lane
+ * hardware decodes each stored texel before filtering, so averaging
+ * encoded bytes would double-darken every mip (black/white checker:
+ * encoded average 128 decodes to 0.216 linear, true average 0.5).
  */
 
 /** Texture wrap mode for a submission sampler. */
@@ -76,11 +80,29 @@ export function mapGltfSampler(def: {
   };
 }
 
-/** Box-filter downsample of an RGBA8 image by 2x (edges clamp). */
+/** sRGB byte -> linear (IEC 61966-2-1), for mip averaging (#435). */
+export function srgbByteToLinear(b: number): number {
+  const c = b / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+/** Linear -> sRGB byte (IEC 61966-2-1), inverse of srgbByteToLinear. */
+export function linearToSrgbByte(c: number): number {
+  const v = Math.min(1, Math.max(0, c));
+  const e = v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+  return Math.round(e * 255);
+}
+
+/**
+ * Box-filter downsample of an RGBA8 image by 2x (edges clamp).
+ * `srgb` sources average RGB in linear space and re-encode (#435);
+ * alpha is always linear. Linear sources average bytes directly.
+ */
 export function downsample2x(
   data: Uint8Array,
   width: number,
   height: number,
+  srgb = false,
 ): { data: Uint8Array; width: number; height: number } {
   const w = Math.max(1, width >> 1);
   const h = Math.max(1, height >> 1);
@@ -97,16 +119,28 @@ export function downsample2x(
           const sx = Math.min(width - 1, x * 2 + dx);
           const sy = Math.min(height - 1, y * 2 + dy);
           const i = (sy * width + sx) * 4;
-          r += data[i] ?? 0;
-          g += data[i + 1] ?? 0;
-          b += data[i + 2] ?? 0;
+          if (srgb) {
+            r += srgbByteToLinear(data[i] ?? 0);
+            g += srgbByteToLinear(data[i + 1] ?? 0);
+            b += srgbByteToLinear(data[i + 2] ?? 0);
+          } else {
+            r += data[i] ?? 0;
+            g += data[i + 1] ?? 0;
+            b += data[i + 2] ?? 0;
+          }
           a += data[i + 3] ?? 0;
           n++;
         }
       const o = (y * w + x) * 4;
-      out[o] = Math.round(r / n);
-      out[o + 1] = Math.round(g / n);
-      out[o + 2] = Math.round(b / n);
+      if (srgb) {
+        out[o] = linearToSrgbByte(r / n);
+        out[o + 1] = linearToSrgbByte(g / n);
+        out[o + 2] = linearToSrgbByte(b / n);
+      } else {
+        out[o] = Math.round(r / n);
+        out[o + 1] = Math.round(g / n);
+        out[o + 2] = Math.round(b / n);
+      }
       out[o + 3] = Math.round(a / n);
     }
   return { data: out, width: w, height: h };
@@ -124,7 +158,7 @@ export function generateMipChain(
   ];
   let cur = { data: tex.data, width: tex.width, height: tex.height };
   while (cur.width > 1 || cur.height > 1) {
-    cur = downsample2x(cur.data, cur.width, cur.height);
+    cur = downsample2x(cur.data, cur.width, cur.height, tex.srgb ?? false);
     levels.push(cur);
   }
   return levels;
