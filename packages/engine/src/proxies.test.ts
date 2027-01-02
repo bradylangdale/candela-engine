@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { createGIProbeGrid } from "./gi";
 import {
+  deriveSponzaRig,
+  measuredBoundsFromPrimitives,
   proxyContains,
   proxyCoverageReport,
   proxyDebugGeometry,
   proxyUnionBounds,
+  SPONZA_GTAO_RADIUS,
+  SPONZA_MEASURED_BOUNDS,
   SPONZA_PROXIES,
   SPONZA_SCENE_BOUNDS,
   toGIBoxes,
@@ -123,5 +127,128 @@ describe("Sponza proxy set (#264) — one set, two consumers", () => {
     const refreshed = grid.refreshCapture(toGIBoxes(SPONZA_PROXIES));
     expect(refreshed.probeCount).toBe(48);
     expect(refreshed.captureMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("Sponza rig derivation (#434) — measured bounds, legacy control", () => {
+  it("measuredBoundsFromPrimitives excludes zero-thickness swatch strips", () => {
+    const bounds = measuredBoundsFromPrimitives([
+      { min: [-16.246, -1.131, -9.402], max: [20.001, 18.757, 10.395] },
+      // Flat master_material-style strip past the building.
+      { min: [-15.8, 0, 13.36], max: [17.39, 0, 14.36] },
+    ]);
+    expect(bounds.max[2]).toBeCloseTo(10.395, 6);
+    expect(() =>
+      measuredBoundsFromPrimitives([{ min: [0, 0, 0], max: [1, 0, 1] }]),
+    ).toThrow(RangeError);
+  });
+
+  it("measured rig fits the real hall: grid height, CSM, GTAO, sun", () => {
+    const rig = deriveSponzaRig(SPONZA_MEASURED_BOUNDS);
+    expect(rig.mode).toBe("measured");
+    // Interior hall ~23 x 15.7 x 12.3 m, not the authored 20x6x16.
+    expect(
+      rig.interiorBounds.max[1] - rig.interiorBounds.min[1],
+    ).toBeGreaterThan(14);
+    expect(rig.interiorBounds.min[1]).toBeCloseTo(0, 1);
+    // Probes reach the upper hall (legacy stopped at y=4.5).
+    const topProbe =
+      rig.grid.origin[1] + rig.grid.spacing[1] * (rig.grid.dims[1] - 1);
+    expect(topProbe).toBeGreaterThan(13);
+    expect(rig.grid.dims[1]).toBeGreaterThanOrEqual(9);
+    expect(rig.grid.probeCount).toBe(
+      rig.grid.dims[0] * rig.grid.dims[1] * rig.grid.dims[2],
+    );
+    // No probe origin inside the floor/wall proxies.
+    expect(rig.grid.origin[1]).toBeGreaterThan(rig.interiorBounds.min[1]);
+    // CSM covers the interior diagonal and targets its centre.
+    const size = rig.interiorBounds.max.map(
+      (v, i) => v - rig.interiorBounds.min[i]!,
+    );
+    expect(rig.csmHalfExtent).toBeCloseTo(Math.hypot(...size) / 2, 6);
+    expect(rig.csmHalfExtent).toBeGreaterThan(12);
+    expect(rig.csmTarget[1]).toBeGreaterThan(6);
+    expect(rig.csmFar).toBeGreaterThan(rig.csmHalfExtent * 2);
+    // Sun direction is the asset SUN node's: steep, from -x.
+    expect(Math.hypot(...rig.sunDir)).toBeCloseTo(1, 3);
+    expect(rig.sunDir[1]).toBeGreaterThan(0.8);
+    expect(rig.sunDir[0]).toBeLessThan(-0.5);
+    expect(rig.keyPosition[1]).toBeGreaterThan(rig.interiorBounds.max[1]);
+    // GTAO at Sponza indirect scale.
+    expect(rig.gtaoRadius).toBe(SPONZA_GTAO_RADIUS);
+    expect(rig.gtaoRadius).toBeGreaterThanOrEqual(2);
+    expect(rig.gtaoRadius).toBeLessThanOrEqual(3);
+    // Proxies: envelope + two arcade rows, skylight open at centre,
+    // arcade gaps open below the arch bands, piers solid.
+    expect(rig.proxies.length).toBeGreaterThan(SPONZA_PROXIES.length);
+    const cz = (rig.interiorBounds.min[2] + rig.interiorBounds.max[2]) / 2;
+    expect(
+      proxyContains(rig.proxies, [0, rig.interiorBounds.max[1] + 0.1, cz]),
+    ).toBe(false);
+    expect(
+      proxyContains(rig.proxies, [
+        0,
+        rig.interiorBounds.max[1] + 0.1,
+        rig.interiorBounds.max[2] - 0.5,
+      ]),
+    ).toBe(true);
+    const rowZ = cz + size[2]! / 4;
+    expect(proxyContains(rig.proxies, [-6, 2, rowZ])).toBe(false);
+    const pier = rig.proxies.find((b) => b.name === "pier-north-3")!;
+    expect(
+      proxyContains(rig.proxies, [
+        (pier.min[0] + pier.max[0]) / 2,
+        2,
+        (pier.min[2] + pier.max[2]) / 2,
+      ]),
+    ).toBe(true);
+    // Proxy union tracks the interior, not the authored hall.
+    const u = proxyUnionBounds(rig.proxies);
+    expect(u.max[1]).toBeGreaterThan(15);
+    expect(u.min[0]).toBeLessThan(-11);
+  });
+
+  it("legacy mode reproduces the pre-#434 constants exactly (negative control)", () => {
+    const rig = deriveSponzaRig(SPONZA_MEASURED_BOUNDS, "legacy");
+    expect(rig.mode).toBe("legacy");
+    expect(rig.grid).toEqual({
+      origin: [-10, 0, -8],
+      spacing: [1.5, 1.5, 1.5],
+      dims: [14, 4, 11],
+      probeCount: 616,
+    });
+    expect(rig.proxies).toBe(SPONZA_PROXIES);
+    expect(rig.keyPosition).toEqual([-14, 12, -14]);
+    expect(rig.csmTarget).toEqual([0, 2, 0]);
+    expect(rig.csmHalfExtent).toBe(12);
+    expect(rig.csmFar).toBe(30);
+    expect(rig.gtaoRadius).toBe(0.6);
+    expect(rig.lightPosition).toEqual([0, 3.2, 0]);
+    // And it differs from measured where the hallway was wrong.
+    const measured = deriveSponzaRig(SPONZA_MEASURED_BOUNDS);
+    expect(measured.grid.dims).not.toEqual(rig.grid.dims);
+    expect(measured.csmHalfExtent).not.toBe(rig.csmHalfExtent);
+    expect(measured.gtaoRadius).not.toBe(rig.gtaoRadius);
+  });
+
+  it("rig scales with the measured bounds (fractions, not metres)", () => {
+    const doubled = deriveSponzaRig({
+      min: SPONZA_MEASURED_BOUNDS.min.map((v) => v * 2) as [
+        number,
+        number,
+        number,
+      ],
+      max: SPONZA_MEASURED_BOUNDS.max.map((v) => v * 2) as [
+        number,
+        number,
+        number,
+      ],
+    });
+    const base = deriveSponzaRig(SPONZA_MEASURED_BOUNDS);
+    expect(doubled.csmHalfExtent).toBeCloseTo(base.csmHalfExtent * 2, 6);
+    expect(doubled.grid.dims).toEqual(base.grid.dims);
+    expect(() => deriveSponzaRig({ min: [0, 0, 0], max: [0, 1, 1] })).toThrow(
+      RangeError,
+    );
   });
 });

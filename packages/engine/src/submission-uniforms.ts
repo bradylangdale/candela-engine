@@ -48,7 +48,8 @@ function modeOf(scene: SubmissionScene): number {
  * 2 BLEND), 105 `alphaCutoff`, 106 `receiveShadow` (#250; was
  * pad), 107 `tonemap` (#356 scene-level flag; was pad), 108-111
  * `shadowParams` (enabled, bias, normalBias, texel), 112-115
- * `shadowParams2` (near, far, -, -).
+ * `shadowParams2` (near, far, exposure, -) — slot 114 is
+ * `scene.exposure` (#436, default 1).
  * Shadow rows append after the #260/#261 tail so texture/alpha
  * offsets never move. */
 export const SUBMISSION_UNIFORM_FLOATS =
@@ -236,6 +237,7 @@ export function packSubmissionUniforms(
   // the shader's enabled check keeps unshadowed scenes exact.
   u[106] = mesh.receiveShadow === false ? 0 : 1;
   u[107] = scene.tonemap ? 1 : 0; // #356 scene-level tonemap flag
+  u[114] = scene.exposure ?? 1; // #436 exposure (shadowParams2.z)
   const shadow = resolvePointShadow(scene);
   if (shadow) {
     u[108] = 1; // enabled
