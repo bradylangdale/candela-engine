@@ -10389,9 +10389,16 @@ export function partitionMeshlets(positions, groups, options = {}) {
                 }
                 let bestScore = -Infinity;
                 for (const cand of candidates) {
+                    // Early-exit: once the running min drops to/below the best
+                    // score found, this candidate cannot beat it — further
+                    // normals only lower the min. Winner selection unchanged
+                    // (first candidate strictly above bestScore wins).
                     let score = Infinity;
-                    for (const nrm of normals)
+                    for (const nrm of normals) {
                         score = Math.min(score, nrm[0] * cand[0] + nrm[1] * cand[1] + nrm[2] * cand[2]);
+                        if (score <= bestScore)
+                            break;
+                    }
                     if (score > bestScore) {
                         bestScore = score;
                         coneAxis = cand;
@@ -10437,40 +10444,93 @@ export function buildDag(meshlets) {
         byMaterial.set(leaf.materialId, list);
     }
     let counter = 0;
+    // Insertion-order seq for deterministic tie-breaks in the windowed
+    // pairing (leaves first, in meshlet order; a merged node inherits
+    // the smaller of its children's seqs).
+    const seqOf = new Map();
+    leaves.forEach((leaf, i) => seqOf.set(leaf.id, i));
+    const makeParent = (a, b) => {
+        const bounds = unionAabb(a.bounds, b.bounds);
+        const sphere = sphereFromAabb(bounds);
+        const parent = {
+            id: `d${a.materialId}#${counter++}`,
+            materialId: a.materialId,
+            children: [a.id, b.id],
+            meshletId: null,
+            bounds,
+            sphere,
+            error: sphere.radius,
+        };
+        seqOf.set(parent.id, Math.min(seqOf.get(a.id), seqOf.get(b.id)));
+        return parent;
+    };
+    // Small pools: exact closest-pair, one merge per round (unchanged).
+    // Large pools: the exact scan is O(n³) in pool size — 3.6k Sponza
+    // meshlets took minutes on CI. Batch passes instead: sort by
+    // sphere-center x, pair each unused node with its closest among
+    // the next WINDOW_K neighbours in that order, merge disjoint
+    // pairs once per pass. Pairing only shapes the tree; parent error
+    // stays the union sphere radius, so monotone error is preserved.
+    const EXACT_POOL_MAX = 48;
+    const WINDOW_K = 8;
     for (const [materialId, pool] of byMaterial) {
-        let current = pool;
-        while (current.length > 1) {
-            // Closest pair by centre distance (deterministic tie-break:
-            // earlier node in the pool first).
-            let bi = 0;
-            let bj = 1;
-            let best = Infinity;
-            for (let i = 0; i < current.length; i++) {
-                for (let j = i + 1; j < current.length; j++) {
-                    const a = current[i].sphere.center;
-                    const b = current[j].sphere.center;
-                    const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-                    if (d < best) {
-                        best = d;
-                        bi = i;
-                        bj = j;
+        let current = [...pool];
+        if (current.length <= EXACT_POOL_MAX) {
+            while (current.length > 1) {
+                // Closest pair by centre distance (deterministic tie-break:
+                // earlier node in the pool first).
+                let bi = 0, bj = 1, best = Infinity;
+                for (let i = 0; i < current.length; i++) {
+                    for (let j = i + 1; j < current.length; j++) {
+                        const a = current[i].sphere.center;
+                        const b = current[j].sphere.center;
+                        const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+                        if (d < best) {
+                            best = d;
+                            bi = i;
+                            bj = j;
+                        }
                     }
                 }
+                const parent = makeParent(current[bi], current[bj]);
+                nodes.push(parent);
+                current = current.filter((_, k) => k !== bi && k !== bj);
+                current.push(parent);
             }
-            const bounds = unionAabb(current[bi].bounds, current[bj].bounds);
-            const sphere = sphereFromAabb(bounds);
-            const parent = {
-                id: `d${materialId}#${counter++}`,
-                materialId,
-                children: [current[bi].id, current[bj].id],
-                meshletId: null,
-                bounds,
-                sphere,
-                error: sphere.radius,
-            };
-            nodes.push(parent);
-            current = current.filter((_, k) => k !== bi && k !== bj);
-            current.push(parent);
+        }
+        else {
+            while (current.length > 1) {
+                const sorted = [...current].sort((a, b) => a.sphere.center[0] - b.sphere.center[0] || seqOf.get(a.id) - seqOf.get(b.id));
+                const used = new Set();
+                const next = [];
+                for (let i = 0; i < sorted.length; i++) {
+                    const node = sorted[i];
+                    if (used.has(node.id))
+                        continue;
+                    let partner;
+                    let partnerD = Infinity;
+                    for (let k = i + 1; k < Math.min(sorted.length, i + 1 + WINDOW_K); k++) {
+                        const cand = sorted[k];
+                        if (used.has(cand.id))
+                            continue;
+                        const d = Math.hypot(node.sphere.center[0] - cand.sphere.center[0], node.sphere.center[1] - cand.sphere.center[1], node.sphere.center[2] - cand.sphere.center[2]);
+                        if (d < partnerD || (d === partnerD && partner && seqOf.get(cand.id) < seqOf.get(partner.id))) {
+                            partnerD = d;
+                            partner = cand;
+                        }
+                    }
+                    if (!partner) {
+                        next.push(node);
+                        continue;
+                    }
+                    used.add(node.id);
+                    used.add(partner.id);
+                    const parent = makeParent(node, partner);
+                    nodes.push(parent);
+                    next.push(parent);
+                }
+                current = next;
+            }
         }
     }
     return [...leaves, ...nodes];
@@ -11436,17 +11496,22 @@ export async function buildDagSimplified(positions, groups, meshlets, options = 
     // node's children always precede it — track computed errors to clamp
     // against already-replaced child errors, not the sphere proxy.
     const computed = new Map();
-    // Leaf meshlet ids under a node, in deterministic order.
-    const leafMeshlets = (node) => {
-        if (node.children.length === 0) {
-            const m = node.meshletId ? meshletById.get(node.meshletId) : undefined;
-            return m ? [m] : [];
-        }
+    // Merged source indices per node, built bottom-up from children
+    // (buildDag returns leaves first, then internal nodes in creation
+    // order, so every child precedes its parent). Concatenating a
+    // child's merged range — or a leaf's own group slice — in
+    // node.children order yields exactly the leaf-expansion order the
+    // previous per-node leaf walk produced, without re-walking the
+    // whole subtree per node.
+    const mergedById = new Map();
+    const leafMerged = (leaf) => {
+        const g = groupByMaterial.get(leaf.materialId);
+        if (!g)
+            throw new Error(`buildDagSimplified: group missing for ${leaf.id}`);
         const out = [];
-        for (const childId of node.children) {
-            const child = byId.get(childId);
-            if (child)
-                out.push(...leafMeshlets(child));
+        for (let t = 0; t < leaf.triCount; t++) {
+            const base = (leaf.triStart + t) * 3;
+            out.push(g.indices[base], g.indices[base + 1], g.indices[base + 2]);
         }
         return out;
     };
@@ -11458,20 +11523,40 @@ export async function buildDagSimplified(positions, groups, meshlets, options = 
             out.push(node);
             continue;
         }
-        const leaves = leafMeshlets(node);
         const group = groupByMaterial.get(node.materialId);
-        if (!group || leaves.length === 0) {
+        const merged = [];
+        let usable = !!group;
+        for (const childId of node.children) {
+            const child = byId.get(childId);
+            if (!child) {
+                usable = false;
+                continue;
+            }
+            if (child.children.length === 0) {
+                const leaf = child.meshletId ? meshletById.get(child.meshletId) : undefined;
+                if (!leaf) {
+                    usable = false;
+                    continue;
+                }
+                for (const idx of leafMerged(leaf))
+                    merged.push(idx);
+            }
+            else {
+                const childMerged = mergedById.get(childId);
+                if (!childMerged) {
+                    usable = false;
+                    continue;
+                }
+                for (const idx of childMerged)
+                    merged.push(idx);
+            }
+        }
+        if (!usable || merged.length === 0) {
             computed.set(node.id, node.error);
             out.push(node);
             continue;
         }
-        const merged = [];
-        for (const leaf of leaves) {
-            for (let t = 0; t < leaf.triCount; t++) {
-                const base = (leaf.triStart + t) * 3;
-                merged.push(group.indices[base], group.indices[base + 1], group.indices[base + 2]);
-            }
-        }
+        mergedById.set(node.id, merged);
         const { indices: simplified, error } = await simplifyMeshlet(positions, merged, options);
         const maxChildError = Math.max(0, ...node.children.map((id) => computed.get(id) ?? 0));
         const replaced = Math.max(error, maxChildError);
