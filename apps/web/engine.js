@@ -6817,6 +6817,21 @@ export async function createEngineRenderer(canvas, options = {}) {
  * fails with an explicit reason. Moved from the M1 demo page into
  * the engine (#204) — demos must not hand-roll lane code.
  */
+/**
+ * WebGL2 availability probe (#418): throwaway canvas feature-detect
+ * moved into the engine so demos don't hand-roll lane code (#204 gate).
+ */
+export function probeWebGL2() {
+    try {
+        const probe = document.createElement("canvas");
+        return probe.getContext("webgl2")
+            ? { present: true }
+            : { present: false, reason: "getContext('webgl2') returned null" };
+    }
+    catch {
+        return { present: false, reason: "getContext('webgl2') threw" };
+    }
+}
 export async function probeWebGPU() {
     const navigator = globalThis.navigator;
     const GPUBufferUsage = globalThis.GPUBufferUsage;

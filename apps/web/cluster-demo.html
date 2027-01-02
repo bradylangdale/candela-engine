@@ -51,7 +51,7 @@ buffers is the next increment. <span id="tier">WebGL2 tier: probing…</span></p
 <pre id="out"></pre>
 </main>
 <script type="module">
-import { DEFAULT_CLUSTER_GRID, assignLights, executeClusterAssignment, manyLightScene } from './engine.js';
+import { DEFAULT_CLUSTER_GRID, assignLights, executeClusterAssignment, manyLightScene, probeWebGL2 } from './engine.js';
 
 const W = 480, H = 270;
 const GX = DEFAULT_CLUSTER_GRID.clusterX, GY = DEFAULT_CLUSTER_GRID.clusterY;
@@ -104,11 +104,7 @@ const on = render(true);
 const ref = assignLights(lights, grid);
 // WebGL2 tier leg: probe a throwaway canvas — the label states the
 // lane and the per-cluster cap; no fragment-shader claim.
-let webgl2Available = false;
-try {
-  const probe = document.createElement('canvas');
-  webgl2Available = !!probe.getContext('webgl2');
-} catch { webgl2Available = false; }
+const webgl2Available = probeWebGL2().present;
 const tier = webgl2Available ? 'webgl2' : 'no-webgl2';
 document.getElementById('tier').textContent =
   `WebGL2 tier: ${tier} — CPU dispatch executor, capped at ${grid.maxLightsPerCluster} lights/cluster (no fragment-shader consumption yet).`;
