@@ -47,7 +47,7 @@ label{display:flex;gap:.4rem;align-items:center}
 @media (max-width:700px){#controls{flex-direction:column;align-items:flex-start}}
 </style>
 <script type="module">
-import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS, deriveSponzaRig, measuredBoundsFromPrimitives, clusterToggleProof, detectWebGL2MultiDraw, frustumFromMatrix, transformPoint, transformDirection } from './engine.js';
+import { createEngineRenderer, multiply, perspective, lookAt, ortho, invert, GTAO_DIRECTIONS, GTAO_BIAS, GTAO_INTENSITY, translation, scale, cubeGeometry, createGIProbeGrid, importGltfScene, SPONZA_PROXIES, toGIBoxes, proxyDebugGeometry, proxyCoverageReport, modelMatrixQuat, mapGltfSampler, DEFAULT_SAMPLER, SPONZA_SCENE_BOUNDS, deriveSponzaRig, measuredBoundsFromPrimitives, clusterToggleProof, detectWebGL2MultiDraw, frustumFromMatrix, transformPoint, transformDirection, uvDiameterGate } from './engine.js';
 import { PhysicsWorld } from './physics.js';
 
 const out = document.querySelector('#out');
@@ -318,7 +318,7 @@ async function main() {
                          lookAt(eye0, target0, [0, 1, 0]));
     const proof = await clusterToggleProof(positions, [...groupByMaterial.values()],
       frustumFromMatrix(vp0),
-      { cameraPosition: eye0, fovY: Math.PI / 3, viewportHeight: canvas.height, errorThresholdPx: 2, multiDraw: multiDrawAvailable });
+      { cameraPosition: eye0, fovY: Math.PI / 3, viewportHeight: canvas.height, errorThresholdPx: 2, multiDraw: multiDrawAvailable, uvs: worldUvs, simplify: { targetRatio: 0.9, targetError: 0.1, uvWeight: 100 } });
     // Store scene inputs for camera-move re-cuts (#404 leg 2).
     clusterSceneInputs = { positions, worldNormals, worldUvs, worldTangents, groups: [...groupByMaterial.values()], materialPrim };
     renderClusterCounters(proof, document.querySelector('#clusterToggle').checked);
@@ -357,7 +357,12 @@ async function main() {
       cutDrawn += list.indices.length / 3;
     }
     clusterCutMeshes = cutMeshes;
-    window.__sponzaClusterCut = { meshes: cutMeshes.length, drawnTriangles: cutDrawn, sourceTriangles: cutProof.sourceTriangles, onDrawn: cutProof.onDrawn, tangentsPerVertex: worldTangents.length / Math.max(positions.length, 1), cutMeshesWithTangents: cutMeshes.filter((m) => m.geometry.tangents?.length === positions.length * 4).length, uvPerVertex: worldUvs.length / Math.max(positions.length, 1), cutMeshesWithUvs: cutMeshes.filter((m) => m.geometry.uvs?.length === positions.length * 2).length };
+    // #433 negative control: a seam-crossing simplified triangle (vertex 3
+    // sits 10 UV units from vertex 0) must fail the same gate the real
+    // cut passes — proves the gate can fail on this path, not just pass.
+    const uvGateControl = uvDiameterGate([0, 1, 2], [0, 1, 3],
+      [0, 0, 1, 0, 0, 1, 10, 0]);
+    window.__sponzaClusterCut = { meshes: cutMeshes.length, drawnTriangles: cutDrawn, sourceTriangles: cutProof.sourceTriangles, onDrawn: cutProof.onDrawn, tangentsPerVertex: worldTangents.length / Math.max(positions.length, 1), cutMeshesWithTangents: cutMeshes.filter((m) => m.geometry.tangents?.length === positions.length * 4).length, uvPerVertex: worldUvs.length / Math.max(positions.length, 1), cutMeshesWithUvs: cutMeshes.filter((m) => m.geometry.uvs?.length === positions.length * 2).length, uvGate: cutProof.uvGate ?? null, uvGateControl };
     log(`CLUSTER_SUBMISSION: ${JSON.stringify(window.__sponzaClusterCut)}`);
     };
     await applyClusterCut(proof);
@@ -469,7 +474,7 @@ async function main() {
         const vp = multiply(perspective(Math.PI / 3, canvas.width / canvas.height, 0.1, 200), lookAt(eye, target, [0, 1, 0]));
         const proof = await clusterToggleProof(clusterSceneInputs.positions, clusterSceneInputs.groups,
           frustumFromMatrix(vp),
-          { cameraPosition: eye, fovY: Math.PI / 3, viewportHeight: canvas.height, errorThresholdPx: 2, multiDraw: multiDrawAvailable });
+          { cameraPosition: eye, fovY: Math.PI / 3, viewportHeight: canvas.height, errorThresholdPx: 2, multiDraw: multiDrawAvailable, uvs: clusterSceneInputs.worldUvs, simplify: { targetRatio: 0.9, targetError: 0.1, uvWeight: 100 } });
         await applyClusterCut(proof);
         renderClusterCounters(proof, document.querySelector('#clusterToggle').checked);
       } catch (e) { log('cluster re-cut failed (keeping previous cut):', String(e?.message ?? e)); }

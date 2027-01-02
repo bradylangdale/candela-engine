@@ -1760,6 +1760,33 @@ describe("UV-error gate (#433, issue #428)", () => {
     expect(gate.simplifiedMax).toBeLessThanOrEqual(gate.sourceMax * 1.05);
   });
 
+  it("proof gates the real cut with uvs (attribute-aware pass, all materials)", async () => {
+    const { positions, indices, uvs } = seamFixture();
+    const fovY = Math.PI / 3;
+    const view = mat4Translation([0, 0, -10]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    const proof = await clusterToggleProof(
+      positions,
+      [{ materialId: "seam", indices }],
+      frustumFromMatrix(mat4Multiply(proj, view)),
+      {
+        cameraPosition: [0, 0, 10],
+        fovY,
+        viewportHeight: 480,
+        errorThresholdPx: 1e9,
+        maxTriangles: 4,
+        simplify: { targetRatio: 0.3, targetError: 0.25 },
+        uvs,
+      },
+    );
+    expect(proof.uvGate).toBeDefined();
+    expect(proof.uvGate!.pass).toBe(true);
+    expect(proof.uvGate!.materials).toBe(proof.onIndexLists.length);
+    expect(proof.uvGate!.simplifiedMax).toBeLessThanOrEqual(
+      proof.uvGate!.sourceMax * 1.05,
+    );
+  });
+
   it("validates uv input, ratio, and error", async () => {
     const { positions, indices, uvs } = seamFixture();
     await expect(

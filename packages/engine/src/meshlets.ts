@@ -1801,6 +1801,10 @@ export async function buildDagSimplified(
   groups: readonly TriangleGroup[],
   meshlets: readonly Meshlet[],
   options: SimplifyOptions = {},
+  /** Flat `[u0, v0, ...]` per position; when given, internal nodes
+   *  simplify attribute-aware (`simplifyMeshletWithAttributes`) so the
+   *  UV-error gate sees the same pass the cut draws (#433). */
+  uvs?: readonly number[],
 ): Promise<DagNode[]> {
   const nodes = buildDag(meshlets);
   const groupByMaterial = new Map<string, TriangleGroup>();
@@ -1855,11 +1859,10 @@ export async function buildDagSimplified(
         );
       }
     }
-    const { indices: simplified, error } = await simplifyMeshlet(
-      positions,
-      merged,
-      options,
-    );
+    const { indices: simplified, error } =
+      uvs === undefined
+        ? await simplifyMeshlet(positions, merged, options)
+        : await simplifyMeshletWithAttributes(positions, merged, uvs, options);
     const maxChildError = Math.max(
       0,
       ...node.children.map((id) => computed.get(id) ?? 0),
@@ -1961,6 +1964,17 @@ export interface ClusterToggleProof {
   offPageCounters: PageDrawCounters;
   /** Per-material drawable index lists for the on cut, indices into the caller's `positions`. */
   onIndexLists: CutIndexList[];
+  /** UV-error gate over every `onIndexList` vs its source group
+   *  (#433); set only when `uvs` was supplied. `pass` requires every
+   *  material's simplified UV diameter ≤ 1.05 × its source worst. */
+  uvGate?: {
+    pass: boolean;
+    sourceMax: number;
+    simplifiedMax: number;
+    materials: number;
+    /** Material with the largest simplified/source UV-diameter ratio. */
+    worst?: { materialId: string; sourceMax: number; simplifiedMax: number };
+  };
 }
 
 /**
@@ -1981,6 +1995,9 @@ export async function clusterToggleProof(
     multiDraw?: boolean;
     /** Page size for the streaming page counters (default 32). */
     maxMeshletsPerPage?: number;
+    /** Flat `[u0, v0, ...]` per position: enables the attribute-aware
+     *  simplify pass and the proof's `uvGate` (#433). */
+    uvs?: readonly number[];
   },
 ): Promise<ClusterToggleProof> {
   const meshlets = partitionMeshlets(
@@ -2003,6 +2020,7 @@ export async function clusterToggleProof(
     groups,
     meshlets,
     options.simplify ?? { targetRatio: 0.5, targetError: 0.25 },
+    options.uvs,
   );
   const leafNodes = nodes.filter((n) => n.children.length === 0);
   const offPlan = planDrawBatches(nodes, leafNodes, meshlets);
@@ -2016,6 +2034,35 @@ export async function clusterToggleProof(
     );
   const sourceTriangles = onPlan.sourceTriangles;
   const drawnDrop = sourceTriangles - onWebgl2.drawnTriangles;
+  const onIndexLists = cutIndexLists(nodes, cut, meshlets, groups);
+  let uvGate: ClusterToggleProof["uvGate"];
+  if (options.uvs !== undefined) {
+    let pass = true;
+    let sourceMax = 0;
+    let simplifiedMax = 0;
+    let worstRatio = 0;
+    let worst: { materialId: string; sourceMax: number; simplifiedMax: number } | undefined;
+    for (const list of onIndexLists) {
+      const source = groups.find((g) => g.materialId === list.materialId);
+      if (!source) continue;
+      const gate = uvDiameterGate(source.indices, list.indices, options.uvs);
+      pass &&= gate.pass;
+      sourceMax = Math.max(sourceMax, gate.sourceMax);
+      simplifiedMax = Math.max(simplifiedMax, gate.simplifiedMax);
+      const ratio = gate.sourceMax > 0 ? gate.simplifiedMax / gate.sourceMax : 0;
+      if (ratio > worstRatio) {
+        worstRatio = ratio;
+        worst = { materialId: list.materialId, sourceMax: gate.sourceMax, simplifiedMax: gate.simplifiedMax };
+      }
+    }
+    uvGate = {
+      pass,
+      sourceMax,
+      simplifiedMax,
+      materials: onIndexLists.length,
+      ...(worst === undefined ? {} : { worst }),
+    };
+  }
   return {
     sourceTriangles,
     leafCount: meshlets.length,
@@ -2039,7 +2086,8 @@ export async function clusterToggleProof(
       meshlets.map((m) => m.id),
       options.maxMeshletsPerPage,
     ),
-    onIndexLists: cutIndexLists(nodes, cut, meshlets, groups),
+    onIndexLists,
+    ...(uvGate === undefined ? {} : { uvGate }),
   };
 }
 

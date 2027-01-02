@@ -11190,7 +11190,11 @@ export function uvDiameterGate(sourceIndices, simplifiedIndices, uvs, tolerance 
  * Leaves keep error 0. Returns a new node array; `buildDag` output is
  * untouched.
  */
-export async function buildDagSimplified(positions, groups, meshlets, options = {}) {
+export async function buildDagSimplified(positions, groups, meshlets, options = {}, 
+/** Flat `[u0, v0, ...]` per position; when given, internal nodes
+ *  simplify attribute-aware (`simplifyMeshletWithAttributes`) so the
+ *  UV-error gate sees the same pass the cut draws (#433). */
+uvs) {
     const nodes = buildDag(meshlets);
     const groupByMaterial = new Map();
     for (const g of groups) {
@@ -11239,7 +11243,9 @@ export async function buildDagSimplified(positions, groups, meshlets, options = 
                 merged.push(group.indices[base], group.indices[base + 1], group.indices[base + 2]);
             }
         }
-        const { indices: simplified, error } = await simplifyMeshlet(positions, merged, options);
+        const { indices: simplified, error } = uvs === undefined
+            ? await simplifyMeshlet(positions, merged, options)
+            : await simplifyMeshletWithAttributes(positions, merged, uvs, options);
         const maxChildError = Math.max(0, ...node.children.map((id) => computed.get(id) ?? 0));
         const replaced = Math.max(error, maxChildError);
         computed.set(node.id, replaced);
@@ -11303,7 +11309,7 @@ export async function clusterToggleProof(positions, groups, frustum, options) {
     // source. A 0.25 world-unit bound gives real simplified ranges on the
     // staged Sponza (drawn 225,165 vs source 459,697, max emitted error
     // 0.063 px at the check camera) while staying well under the 2 px gate.
-    const nodes = await buildDagSimplified(positions, groups, meshlets, options.simplify ?? { targetRatio: 0.5, targetError: 0.25 });
+    const nodes = await buildDagSimplified(positions, groups, meshlets, options.simplify ?? { targetRatio: 0.5, targetError: 0.25 }, options.uvs);
     const leafNodes = nodes.filter((n) => n.children.length === 0);
     const offPlan = planDrawBatches(nodes, leafNodes, meshlets);
     const cut = selectCut(nodes, frustum, options);
@@ -11314,6 +11320,36 @@ export async function clusterToggleProof(positions, groups, frustum, options) {
         throw new Error(`clusterToggleProof: lane drawn mismatch ${onWebgl2.drawnTriangles} vs ${onWebgpu.drawnTriangles}`);
     const sourceTriangles = onPlan.sourceTriangles;
     const drawnDrop = sourceTriangles - onWebgl2.drawnTriangles;
+    const onIndexLists = cutIndexLists(nodes, cut, meshlets, groups);
+    let uvGate;
+    if (options.uvs !== undefined) {
+        let pass = true;
+        let sourceMax = 0;
+        let simplifiedMax = 0;
+        let worstRatio = 0;
+        let worst;
+        for (const list of onIndexLists) {
+            const source = groups.find((g) => g.materialId === list.materialId);
+            if (!source)
+                continue;
+            const gate = uvDiameterGate(source.indices, list.indices, options.uvs);
+            pass &&= gate.pass;
+            sourceMax = Math.max(sourceMax, gate.sourceMax);
+            simplifiedMax = Math.max(simplifiedMax, gate.simplifiedMax);
+            const ratio = gate.sourceMax > 0 ? gate.simplifiedMax / gate.sourceMax : 0;
+            if (ratio > worstRatio) {
+                worstRatio = ratio;
+                worst = { materialId: list.materialId, sourceMax: gate.sourceMax, simplifiedMax: gate.simplifiedMax };
+            }
+        }
+        uvGate = {
+            pass,
+            sourceMax,
+            simplifiedMax,
+            materials: onIndexLists.length,
+            ...(worst === undefined ? {} : { worst }),
+        };
+    }
     return {
         sourceTriangles,
         leafCount: meshlets.length,
@@ -11329,7 +11365,8 @@ export async function clusterToggleProof(positions, groups, frustum, options) {
         coveredLeafCount: onPlan.coveredLeafCount,
         onPageCounters: pageDrawCounters(meshlets, onPlan.batches.flatMap((b) => b.meshletIds), options.maxMeshletsPerPage),
         offPageCounters: pageDrawCounters(meshlets, meshlets.map((m) => m.id), options.maxMeshletsPerPage),
-        onIndexLists: cutIndexLists(nodes, cut, meshlets, groups),
+        onIndexLists,
+        ...(uvGate === undefined ? {} : { uvGate }),
     };
 }
 /**

@@ -13,8 +13,10 @@
 //   node scripts/sponza-cluster-crack-check.mjs [--profile webgl2|webgpu-vulkan]
 //       [--out crack.json] [--evidence evidence/sponza-cluster-crack]
 //   Exit 0 iff both views diff below the gate, the control holds, the
-//   camera-move re-cut changed the drawn count, and the cut carries
-//   vec4 tangents + uv per vertex on every cut mesh (#428/#433).
+//   camera-move re-cut changed the drawn count, the cut carries
+//   vec4 tangents + uv per vertex on every cut mesh (#428/#433), and
+//   the cut's uvDiameterGate passes on every material with a failing
+//   negative control (#433).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -147,12 +149,20 @@ try {
   // #428/#433: the cut must carry vec4 tangents and uv per vertex —
   // every cut mesh, not just the first — so normal mapping on the cut
   // path uses real TBN and UVs survive the cut (previously published
-  // in __sponzaClusterCut but asserted by no check).
+  // in __sponzaClusterCut but asserted by no check). #433: the cut's
+  // uvDiameterGate must pass on every material (materials == meshes)
+  // and its negative control must fail (simplifiedMax > 1.05 ×
+  // sourceMax) — a gate that only passes proves nothing.
   record.ok = errors.length === 0 && record.cut?.meshes > 0 && record.recut?.changed === true &&
     Math.abs((record.cut?.tangentsPerVertex ?? -1) - 4) < 1e-9 &&
     record.cut?.cutMeshesWithTangents > 0 && record.cut?.cutMeshesWithTangents === record.cut?.meshes &&
     Math.abs((record.cut?.uvPerVertex ?? -1) - 2) < 1e-9 &&
     record.cut?.cutMeshesWithUvs > 0 && record.cut?.cutMeshesWithUvs === record.cut?.meshes &&
+    record.cut?.uvGate?.pass === true &&
+    record.cut?.uvGate?.materials === record.cut?.meshes &&
+    record.cut?.uvGate?.simplifiedMax <= (record.cut?.uvGate?.sourceMax ?? 0) * 1.05 &&
+    record.cut?.uvGateControl?.pass === false &&
+    record.cut?.uvGateControl?.simplifiedMax > (record.cut?.uvGateControl?.sourceMax ?? 0) * 1.05 &&
     views.default.onVsOff < 0.02 && views.door.onVsOff < 0.02 &&
     views.default.offControl < 0.005;
 } catch (e) {
