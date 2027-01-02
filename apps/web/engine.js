@@ -2545,10 +2545,11 @@ function modeOf(scene) {
  * 2 BLEND), 105 `alphaCutoff`, 106 `receiveShadow` (#250; was
  * pad), 107 `tonemap` (#356 scene-level flag; was pad), 108-111
  * `shadowParams` (enabled, bias, normalBias, texel), 112-115
- * `shadowParams2` (near, far, exposure, -), 116-119 `sdfOrigin`+enabled,
- * 120-123 `sdfExtent`+voxelSize, 124-127 `sdfParams` (softness,
- * maxSteps, bias, intensity) (#415).
+ * `shadowParams2` (near, far, exposure, -). Slot 99 (was `giPad`) is
+ * `baseColorAlpha` (#428): baseColorFactor alpha, default 1.
  * Slot 114 is `scene.exposure` (#436, default 1).
+ * 116-119 `sdfOrigin`+enabled, 120-123 `sdfExtent`+voxelSize,
+ * 124-127 `sdfParams` (softness, maxSteps, bias, intensity) (#415).
  * Shadow rows append after the #260/#261 tail so texture/alpha
  * offsets never move. */
 export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8 + 12;
@@ -2671,6 +2672,7 @@ export function packSubmissionUniforms(scene, mesh) {
     // #260 texture flags: only set when a textured material is present,
     // so factor-only meshes keep the exact pre-#260 packing.
     const mat = mesh.material;
+    u[99] = mat?.baseColorFactor?.[3] ?? 1;
     if (mat) {
         let flags = 0;
         if (mat.textures?.baseColor)
@@ -2899,7 +2901,7 @@ struct Uniforms {
   sh: array<vec4f, 9>,
   metalness: f32, useFace: f32, texFlags: f32, normalScale: f32,
   giOrigin: vec3f, giIntensity: f32,
-  giSpacing: vec3f, giPad: f32,
+  giSpacing: vec3f, baseColorAlpha: f32,
   giDims: vec3f, occlusionStrength: f32,
   alphaMode: f32, alphaCutoff: f32, receiveShadow: f32, tonemap: f32,
   shadowParams: vec4f, shadowParams2: vec4f,
@@ -3155,7 +3157,7 @@ fn sdfSoftShadow(worldPos: vec3f, n: vec3f, fragXY: vec2f) -> f32 {
   // BLEND passes texture alpha through to the framebuffer alpha.
   var outAlpha = 1.0;
   if (hasTex(1.0)) {
-    let a = textureSample(baseColorTex, baseColorSamp, in.uv).a;
+    let a = textureSample(baseColorTex, baseColorSamp, in.uv).a * u.baseColorAlpha;
     if (u.alphaMode > 0.5 && u.alphaMode < 1.5 && a < u.alphaCutoff) { discard; }
     if (u.alphaMode > 1.5) { outAlpha = a; }
   }
@@ -3576,7 +3578,7 @@ uniform mat4 uShadowView; uniform float uSplits[7]; uniform float uCascadeBias[6
 uniform vec3 uKeyPos; uniform vec3 uKeyColor; uniform float uTexel; uniform float uNormalBias;
 uniform float uMetalness; uniform float uUseFace;
 uniform float uTexFlags; uniform float uNormalScale; uniform float uOcclusionStrength;
-uniform float uAlphaMode; uniform float uAlphaCutoff;
+uniform float uAlphaMode; uniform float uAlphaCutoff; uniform float uBaseColorAlpha;
 uniform float uTonemap; // #356 scene-level tonemap flag (packed slot 107)
 uniform float uExposure; // #436 scene exposure, pre-ACES (packed slot 114)
 uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
@@ -3775,7 +3777,7 @@ void main() {
   // BLEND passes texture alpha through to the framebuffer alpha.
   float outAlpha = 1.0;
   if (hasTex(1.0)) {
-    float a = textureLod(uBaseColorTex, vUv, 0.0).a;
+    float a = textureLod(uBaseColorTex, vUv, 0.0).a * uBaseColorAlpha;
     if (uAlphaMode > 0.5 && uAlphaMode < 1.5 && a < uAlphaCutoff) discard;
     if (uAlphaMode > 1.5) outAlpha = a;
   }
@@ -4546,6 +4548,7 @@ export class WebGL2Renderer {
             "uOcclusionStrength",
             "uAlphaMode",
             "uAlphaCutoff",
+            "uBaseColorAlpha",
             "uShadowParams",
             "uReceiveShadow",
             "uTonemap",
@@ -5002,6 +5005,7 @@ void main() {
             gl.uniform1f(loc("uTexFlags"), u[90]);
             gl.uniform1f(loc("uNormalScale"), u[91]);
             gl.uniform1f(loc("uOcclusionStrength"), u[103]);
+            gl.uniform1f(loc("uBaseColorAlpha"), u[99] ?? 1);
             const slots = [
                 [16, "baseColor", mesh.material?.textures?.baseColor],
                 [17, "metallicRoughness", mesh.material?.textures?.metallicRoughness],

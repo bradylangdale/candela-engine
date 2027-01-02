@@ -139,6 +139,10 @@ export interface SubmissionMaterial {
   alphaCutoff?: number;
   /** doubleSided: no face culling, both faces drawn. */
   doubleSided?: boolean;
+  /** glTF baseColorFactor [r,g,b,a] (sRGB); only the alpha channel
+   *  is consumed today — shader outAlpha = texture alpha * factor
+   *  alpha (#428: dirt_decal factor alpha 0.35, not opaque). */
+  baseColorFactor?: readonly [number, number, number, number];
 }
 
 /** Point light for the `lit` and `gi` shading modes. */
