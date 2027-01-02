@@ -2961,11 +2961,16 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   // alpha texel k = visibility moment k (0..5 axis-bin mean
   // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
   // alpha < 0 = no visibility data, weight 1.
-  let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
+  // #425 anti-tiling (mirrors sampleGIProbeGrid): normal-biased
+  // sample point (0.25 x min spacing) + smoothstep fractions.
+  let n = normalize(nIn);
+  let samplePos = worldPos + n * 0.25
+    * min(u.giSpacing.x, min(u.giSpacing.y, u.giSpacing.z));
+  let g = clamp((samplePos - u.giOrigin) / u.giSpacing,
     vec3f(0.0), u.giDims - vec3f(1.0));
   let base = min(floor(g), u.giDims - vec3f(2.0));
-  let frac = g - base;
-  let n = normalize(nIn);
+  let f0 = g - base;
+  let frac = f0 * f0 * (vec3f(3.0) - 2.0 * f0);
   let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
     0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
     2.31765*n.z*n.x, 2.31765*n.y*n.z, 0.15769568*(3.0*n.z*n.z - 1.0));
@@ -2984,7 +2989,7 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
             + i32(u.giDims.y) * (i32(base.z) + cz));
         let probePos = u.giOrigin
           + (base + vec3f(f32(cx), f32(cy), f32(cz))) * u.giSpacing;
-        let toPoint = worldPos - probePos;
+        let toPoint = samplePos - probePos;
         let dist = length(toPoint);
         let dir = toPoint / max(dist, 0.0001);
         let ad = abs(dir);
@@ -3516,11 +3521,16 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   // Alpha texel k = visibility moment k (0..5 axis-bin mean
   // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
   // alpha < 0 = no visibility data, weight 1.
-  vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
+  // #425 anti-tiling (mirrors sampleGIProbeGrid): normal-biased
+  // sample point (0.25 x min spacing) + smoothstep fractions.
+  vec3 n = normalize(nIn);
+  vec3 samplePos = worldPos + n * 0.25
+    * min(uGiSpacing.x, min(uGiSpacing.y, uGiSpacing.z));
+  vec3 g = clamp((samplePos - uGiOrigin) / uGiSpacing,
     vec3(0.0), uGiDims - vec3(1.0));
   vec3 base = min(floor(g), uGiDims - vec3(2.0));
-  vec3 frac = g - base;
-  vec3 n = normalize(nIn);
+  vec3 f0 = g - base;
+  vec3 frac = f0 * f0 * (vec3(3.0) - 2.0 * f0);
   float basis[9];
   basis[0] = 0.28209479; basis[1] = 0.48860252*n.y; basis[2] = 0.48860252*n.z;
   basis[3] = 0.48860252*n.x; basis[4] = 1.158825*(n.x*n.x - n.y*n.y);
@@ -3541,7 +3551,7 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
             + int(uGiDims.y) * (int(base.z) + cz));
         vec3 probePos = uGiOrigin
           + (base + vec3(float(cx), float(cy), float(cz))) * uGiSpacing;
-        vec3 toPoint = worldPos - probePos;
+        vec3 toPoint = samplePos - probePos;
         float dist = length(toPoint);
         vec3 dir = toPoint / max(dist, 0.0001);
         vec3 ad = abs(dir);
@@ -4358,6 +4368,7 @@ export class WebGL2Renderer {
             "uKeyPos",
             "uKeyColor",
             "uTexel",
+            "uNormalBias",
             "uMetalness",
             "uUseFace",
             "uLightRadius",
@@ -7770,15 +7781,37 @@ export function bakeGIProbeGrid(input) {
  * interpolation, same visibility), so CPU checks predict GPU
  * pixels.
  */
-export function sampleGIProbeGrid(grid, position, normal) {
+export function sampleGIProbeGrid(grid, positionIn, normal) {
     const [dx, dy] = grid.dims;
+    // #425 anti-tiling, measured on the Cornell grid (floor+ceiling
+    // scanlines): plain trilinear is only C0, so derivative breaks
+    // at every cell boundary printed square tiles on flat surfaces,
+    // and receivers sitting 0.25 below the bottom probe row made
+    // the Chebyshev renormalization jump discontinuously (max
+    // adjacent-sample luminance step 1.30). Two changes, mirrored
+    // in both giIrradiance shaders: sample from a normal-biased
+    // point (0.25 x min spacing, DDGI practice; kills the jump,
+    // max step 0.04) and smoothstep the trilinear fractions (C1;
+    // boundary second-difference 0.00117 -> 0.00014). Colour bleed
+    // moves ~1%; cheb^2 kept for doorway-leak strength.
+    const nLen = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+    const bias = 0.25 *
+        Math.min(grid.spacing[0] ?? 1, grid.spacing[1] ?? 1, grid.spacing[2] ?? 1);
+    const position = [
+        (positionIn[0] ?? 0) + (normal[0] / nLen) * bias,
+        (positionIn[1] ?? 0) + (normal[1] / nLen) * bias,
+        (positionIn[2] ?? 0) + (normal[2] / nLen) * bias,
+    ];
     const g = [0, 1, 2].map((i) => {
         const dim = grid.dims[i] ?? 2;
         const raw = ((position[i] ?? 0) - (grid.origin[i] ?? 0)) / (grid.spacing[i] ?? 1);
         return Math.min(Math.max(raw, 0), dim - 1);
     });
     const base = g.map((v, i) => Math.min(Math.floor(v), (grid.dims[i] ?? 2) - 2));
-    const frac = g.map((v, i) => v - (base[i] ?? 0));
+    const frac = g.map((v, i) => {
+        const f = v - (base[i] ?? 0);
+        return f * f * (3 - 2 * f);
+    });
     const visibility = grid.visibility;
     const rawWeights = new Float64Array(8);
     const cornerWeights = new Float64Array(8);
@@ -11074,17 +11107,46 @@ export async function simplifyMeshlet(positions, indices, options = {}) {
     if (indices.length === 0)
         return { indices: [], error: 0 };
     await MeshoptSimplifier.ready;
-    const flat = new Float32Array(positions.length * 3);
-    for (let i = 0; i < positions.length; i++) {
-        flat[i * 3] = positions[i][0];
-        flat[i * 3 + 1] = positions[i][1];
-        flat[i * 3 + 2] = positions[i][2];
+    // Compact to the vertices this range actually references before
+    // calling meshoptimizer. `positions` is the whole scene (Sponza:
+    // 202,076 verts) while a low DAG node's merged range references
+    // ~150; flattening the full array — and handing meshoptimizer a
+    // 202k vertex_count to build its remap/adjacency over — on every
+    // one of ~3.6k internal nodes made the cluster proof minutes of
+    // main-thread CPU in the Sponza demo, starving the WebGPU proof
+    // legs that publish __sponzaReport (self-serve-sponza-webgpu
+    // "no __sponzaReport after 2 attempts" on #420/#431 heads, while
+    // the 600s crack-check wait passed). Referenced-only compaction
+    // keeps the same LockBorder simplify over the same triangles;
+    // output indices are mapped back to the caller's numbering.
+    const remap = new Map();
+    const referenced = [];
+    const localIndices = new Uint32Array(indices.length);
+    for (let i = 0; i < indices.length; i++) {
+        const idx = indices[i];
+        let local = remap.get(idx);
+        if (local === undefined) {
+            local = referenced.length;
+            remap.set(idx, local);
+            referenced.push(idx);
+        }
+        localIndices[i] = local;
+    }
+    const flat = new Float32Array(referenced.length * 3);
+    for (let i = 0; i < referenced.length; i++) {
+        const p = positions[referenced[i]];
+        flat[i * 3] = p[0];
+        flat[i * 3 + 1] = p[1];
+        flat[i * 3 + 2] = p[2];
     }
     // meshoptimizer asserts targetCount % 3 === 0; floor to a triangle
     // multiple (never below one triangle) so non-%6 counts don't assert.
     const targetCount = Math.max(3, Math.floor((indices.length * targetRatio) / 3) * 3);
-    const [out, error] = MeshoptSimplifier.simplify(Uint32Array.from(indices), flat, 3, targetCount, targetError, ["LockBorder", ...(options.flags ?? [])]);
-    return { indices: Array.from(out), error };
+    const [out, error] = MeshoptSimplifier.simplify(localIndices, flat, 3, targetCount, targetError, ["LockBorder", ...(options.flags ?? [])]);
+    return {
+        indices: Array.from(out, (local) => referenced[local]),
+        error,
+    };
 }
 /**
  * Simplify one triangle range with `MeshoptSimplifier.simplifyWithAttributes`
@@ -11223,6 +11285,7 @@ uvs) {
         return out;
     };
     const out = [];
+    let simplifiedCount = 0;
     for (const node of nodes) {
         if (node.children.length === 0) {
             computed.set(node.id, 0);
@@ -11258,6 +11321,16 @@ uvs) {
                 ? { simplifiedIndices: simplified }
                 : {}),
         });
+        // Cooperative macrotask yield every 128 internal nodes: each
+        // simplifyMeshlet await resolves as a microtask, so without
+        // this the whole DAG build is one microtask chain that
+        // starves timers, rAF, GPU sample() completions and CDP
+        // evaluates for its full duration (Sponza: minutes pre-
+        // compaction, ~50s after on a slow VM). Yielding lets a
+        // browser caller interleave rendering/proof work; in Node it
+        // costs ~14 timer turns for the Sponza DAG. Output unchanged.
+        if (++simplifiedCount % 128 === 0)
+            await new Promise((resolve) => setTimeout(resolve, 0));
     }
     return out;
 }
@@ -11307,8 +11380,8 @@ export async function clusterToggleProof(positions, groups, frustum, options) {
     // the full index range with error 0 for large merged ranges, so every
     // cut node stays a per-material root at error 0 and drawn stays at
     // source. A 0.25 world-unit bound gives real simplified ranges on the
-    // staged Sponza (drawn 225,165 vs source 459,697, max emitted error
-    // 0.063 px at the check camera) while staying well under the 2 px gate.
+    // staged Sponza (drawn 240,610 vs source 459,697, max emitted error
+    // 0.12 px at the check camera) while staying well under the 2 px gate.
     const nodes = await buildDagSimplified(positions, groups, meshlets, options.simplify ?? { targetRatio: 0.5, targetError: 0.25 }, options.uvs);
     const leafNodes = nodes.filter((n) => n.children.length === 0);
     const offPlan = planDrawBatches(nodes, leafNodes, meshlets);
