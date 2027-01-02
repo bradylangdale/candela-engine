@@ -22,8 +22,14 @@ not a git commit.
 
 1. Fetches `https://cdrdv2.intel.com/v1/dl/getContent/830833`, records
    sha256; extracts only the glTF, `.bin`, credits, and `textures/*.png`.
-2. Decimates per primitive by deterministic numpy vertex clustering
-   (first representative per grid cell, adaptive grid). Primitives with
+2. Decimates per primitive by deterministic attribute-aware numpy vertex
+   clustering (#428): vertices merge only within a position grid cell
+   AND a bounded TEXCOORD_0/TEXCOORD_1 bucket AND a normal bucket with
+   matching tangent handedness, and merged attributes are averaged
+   (centroid/mean, renormalized normals/tangents) — never a first
+   representative's UVs snapped onto collapsed geometry, which smeared
+   textures across UV seams. Per-primitive UV error (mean/p95) is logged
+   in the manifest transform log. Primitives with
    <= 1000 tris and the single BLEND material are preserved verbatim.
    The source has no MASK materials (27 OPAQUE, 1 BLEND), so there are
    no alpha-tested cards to drop.

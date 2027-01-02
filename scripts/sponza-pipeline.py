@@ -28,7 +28,7 @@ ATTRIBUTION = (
     "graphics-research/samples.html. Scene commissioned by Frank Meinl, "
     "sponsored by Anton Kaplanyan. For personal use and educational use. "
     "Limited commercial use for marketing and print purposes. "
-    "Derivative: vertex-cluster decimation + texture resize; geometry, "
+    "Derivative: attribute-aware vertex-cluster decimation (UV/normal-bounded) + texture resize; geometry, "
     "materials and textures otherwise unmodified."
 )
 FALLBACK = (
@@ -90,43 +90,128 @@ def read_accessor(gltf, data, idx):
         return out.reshape(-1), acc["componentType"], acc["type"]
     return arr.reshape(-1, ncomp) if ncomp > 1 else arr, acc["componentType"], acc["type"]
 
-def cluster_primitive(pos, indices, target_verts, rng=1e-9):
-    """Vertex clustering: group positions into grid cells, keep the first
-    representative per cell, remap indices, drop degenerate triangles.
-    Returns (keep_mask over original verts, remapped uint32 indices)."""
-    if len(pos) <= target_verts:
-        return np.ones(len(pos), bool), indices.astype(np.uint32)
+
+
+def _group_vertices(pos, attrs, cells, uv_tol, normal_cos):
+    """Hash grouping by (position cell, UV bucket, normal bucket, tangent
+    handedness). Two vertices merge only if they share a position cell
+    AND their TEXCOORD_0 falls in the same ``uv_tol`` bucket (TEXCOORD_1
+    lightmap UVs in the same 0.01 bucket) AND their normals quantize to
+    the same bucket. Vertices across a UV seam or hard normal edge
+    therefore never merge — the failure mode of the old position-only
+    clustering, which snapped geometry to a representative while keeping
+    that representative's UVs and smeared every texture (#428).
+    ``normal_cos`` is retained in the signature for the adaptive loop;
+    bucket width derives from it. Returns (remap, groups).
+    """
     lo, hi = pos.min(0), pos.max(0)
     extent = hi - lo
-    if extent.max() <= 0:
-        return np.ones(len(pos), bool), indices.astype(np.uint32)
-    # Adaptive grid: start at the cube-root estimate, grow until the kept
-    # count approaches target_verts (sparse occupancy otherwise collapses).
-    cells = max(2, int(round(target_verts ** (1 / 3.0))))
-    while True:
-        cell = np.where(extent / cells > 0, extent / cells, 1.0)
-        key = np.floor((pos - lo) / cell).astype(np.int64)
-        uniq = len({tuple(k) for k in key})
-        if uniq >= 0.9 * target_verts or cells >= 256:
-            break
-        cells = int(cells * 1.5) + 1
-    key = np.floor((pos - lo) / cell).astype(np.int64)
-    key[:, 0] *= 10**6; key[:, 1] *= 10**6 + 1; key[:, 2] *= 10**6 + 2
+    cell = np.where(extent / cells > 0, extent / cells, 1.0)
+    parts = [np.floor((pos - lo) / cell).astype(np.int64)]
+    if attrs and "TEXCOORD_0" in attrs:
+        parts.append(np.floor(attrs["TEXCOORD_0"][0] / uv_tol).astype(np.int64))
+    if attrs and "TEXCOORD_1" in attrs:
+        parts.append(np.floor(attrs["TEXCOORD_1"][0] / max(0.01, uv_tol * 0.1)).astype(np.int64))
+    if attrs and "NORMAL" in attrs:
+        step = max(0.35, 1.4 - normal_cos)
+        parts.append(np.round(attrs["NORMAL"][0] / step).astype(np.int64))
+    if attrs and "TANGENT" in attrs:
+        parts.append((attrs["TANGENT"][0][:, 3:4] < 0).astype(np.int64))
+    key = np.hstack(parts)
     seen = {}
-    keep = np.zeros(len(pos), bool)
     remap = np.empty(len(pos), np.int64)
-    new_id = 0
+    groups = []
     for i, k in enumerate(map(tuple, key)):
-        if k not in seen:
-            seen[k] = new_id; new_id += 1; keep[i] = True
-        remap[i] = seen[k]
+        gid = seen.get(k)
+        if gid is None:
+            gid = len(groups)
+            seen[k] = gid
+            groups.append([])
+        groups[gid].append(i)
+        remap[i] = gid
+    return remap, groups
+
+
+def _merge_attrs(attrs, groups):
+    """Average float attributes over each group (centroid position, mean
+    UV/normal/tangent) instead of keeping a first representative, then
+    renormalize normals and tangents. Non-float attributes keep the
+    first member's value."""
+    merged = {}
+    for name, (arr, ct, typ) in attrs.items():
+        if arr.dtype.kind != "f":
+            merged[name] = (arr[[g[0] for g in groups]], ct, typ)
+            continue
+        out = np.empty((len(groups), arr.shape[1]), np.float64)
+        for gi, members in enumerate(groups):
+            out[gi] = arr[members].mean(axis=0)
+        if name == "NORMAL":
+            n = np.linalg.norm(out, axis=1, keepdims=True)
+            out = out / np.where(n > 0, n, 1.0)
+        elif name == "TANGENT":
+            n = np.linalg.norm(out[:, :3], axis=1, keepdims=True)
+            out[:, :3] = out[:, :3] / np.where(n > 0, n, 1.0)
+            out[:, 3] = np.sign(out[:, 3] + 1e-12)
+        merged[name] = (out.astype(arr.dtype), ct, typ)
+    return merged
+
+
+def cluster_primitive(pos, indices, target_verts, attrs=None):
+    """Attribute-aware vertex clustering (#428 root cause 1).
+
+    Position grid cells bound geometric error; UV/normal/tangent tests
+    bound attribute error, so a merged vertex's UV is never more than
+    ``uv_tol`` from every member it replaces. Cell count and uv_tol
+    adapt until the kept count approaches ``target_verts``.
+    With ``attrs`` returns (merged_attrs, remapped uint32 indices, stats);
+    without, the legacy (keep_mask, indices) pair.
+    """
+    pos = np.asarray(pos)
+    if len(pos) <= target_verts:
+        if attrs is not None:
+            return attrs, indices.astype(np.uint32), {"uv_err_mean": 0.0, "uv_err_p95": 0.0}
+        return np.ones(len(pos), bool), indices.astype(np.uint32)
+    extent = pos.max(0) - pos.min(0)
+    if extent.max() <= 0:
+        if attrs is not None:
+            return attrs, indices.astype(np.uint32), {"uv_err_mean": 0.0, "uv_err_p95": 0.0}
+        return np.ones(len(pos), bool), indices.astype(np.uint32)
+    cells = max(2, int(round(target_verts ** (1 / 3.0))))
+    uv_tol, normal_cos = 0.03, 0.85
+    remap = groups = None
+    for _ in range(8):
+        remap, groups = _group_vertices(pos, attrs, cells, uv_tol, normal_cos)
+        kept = len(groups)
+        if 0.8 * target_verts <= kept <= 1.15 * target_verts:
+            break
+        if kept > target_verts:
+            # Merge harder: bigger position cells, looser UV bound.
+            cells = max(2, int(cells / max(1.15, (kept / target_verts) ** 0.5)))
+            uv_tol *= 1.6
+            normal_cos = max(0.3, normal_cos - 0.1)
+        else:
+            cells = int(cells * max(1.15, (target_verts / max(1, kept)) ** 0.5)) + 1
     tris = indices.reshape(-1, 3)
     remapped = remap[tris]
-    ok = (remapped >= 0).all(axis=1) & \
-         (remapped[:, 0] != remapped[:, 1]) & \
-         (remapped[:, 1] != remapped[:, 2]) & \
-         (remapped[:, 0] != remapped[:, 2])
-    return keep, remapped[ok].reshape(-1).astype(np.uint32)
+    ok = ((remapped[:, 0] != remapped[:, 1]) &
+          (remapped[:, 1] != remapped[:, 2]) &
+          (remapped[:, 0] != remapped[:, 2]))
+    new_idx = remapped[ok].reshape(-1).astype(np.uint32)
+    if attrs is None:
+        keep = np.zeros(len(pos), bool)
+        keep[[g[0] for g in groups]] = True
+        # Legacy callers index kept attrs by keep-mask order; remap indices
+        # from group ids to that order (identical: groups are created in
+        # first-occurrence order, as are kept representatives).
+        return keep, new_idx
+    merged = _merge_attrs(attrs, groups)
+    stats = {"uv_err_mean": 0.0, "uv_err_p95": 0.0, "uv_tol": uv_tol}
+    if "TEXCOORD_0" in attrs:
+        err = np.linalg.norm(
+            attrs["TEXCOORD_0"][0] - merged["TEXCOORD_0"][0][remap], axis=1)
+        stats["uv_err_mean"] = float(err.mean())
+        stats["uv_err_p95"] = float(np.percentile(err, 95))
+    return merged, new_idx, stats
 
 def decimate(gltf, data, tri_budget, preserve_tris=1000):
     """Return (meshes, stats): every primitive as {name:(arr,ct,typ), indices:uint32}
@@ -154,11 +239,11 @@ def decimate(gltf, data, tri_budget, preserve_tris=1000):
             # Tri ratio runs ~1.7x the vertex ratio (representative mapping
             # preserves most triangles), so undershoot the vertex target.
             target_verts = max(100, int(len(pos) * scale * 0.45))
-            keep, new_idx = cluster_primitive(pos, idx, target_verts)
-            prims.append({"attrs": {k: (v[0][keep], v[1], v[2]) for k, v in attrs.items()},
-                          "indices": new_idx, "material": mat})
+            merged, new_idx, cstats = cluster_primitive(pos, idx, target_verts, attrs)
+            prims.append({"attrs": merged, "indices": new_idx, "material": mat})
             stats.append((mesh.get("name", str(mi)), ntris, len(new_idx) // 3,
-                          f"clustered {len(pos)}->{int(keep.sum())} verts"))
+                          f"attr-clustered {len(pos)}->{len(merged['POSITION'][0])} verts "
+                          f"uv_err mean={cstats['uv_err_mean']:.4f} p95={cstats['uv_err_p95']:.4f}"))
         meshes.append({"name": mesh.get("name", ""), "primitives": prims})
     return meshes, stats
 
@@ -269,7 +354,7 @@ def main():
         "tools": {"python": sys.version.split()[0], "numpy": np.__version__,
                   "PIL": __import__("PIL").__version__ if a.resize else None},
         "transform_log": log,
-        "determinism": "vertex clustering keeps first representative per cell; re-run reproduces output hash",
+        "determinism": "attribute-aware clustering: deterministic greedy grouping, averaged attributes; re-run reproduces output hash",
     }
     (outdir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print(json.dumps(manifest, indent=2))
