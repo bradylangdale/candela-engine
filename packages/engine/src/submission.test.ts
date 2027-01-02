@@ -56,10 +56,39 @@ describe("submission layer (#204)", () => {
     expect(GLSL_FRAG).toContain("uniform float uTonemap;");
     expect(GLSL_FRAG).toContain("uTonemap > 0.5");
     expect(GLSL_FRAG).toContain("bool sceneTonemap");
-    // 5 `pbr` / 7 `merged` keep their baked ACES: flag ignored there.
+    // 4 `combined` / 5 `pbr` / 7 `merged` keep their baked ACES:
+    // flag ignored there (else exposure would apply twice, #436).
     expect(WGSL).toContain(
-      "!((u.mode > 4.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5))",
+      "!((u.mode > 3.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5))",
     );
+    expect(GLSL_FRAG).toContain(
+      "!((uMode > 3.5 && uMode < 5.5) || (uMode > 6.5 && uMode < 7.5))",
+    );
+  });
+
+  it("packs scene exposure (#436) at slot 114, default 1 (exact no-op)", () => {
+    const off = packSubmissionUniforms(scene, scene.meshes[0]!);
+    expect(off[114]).toBe(1); // omitted -> 1, existing scenes unchanged
+    const on = packSubmissionUniforms(
+      { ...scene, exposure: 1.25 },
+      scene.meshes[0]!,
+    );
+    expect(on[114]).toBe(1.25);
+    expect(on[112]).toBe(off[112]); // shadowParams2 near unmoved
+    expect(on[113]).toBe(off[113]); // shadowParams2 far unmoved
+    expect(on[107]).toBe(off[107]); // tonemap slot unmoved
+    expect(on.length).toBe(SUBMISSION_UNIFORM_FLOATS); // no layout growth
+  });
+
+  it("both shader lanes apply exposure pre-ACES (#436)", () => {
+    // WGSL: shadowParams2.z in pbr + combined + merged + scene tail.
+    expect(WGSL.split("u.shadowParams2.z").length - 1).toBe(4);
+    // GLSL mirror: uExposure declared once, applied at the same 4 sites.
+    expect(GLSL_FRAG).toContain("uniform float uExposure;");
+    expect(GLSL_FRAG.split("* uExposure").length - 1).toBe(4);
+    // Pre-ACES: exposure multiplies the ACES input `x`, never `aces`.
+    expect(WGSL).not.toContain("aces * u.shadowParams2.z");
+    expect(GLSL_FRAG).not.toContain("aces * uExposure");
   });
 
   it("packs gi mode + probe-grid uniforms (#234)", () => {
