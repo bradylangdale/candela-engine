@@ -29,6 +29,7 @@ import {
 export type { SubmissionTexture } from "./textures";
 
 import { mat4LookAt, mat4Multiply, mat4Perspective } from "./math";
+import type { SDFField } from "./sdf";
 import {
   IDENTITY,
   modelDeterminantSign,
@@ -268,6 +269,31 @@ export interface SubmissionScene {
   pbr?: SubmissionPBR;
   /** Scene-capture GI probe grid for `gi` shading (#234). */
   gi?: SubmissionGI;
+  /** Baked SDF soft shadow (#415), lit/gi direct term. */
+  sdf?: SubmissionSDF;
+}
+
+/**
+ * SDF soft shadow (#415): a baked field (sdf.ts bakeSDF) uploaded
+ * as an r16float 3D texture on both lanes; the fragment shader
+ * sphere-traces toward the point light (iq penumbra) and
+ * multiplies the lit/gi direct term, augmenting the cube shadow
+ * map (#250) — either or both may be on. Cached per field object;
+ * bump `version` after re-baking into the same object.
+ */
+export interface SubmissionSDF {
+  /** Baked field; origin/voxelSize/resolution define the volume. */
+  field: SDFField;
+  /** Penumbra softness k (smaller = harder); 8 when omitted. */
+  softness?: number;
+  /** March step budget per fragment; 32 when omitted (max 64). */
+  maxSteps?: number;
+  /** Normal offset in world units before marching; 0.05 default. */
+  bias?: number;
+  /** Shadow strength 0..1; 1 when omitted, 0 = exact no-op. */
+  intensity?: number;
+  /** Re-upload version for in-place re-bakes. */
+  version?: number;
 }
 
 /**
