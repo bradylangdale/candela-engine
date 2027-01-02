@@ -35,6 +35,7 @@ on:
       - 'apps/web/m2-ssao-demo.html'
       - 'scripts/m2-ssao-check.mjs'
       - 'scripts/m2-ground-profile-check.mjs'
+      - 'scripts/m2-csm-check.mjs'
       - 'apps/web/m5-demo.html'
       - 'scripts/m5-demo-check.mjs'
       - 'scripts/build-vendor.mjs'
@@ -44,6 +45,14 @@ on:
       - 'scripts/cornell-box-check.mjs'
       - 'apps/web/sponza-demo.html'
       - 'scripts/sponza-check.mjs'
+      - 'scripts/sponza-pipeline.py'
+      - 'scripts/sponza-decimate.mjs'
+      - 'scripts/test_sponza_pipeline.py'
+      - 'assets/sponza/**'
+      - 'scripts/build-engine-web.mjs'
+      - 'scripts/build-physics-web.mjs'
+      - 'scripts/build-m4-demo.py'
+      - 'scripts/build-m5-demo.py'
       - 'apps/web/tumbling-box-demo.html'
       - 'scripts/tumbling-box-check.mjs'
       - 'apps/web/python-bridge.html'
@@ -87,6 +96,8 @@ jobs:
         run: node scripts/m2-ssao-check.mjs --out m2-ssao-check.json
       - name: "M2 ground profile gate (#360: AO on vs off discriminating capture, row-profile smoothness)"
         run: node scripts/m2-ground-profile-check.mjs --out m2-ground-profile-check.json
+      - name: "M2 CSM pixel gate (#410: WebGPU vs WebGL2 parity in the cascade-2 ground strip, shadow preserved)"
+        run: node scripts/m2-csm-check.mjs --out m2-csm-check.json
       - name: "M5 demo gate (#202/#204-D: editable Python + light flow, WebGL2)"
         run: node scripts/m5-demo-check.mjs --out m5-demo-check.json
       - name: "M2 golden visual gate (#157: m2-demo.html desktop+phone golden diff, WebGL2 + WebGPU)"
@@ -109,6 +120,7 @@ jobs:
             m2-visual-check/*.png
             m2-ssao-check.json
             m2-ground-profile-check.json
+            m2-csm-check.json
             m5-demo-check.json
             m3-visual-check.json
             m3-visual-check/*.png
