@@ -25,6 +25,7 @@ import {
   GL_TRIANGLES,
   GL_UNSIGNED_INT,
   GL_UNSIGNED_SHORT,
+  maxTriangleUvDiameter,
   meshletReport,
   pageDrawCounters,
   parsePagedAsset,
@@ -33,6 +34,8 @@ import {
   planDrawSubmissions,
   selectCut,
   simplifyMeshlet,
+  simplifyMeshletWithAttributes,
+  uvDiameterGate,
   validateDag,
 } from "./meshlets";
 
@@ -1725,5 +1728,107 @@ describe("clusterToggleProof page counters + multi-draw (#401 slice (b))", () =>
     expect(multi.on.webgl2.drawCalls).toBeGreaterThan(0);
     // WebGPU is untouched by the WebGL2-only flag.
     expect(multi.on.webgpu.drawCalls).toBe(plain.on.webgpu.drawCalls);
+  });
+});
+
+describe("UV-error gate (#433, issue #428)", () => {
+  // 8x4 grid, UV jumps from island A (u 0..1) to island B (u 10..11)
+  // at interior column x=4 — the seam fixture. Source triangles cross
+  // the jump once (max UV diameter ~9.25); a position-only collapse
+  // connects vertices two columns apart, inflating the diameter.
+  function seamFixture() {
+    const nx = 8,
+      ny = 4;
+    const positions: Vec3[] = [];
+    const uvs: number[] = [];
+    for (let y = 0; y <= ny; y++)
+      for (let x = 0; x <= nx; x++) {
+        positions.push([x, y, 0]);
+        uvs.push(x < 4 ? x / 4 : 10 + (x - 4) / 4, y / ny);
+      }
+    const indices: number[] = [];
+    const idx = (x: number, y: number) => y * (nx + 1) + x;
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++) {
+        indices.push(idx(x, y), idx(x + 1, y), idx(x + 1, y + 1));
+        indices.push(idx(x, y), idx(x + 1, y + 1), idx(x, y + 1));
+      }
+    return { positions, indices, uvs };
+  }
+
+  it("position-only simplify fails the gate (negative control)", async () => {
+    const { positions, indices, uvs } = seamFixture();
+    const { indices: simplified } = await simplifyMeshlet(positions, indices, {
+      targetRatio: 0.3,
+      targetError: 0.25,
+    });
+    const gate = uvDiameterGate(indices, simplified, uvs);
+    expect(gate.pass).toBe(false);
+    expect(gate.simplifiedMax).toBeGreaterThan(gate.sourceMax * 1.05);
+  });
+
+  it("attribute-aware simplify passes the gate while still decimating", async () => {
+    const { positions, indices, uvs } = seamFixture();
+    const { indices: simplified, error } = await simplifyMeshletWithAttributes(
+      positions,
+      indices,
+      uvs,
+      {
+        targetRatio: 0.3,
+        targetError: 0.25,
+      },
+    );
+    expect(simplified.length).toBeLessThan(indices.length);
+    expect(simplified.length % 3).toBe(0);
+    expect(error).toBeLessThanOrEqual(0.25);
+    const gate = uvDiameterGate(indices, simplified, uvs);
+    expect(gate.pass).toBe(true);
+    expect(gate.simplifiedMax).toBeLessThanOrEqual(gate.sourceMax * 1.05);
+  });
+
+  it("proof gates the real cut with uvs (attribute-aware pass, all materials)", async () => {
+    const { positions, indices, uvs } = seamFixture();
+    const fovY = Math.PI / 3;
+    const view = mat4Translation([0, 0, -10]);
+    const proj = mat4Perspective(fovY, 1, 0.1, 100);
+    const proof = await clusterToggleProof(
+      positions,
+      [{ materialId: "seam", indices }],
+      frustumFromMatrix(mat4Multiply(proj, view)),
+      {
+        cameraPosition: [0, 0, 10],
+        fovY,
+        viewportHeight: 480,
+        errorThresholdPx: 1e9,
+        maxTriangles: 4,
+        simplify: { targetRatio: 0.3, targetError: 0.25 },
+        uvs,
+      },
+    );
+    expect(proof.uvGate).toBeDefined();
+    expect(proof.uvGate!.pass).toBe(true);
+    expect(proof.uvGate!.materials).toBe(proof.onIndexLists.length);
+    expect(proof.uvGate!.simplifiedMax).toBeLessThanOrEqual(
+      proof.uvGate!.sourceMax * 1.05,
+    );
+  });
+
+  it("validates uv input, ratio, and error", async () => {
+    const { positions, indices, uvs } = seamFixture();
+    await expect(
+      simplifyMeshletWithAttributes(positions, indices, uvs.slice(0, 3), {}),
+    ).rejects.toThrow(RangeError);
+    await expect(
+      simplifyMeshletWithAttributes(positions, indices, uvs, {
+        targetRatio: 0,
+      }),
+    ).rejects.toThrow(RangeError);
+    await expect(
+      simplifyMeshletWithAttributes(positions, indices, uvs, {
+        targetError: -1,
+      }),
+    ).rejects.toThrow(RangeError);
+    expect(() => maxTriangleUvDiameter([0, 1], uvs)).toThrow(RangeError);
+    expect(() => uvDiameterGate(indices, indices, uvs, 0)).toThrow(RangeError);
   });
 });
