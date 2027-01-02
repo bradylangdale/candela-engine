@@ -158,6 +158,10 @@ try {
     before: hallDrawn,
     afterDoor: doorCut?.drawnTriangles ?? null,
     changed: doorCut?.drawnTriangles != null && doorCut.drawnTriangles !== hallDrawn,
+    // #452: re-cut must reuse the cached DAG (same groups identity
+    // in the demo) — record the flag the initial cut already
+    // publishes via record.cut, and gate on it below.
+    dagReused: doorCut?.dagReused ?? null,
   };
   await setToggle(false);
   const doorOff = await capture('door-off');
@@ -181,7 +185,7 @@ try {
   // triangles within the 2px error bound — shading diffs, not holes);
   // OFF control below 0.5% proves the diff is the cut, not animation;
   // the doorway re-cut must have changed the drawn count (#404).
-  record.ok = errors.length === 0 && record.cut?.meshes > 0 && record.recut?.changed === true &&
+  record.ok = errors.length === 0 && record.cut?.meshes > 0 && record.recut?.changed === true && record.recut?.dagReused === true &&
     views.default.onVsOff < 0.02 && views.door.onVsOff < 0.02 &&
     views.default.offControl < 0.005;
 } catch (e) {
