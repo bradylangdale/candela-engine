@@ -34,7 +34,7 @@ export function mat4Multiply(a: Mat4, b: Mat4): Mat4 {
     for (let row = 0; row < 4; row++) {
       let sum = 0;
       for (let k = 0; k < 4; k++) {
-        sum += a[k * 4 + row]! * b[col * 4 + k]!;
+        sum += (a[k * 4 + row] ?? 0) * (b[col * 4 + k] ?? 0);
       }
       out[col * 4 + row] = sum;
     }
@@ -188,21 +188,21 @@ export function transformPoint(m: Mat4, p: Vec3): MutableVec3 {
   const x = p[0];
   const y = p[1];
   const z = p[2];
-  const w = m[3]! * x + m[7]! * y + m[11]! * z + m[15]!;
+  const w = (m[3] ?? 0) * x + (m[7] ?? 0) * y + (m[11] ?? 0) * z + (m[15] ?? 0);
   if (w === 0) throw new Error("transformPoint: point maps to infinity");
   return [
-    (m[0]! * x + m[4]! * y + m[8]! * z + m[12]!) / w,
-    (m[1]! * x + m[5]! * y + m[9]! * z + m[13]!) / w,
-    (m[2]! * x + m[6]! * y + m[10]! * z + m[14]!) / w,
+    ((m[0] ?? 0) * x + (m[4] ?? 0) * y + (m[8] ?? 0) * z + (m[12] ?? 0)) / w,
+    ((m[1] ?? 0) * x + (m[5] ?? 0) * y + (m[9] ?? 0) * z + (m[13] ?? 0)) / w,
+    ((m[2] ?? 0) * x + (m[6] ?? 0) * y + (m[10] ?? 0) * z + (m[14] ?? 0)) / w,
   ];
 }
 
 /** Transform a direction (w = 0); result is NOT normalised — caller normalises if needed. */
 export function transformDirection(m: Mat4, d: Vec3): MutableVec3 {
   return [
-    m[0]! * d[0] + m[4]! * d[1] + m[8]! * d[2],
-    m[1]! * d[0] + m[5]! * d[1] + m[9]! * d[2],
-    m[2]! * d[0] + m[6]! * d[1] + m[10]! * d[2],
+    (m[0] ?? 0) * d[0] + (m[4] ?? 0) * d[1] + (m[8] ?? 0) * d[2],
+    (m[1] ?? 0) * d[0] + (m[5] ?? 0) * d[1] + (m[9] ?? 0) * d[2],
+    (m[2] ?? 0) * d[0] + (m[6] ?? 0) * d[1] + (m[10] ?? 0) * d[2],
   ];
 }
 
