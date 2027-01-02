@@ -2522,7 +2522,8 @@ function modeOf(scene) {
  * 2 BLEND), 105 `alphaCutoff`, 106 `receiveShadow` (#250; was
  * pad), 107 `tonemap` (#356 scene-level flag; was pad), 108-111
  * `shadowParams` (enabled, bias, normalBias, texel), 112-115
- * `shadowParams2` (near, far, -, -).
+ * `shadowParams2` (near, far, exposure, -) — slot 114 is
+ * `scene.exposure` (#436, default 1).
  * Shadow rows append after the #260/#261 tail so texture/alpha
  * offsets never move. */
 export const SUBMISSION_UNIFORM_FLOATS = 16 + 16 + 4 * 5 + 9 * 4 + 4 + 12 + 4 + 8;
@@ -2673,6 +2674,7 @@ export function packSubmissionUniforms(scene, mesh) {
     // the shader's enabled check keeps unshadowed scenes exact.
     u[106] = mesh.receiveShadow === false ? 0 : 1;
     u[107] = scene.tonemap ? 1 : 0; // #356 scene-level tonemap flag
+    u[114] = scene.exposure ?? 1; // #436 exposure (shadowParams2.z)
     const shadow = resolvePointShadow(scene);
     if (shadow) {
         u[108] = 1; // enabled
@@ -3035,7 +3037,8 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
   // face picked by dominant axis of (receiver - light); the face
   // VPs ride in csm.cascadeVP. PCF4 diagonal taps like CSM.
   // shadowParams = (enabled, bias, normalBias, texel);
-  // shadowParams2 = (near, far, -, -). Face VPs carry the
+  // shadowParams2 = (near, far, exposure, -) (#436: .z is
+  // scene exposure, pre-ACES; default 1). Face VPs carry the
   // [0,1] clip-z remap on this lane, so receiver depth is
   // sClip.z / sClip.w directly; v flips because WebGPU texture
   // v=0 is the top row while clip y is up.
@@ -3154,7 +3157,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let f0 = mix(vec3f(0.04), albedo, metal);
     radiance += albedo * occ * pbr.envRadiance * (1.0 - metal)
       + f0 * pbr.envRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    let x = max(radiance, vec3f(0.0));
+    let x = max(radiance, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
@@ -3202,7 +3205,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     // ACES math, matching the pre-#355 239/170 contrast.
     var combined = base * (0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265
         + csm.keyColor * key * 1.5);
-    let x = max(combined, vec3f(0.0));
+    let x = max(combined, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
@@ -3282,7 +3285,7 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     let f0 = mix(vec3f(0.04), albedo, metal);
     radiance += albedo * occ * pbr.envRadiance * (1.0 - metal)
       + f0 * pbr.envRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    let x = max(radiance, vec3f(0.0));
+    let x = max(radiance, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
@@ -3307,13 +3310,14 @@ fn pointShadow(worldPos: vec3f, n: vec3f) -> f32 {
     rgb = base * (0.15 + shIrradiance(in.normal) / 3.14159265);
   }
   // Scene-level tonemap (#356): ACES + sRGB tail for modes without
-  // their own baked tonemap (5 pbr / 7 merged already apply it
-  // inline, so the flag is ignored there). Emissive stays additive
-  // after the tail, matching the 5/7 path.
+  // their own baked tonemap (4 combined / 5 pbr / 7 merged already
+  // apply it inline, so the flag is ignored there — otherwise
+  // exposure (#436) would apply twice). Emissive stays additive
+  // after the tail, matching the 4/5/7 path.
   let sceneTonemap = u.tonemap > 0.5
-    && !((u.mode > 4.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5));
+    && !((u.mode > 3.5 && u.mode < 5.5) || (u.mode > 6.5 && u.mode < 7.5));
   if (sceneTonemap) {
-    let x = max(rgb, vec3f(0.0));
+    let x = max(rgb, vec3f(0.0)) * u.shadowParams2.z; // #436 exposure, pre-ACES
     let aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
       vec3f(0.0), vec3f(1.0));
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3f(1.0 / 2.4)) - 0.055,
@@ -3488,6 +3492,7 @@ uniform float uMetalness; uniform float uUseFace;
 uniform float uTexFlags; uniform float uNormalScale; uniform float uOcclusionStrength;
 uniform float uAlphaMode; uniform float uAlphaCutoff;
 uniform float uTonemap; // #356 scene-level tonemap flag (packed slot 107)
+uniform float uExposure; // #436 scene exposure, pre-ACES (packed slot 114)
 uniform vec3 uLightPos8[8]; uniform vec3 uLightColor8[8];
 uniform float uLightRadius; uniform vec3 uEnvRadiance;
 uniform vec3 uFillPos; uniform vec3 uFillColor;
@@ -3710,7 +3715,7 @@ void main() {
     // ACES math, matching the pre-#355 239/170 contrast.
     vec3 combined = base * (0.06 + diff * 0.12 + spec * 0.2 + probe * 0.18 / 3.14159265
         + uKeyColor * key * 1.5);
-    vec3 x = max(combined, vec3(0.0));
+    vec3 x = max(combined, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
       step(0.0031308, aces));
@@ -3782,7 +3787,7 @@ void main() {
     vec3 f0 = mix(vec3(0.04), albedo, metal);
     radiance += albedo * occ * uEnvRadiance * (1.0 - metal)
       + f0 * uEnvRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    vec3 x = max(radiance, vec3(0.0));
+    vec3 x = max(radiance, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
       step(vec3(0.0031308), aces));
@@ -3860,7 +3865,7 @@ void main() {
     vec3 f0 = mix(vec3(0.04), albedo, metal);
     radiance += albedo * occ * uEnvRadiance * (1.0 - metal)
       + f0 * uEnvRadiance * (1.0 - rough) * (0.4 + 0.6 * max(n.y, 0.0));
-    vec3 x = max(radiance, vec3(0.0));
+    vec3 x = max(radiance, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
       step(vec3(0.0031308), aces));
@@ -3882,13 +3887,14 @@ void main() {
     rgb = base * (0.15 + shIrradiance(vNormal) / 3.14159265);
   }
   // Scene-level tonemap (#356): ACES + sRGB tail for modes without
-  // their own baked tonemap (5 pbr / 7 merged already apply it
-  // inline, so the flag is ignored there). Emissive stays additive
-  // after the tail, matching the 5/7 path.
+  // their own baked tonemap (4 combined / 5 pbr / 7 merged already
+  // apply it inline, so the flag is ignored there — otherwise
+  // exposure (#436) would apply twice). Emissive stays additive
+  // after the tail, matching the 4/5/7 path.
   bool sceneTonemap = uTonemap > 0.5
-    && !((uMode > 4.5 && uMode < 5.5) || (uMode > 6.5 && uMode < 7.5));
+    && !((uMode > 3.5 && uMode < 5.5) || (uMode > 6.5 && uMode < 7.5));
   if (sceneTonemap) {
-    vec3 x = max(rgb, vec3(0.0));
+    vec3 x = max(rgb, vec3(0.0)) * uExposure; // #436 exposure, pre-ACES
     vec3 aces = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     rgb = mix(12.92 * aces, 1.055 * pow(aces, vec3(1.0 / 2.4)) - 0.055,
       step(vec3(0.0031308), aces));
@@ -4380,6 +4386,7 @@ export class WebGL2Renderer {
             "uShadowParams",
             "uReceiveShadow",
             "uTonemap",
+            "uExposure",
         ])
             this.uniforms.set(name, gl.getUniformLocation(prog, name));
         for (let i = 0; i < 6; i++) {
@@ -4762,6 +4769,7 @@ void main() {
             gl.uniform4fv(loc("uShadowParams"), u.subarray(108, 112));
             gl.uniform1f(loc("uReceiveShadow"), u[106]);
             gl.uniform1f(loc("uTonemap"), u[107]); // #356 scene-level tonemap flag
+            gl.uniform1f(loc("uExposure"), u[114]); // #436 exposure (shadowParams2.z)
             if (scene.pbr && framePbr) {
                 const pb = framePbr;
                 for (let i = 0; i < 8; i++) {
