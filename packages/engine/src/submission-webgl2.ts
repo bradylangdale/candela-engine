@@ -13,6 +13,7 @@
  * generated artifact import-free.
  */
 
+import { encodeSDFHalf } from "./sdf";
 import type {
   EngineRenderer,
   SubmissionBackend,
@@ -42,7 +43,6 @@ import {
   packSubmissionUniforms,
   resolveAlphaMode,
 } from "./submission-uniforms";
-import { encodeSDFHalf } from "./sdf";
 import type { SubmissionTexture } from "./textures";
 import { generateMipChain, resolveTexture } from "./textures";
 import type { PoolStats } from "./uniform-pool";

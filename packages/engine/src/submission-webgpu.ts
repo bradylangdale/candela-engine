@@ -14,6 +14,7 @@
  * keeping the generated artifact import-free.
  */
 
+import { encodeSDFHalf } from "./sdf";
 import type {
   EngineRenderer,
   SubmissionBackend,
@@ -44,7 +45,6 @@ import {
   resolveTexture,
   type SubmissionTexture,
 } from "./textures";
-import { encodeSDFHalf } from "./sdf";
 import { hashFloats, type PoolStats, UniformPool } from "./uniform-pool";
 
 /** WebGPU lane renderer: pipelines, bind groups, shadow/probe textures, and submission for the submission layer. */
