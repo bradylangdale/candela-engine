@@ -42,7 +42,18 @@ print("staged sponza asset")
 
 const server = await serveRepo();
 const base = server.base;
-const browser = await puppeteer.launch(launchOptions(profile, exe));
+// protocolTimeout must exceed the 300s report wait below:
+// puppeteer's 180s CDP default kills the polling evaluate while
+// the page main thread is busy, so each attempt died at ~187s
+// with a bare "Waiting failed" and the stated 300s budget never
+// existed (reproduced locally on 0c4b395: both attempts
+// "Waiting failed", 6m14s total; same signature in CI on
+// #420/#431). 360s is a backstop above the wait, not a longer
+// wait — timeout and assertions unchanged.
+const browser = await puppeteer.launch({
+  ...launchOptions(profile, exe),
+  protocolTimeout: 360000,
+});
 try {
   const errors = [];
   const url = `${base}/apps/web/sponza-demo.html?api=${profile === "webgpu-vulkan" ? "webgpu" : "webgl2"}`;
@@ -58,11 +69,13 @@ try {
   // failed" + 404, no pageerror). The second timeout surfaces
   // console errors so a hang is diagnosed instead of blind.
   // Interval polling, not the default rAF poller: on SwiftShader
-  // the proof legs starve rAF for minutes and the RAF poller dies
-  // with a generic "Waiting failed" ~184s in (f6f5442
-  // webgpu-vulkan), well before the 300s timeout. Polling on a
-  // timer survives a busy main thread; timeout and assertions
-  // unchanged.
+  // the proof legs starve rAF for minutes. (The ~184s "Waiting
+  // failed" deaths blamed on the rAF poller were the 180s CDP
+  // protocolTimeout above — interval polling alone did not fix
+  // them, as #420 0c4b395 showed.) The other half of the fix is
+  // in simplifyMeshlet: the cluster proof no longer flattens the
+  // whole 202k-vert scene per DAG node, so it stops starving the
+  // proof legs that publish the report.
   let report = null;
   for (let attempt = 1; attempt <= 2 && report == null; attempt++) {
     const page = await browser.newPage();
