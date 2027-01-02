@@ -6093,7 +6093,11 @@ export class WebGPURenderer {
         // #418: @group(2) cluster buffers, read by the fragment shader.
         r.clusterLayout = r.device.createBindGroupLayout({
             entries: [
-                { binding: 0, visibility: 0x2, buffer: { type: "uniform" } },
+                // Binding 0 is read by both the vertex shader (clusterU.view,
+                // world->view for light culling) and the fragment shader, so
+                // it needs VERTEX|FRAGMENT visibility; fragment-only made
+                // every render pipeline invalid (#430, 0569339 regression).
+                { binding: 0, visibility: 0x1 | 0x2, buffer: { type: "uniform" } },
                 { binding: 1, visibility: 0x2, buffer: { type: "storage" } },
                 { binding: 2, visibility: 0x2, buffer: { type: "storage" } },
                 { binding: 3, visibility: 0x2, buffer: { type: "storage" } },
