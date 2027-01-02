@@ -3448,7 +3448,6 @@ fn lum(rgb: vec3f) -> f32 { return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rg
   let ign = fract(52.9829189 * fract(dot(position.xy,
     vec2f(0.06711056, 0.00583715))));
   return vec4f(centerColor * (sum / max(wsum, 1e-6)) + (ign - 0.5) / 255.0, 1.0); }`;
-/** WebGL2 lane vertex shader (GLSL). */
 /**
  * GI relight compute (#413): one thread per probe over the packed
  * capture (gi.ts GIRelightCapture), mirroring the CPU relight in
@@ -3624,6 +3623,7 @@ fn relight(@builtin(global_invocation_id) gid: vec3u) {
   }
 }
 `;
+/** WebGL2 lane vertex shader (GLSL). */
 export const GLSL_VERT = `#version 300 es
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
