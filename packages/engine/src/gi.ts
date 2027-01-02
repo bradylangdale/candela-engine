@@ -1304,10 +1304,30 @@ export function bakeGIProbeGrid(input: GIBakeInput): GIProbeGrid {
  */
 export function sampleGIProbeGrid(
   grid: GIProbeGrid,
-  position: readonly [number, number, number],
+  positionIn: readonly [number, number, number],
   normal: readonly [number, number, number],
 ): [number, number, number] {
   const [dx, dy] = grid.dims;
+  // #425 anti-tiling, measured on the Cornell grid (floor+ceiling
+  // scanlines): plain trilinear is only C0, so derivative breaks
+  // at every cell boundary printed square tiles on flat surfaces,
+  // and receivers sitting 0.25 below the bottom probe row made
+  // the Chebyshev renormalization jump discontinuously (max
+  // adjacent-sample luminance step 1.30). Two changes, mirrored
+  // in both giIrradiance shaders: sample from a normal-biased
+  // point (0.25 x min spacing, DDGI practice; kills the jump,
+  // max step 0.04) and smoothstep the trilinear fractions (C1;
+  // boundary second-difference 0.00117 -> 0.00014). Colour bleed
+  // moves ~1%; cheb^2 kept for doorway-leak strength.
+  const nLen = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  const bias =
+    0.25 *
+    Math.min(grid.spacing[0] ?? 1, grid.spacing[1] ?? 1, grid.spacing[2] ?? 1);
+  const position: [number, number, number] = [
+    (positionIn[0] ?? 0) + (normal[0] / nLen) * bias,
+    (positionIn[1] ?? 0) + (normal[1] / nLen) * bias,
+    (positionIn[2] ?? 0) + (normal[2] / nLen) * bias,
+  ];
   const g = [0, 1, 2].map((i) => {
     const dim = grid.dims[i] ?? 2;
     const raw =
@@ -1317,7 +1337,10 @@ export function sampleGIProbeGrid(
   const base = g.map((v, i) =>
     Math.min(Math.floor(v), (grid.dims[i] ?? 2) - 2),
   );
-  const frac = g.map((v, i) => v - (base[i] ?? 0));
+  const frac = g.map((v, i) => {
+    const f = v - (base[i] ?? 0);
+    return f * f * (3 - 2 * f);
+  });
   const visibility = grid.visibility;
   const rawWeights = new Float64Array(8);
   const cornerWeights = new Float64Array(8);

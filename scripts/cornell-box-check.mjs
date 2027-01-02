@@ -302,6 +302,51 @@ if (!hasFlag('webgpu-presented-only')) {
     await page.click('#shadow-toggle');
     await waitFrames(2);
 
+    // Leg 6 (#415): SDF soft shadow. Cube shadows OFF so the SDF
+    // march is the only direct-term shadow: floor behind the tall
+    // block darkens with SDF on, open floor centre stays put, and
+    // the flat-field negative control removes the darkening.
+    await page.click('#shadow-toggle');
+    await waitFrames(3);
+    const sdfOffPx = await samplePoints(shadowPts);
+    const sdfOffState = await page.evaluate(() => window.__candelaCornell);
+    await page.click('#sdf-toggle');
+    await waitFrames(3);
+    const sdfOnPx = await samplePoints(shadowPts);
+    const sdfOnState = await page.evaluate(() => window.__candelaCornell);
+    await page.evaluate(() => window.__candelaCornellSetSDF(true, true));
+    await waitFrames(3);
+    const sdfFlatPx = await samplePoints(shadowPts);
+    record.legs.sdf = { off: sdfOffPx, on: sdfOnPx, flat: sdfFlatPx,
+      bytes: sdfOnState.sdfBytes, budgetBytes: sdfOnState.sdfBudgetBytes,
+      resolution: sdfOnState.sdfResolution, bakeMs: sdfOnState.sdfBakeMs,
+      leak: sdfOnState.sdfLeak, leakRatio: sdfOnState.sdfLeakRatio,
+      frameMsOff: sdfOffState.frameMs, frameMsOn: sdfOnState.frameMs,
+      perf: { hardware: 'SwiftShader (headless CI, correctness only — not a perf claim)',
+        resolution: '960x540', lane: api,
+        frameMsOff: sdfOffState.frameMs, frameMsOn: sdfOnState.frameMs } };
+    if (sdfOnState.sdfOn !== true) fail('SDF toggle did not turn on');
+    if (!(sdfOnState.sdfBytes <= sdfOnState.sdfBudgetBytes))
+      fail(`SDF ${sdfOnState.sdfBytes}B over budget ${sdfOnState.sdfBudgetBytes}B`);
+    if (!(total(sdfOnPx.behindTall) < total(sdfOffPx.behindTall) * 0.75))
+      fail(`SDF: floor behind tall block not soft-shadowed: on=${sdfOnPx.behindTall} off=${sdfOffPx.behindTall}`);
+    if (!(Math.abs(total(sdfOnPx.floorCentre) - total(sdfOffPx.floorCentre))
+        <= total(sdfOffPx.floorCentre) * 0.15))
+      fail(`SDF: open floor centre changed: on=${sdfOnPx.floorCentre} off=${sdfOffPx.floorCentre}`);
+    if (!(total(sdfFlatPx.behindTall) > total(sdfOnPx.behindTall) * 1.2))
+      fail(`SDF flat negative control still dark: flat=${sdfFlatPx.behindTall} on=${sdfOnPx.behindTall}`);
+    const leak64 = sdfOnState.sdfLeak?.find((r) => r.resolution === 64);
+    if (!leak64 || typeof leak64.detected !== 'boolean')
+      fail(`SDF thin-geometry leak rows missing: ${JSON.stringify(sdfOnState.sdfLeak)}`);
+    if (typeof sdfOnState.sdfLeakRatio !== 'number'
+      || Math.abs(sdfOnState.sdfLeakRatio - 2 / 3) > 1e-9)
+      fail(`SDF leak ratio=${sdfOnState.sdfLeakRatio} (want 2/3: 32^3/64^3 leak, 128^3 hits)`);
+    if (!Number.isFinite(sdfOffState.frameMs) || !Number.isFinite(sdfOnState.frameMs))
+      fail(`SDF perf leg: frameMs off=${sdfOffState.frameMs} on=${sdfOnState.frameMs}`);
+    await page.evaluate(() => window.__candelaCornellSetSDF(false));
+    await page.click('#shadow-toggle');
+    await waitFrames(2);
+
     if (pageErrors.length) fail(`page errors: ${pageErrors.join('; ')}`);
   } finally {
     await browser.close();
