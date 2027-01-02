@@ -11087,6 +11087,102 @@ export async function simplifyMeshlet(positions, indices, options = {}) {
     return { indices: Array.from(out), error };
 }
 /**
+ * Simplify one triangle range with `MeshoptSimplifier.simplifyWithAttributes`
+ * (LockBorder on), costing UV span alongside position error — the
+ * attribute-aware sibling of `simplifyMeshlet`. `uvs` is a flat
+ * `[u0, v0, u1, v1, ...]` array, one pair per position. A positive
+ * `targetError` (default 0.25, matching the cluster-toggle default) is
+ * required for the UV cost to bite: at 0 the pass is unconstrained and
+ * returns the input unchanged. Returns the simplified index subset and
+ * the measured (position) error.
+ */
+export async function simplifyMeshletWithAttributes(positions, indices, uvs, options = {}) {
+    const targetRatio = options.targetRatio ?? 0.5;
+    if (!(targetRatio > 0 && targetRatio <= 1))
+        throw new RangeError(`targetRatio must be in (0, 1], got ${targetRatio}`);
+    const targetError = options.targetError ?? 0.25;
+    if (!(targetError >= 0))
+        throw new RangeError(`targetError must be >= 0, got ${targetError}`);
+    const uvWeight = options.uvWeight ?? 1;
+    if (!(uvWeight >= 0))
+        throw new RangeError(`uvWeight must be >= 0, got ${uvWeight}`);
+    if (indices.length % 3 !== 0)
+        throw new RangeError(`indices length ${indices.length} is not a multiple of 3`);
+    if (uvs.length % 2 !== 0)
+        throw new RangeError(`uvs length ${uvs.length} is not a multiple of 2`);
+    if (uvs.length < positions.length * 2)
+        throw new RangeError(`uvs length ${uvs.length} has fewer than 2 entries per position (${positions.length})`);
+    for (const uv of uvs)
+        if (!Number.isFinite(uv))
+            throw new RangeError("uvs must be finite");
+    for (const idx of indices) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= positions.length)
+            throw new RangeError(`index ${idx} out of range (0..${positions.length - 1})`);
+        const p = positions[idx];
+        if (p.length !== 3 || p.some((c) => !Number.isFinite(c)))
+            throw new RangeError(`position ${idx} is not a finite Vec3`);
+    }
+    if (indices.length === 0)
+        return { indices: [], error: 0 };
+    await MeshoptSimplifier.ready;
+    const flat = new Float32Array(positions.length * 3);
+    for (let i = 0; i < positions.length; i++) {
+        flat[i * 3] = positions[i][0];
+        flat[i * 3 + 1] = positions[i][1];
+        flat[i * 3 + 2] = positions[i][2];
+    }
+    const uvFlat = Float32Array.from(uvs);
+    const targetCount = Math.max(3, Math.floor((indices.length * targetRatio) / 3) * 3);
+    const [out, error] = MeshoptSimplifier.simplifyWithAttributes(Uint32Array.from(indices), flat, 3, uvFlat, 2, [uvWeight, uvWeight], null, targetCount, targetError, ["LockBorder", ...(options.flags ?? [])]);
+    return { indices: Array.from(out), error };
+}
+/**
+ * Largest per-triangle UV diameter over an index list: for each
+ * triangle, the greatest pairwise distance between its three UVs
+ * (flat `[u, v, ...]` array). A simplified triangle that connects
+ * vertices from different UV islands inflates this beyond every source
+ * triangle's span — the seam-crossing signature a position-only pass
+ * cannot see. Throws on a non-multiple-of-3 index list or an index
+ * with no UV pair.
+ */
+export function maxTriangleUvDiameter(indices, uvs) {
+    if (indices.length % 3 !== 0)
+        throw new RangeError(`indices length ${indices.length} is not a multiple of 3`);
+    let max = 0;
+    for (let t = 0; t < indices.length; t += 3) {
+        const vs = [indices[t], indices[t + 1], indices[t + 2]];
+        for (const v of vs)
+            if (!Number.isInteger(v) || v < 0 || v * 2 + 1 >= uvs.length)
+                throw new RangeError(`index ${v} has no UV pair`);
+        for (let a = 0; a < 3; a++) {
+            for (let b = a + 1; b < 3; b++) {
+                const d = Math.hypot(uvs[vs[a] * 2] - uvs[vs[b] * 2], uvs[vs[a] * 2 + 1] - uvs[vs[b] * 2 + 1]);
+                if (d > max)
+                    max = d;
+            }
+        }
+    }
+    return max;
+}
+/**
+ * UV-error gate (#433, issue #428): does a simplified index list keep
+ * every triangle's UV diameter within `tolerance` × the source's
+ * worst diameter? Position-only simplify fails this on a seam fixture
+ * (it connects vertices across the UV jump); the attribute-aware pass
+ * passes while still decimating. `tolerance` defaults to 1.05.
+ */
+export function uvDiameterGate(sourceIndices, simplifiedIndices, uvs, tolerance = 1.05) {
+    if (!(tolerance > 0))
+        throw new RangeError(`tolerance must be > 0, got ${tolerance}`);
+    const sourceMax = maxTriangleUvDiameter(sourceIndices, uvs);
+    const simplifiedMax = maxTriangleUvDiameter(simplifiedIndices, uvs);
+    return {
+        pass: simplifiedMax <= sourceMax * tolerance,
+        sourceMax,
+        simplifiedMax,
+    };
+}
+/**
  * Build the DAG, then replace each internal node's error with the
  * measured simplify error of its children's merged triangle ranges
  * (clamped up to the max child error for monotonicity) and store the
