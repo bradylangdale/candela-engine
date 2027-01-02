@@ -2961,11 +2961,16 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
   // alpha texel k = visibility moment k (0..5 axis-bin mean
   // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
   // alpha < 0 = no visibility data, weight 1.
-  let g = clamp((worldPos - u.giOrigin) / u.giSpacing,
+  // #425 anti-tiling (mirrors sampleGIProbeGrid): normal-biased
+  // sample point (0.25 x min spacing) + smoothstep fractions.
+  let n = normalize(nIn);
+  let samplePos = worldPos + n * 0.25
+    * min(u.giSpacing.x, min(u.giSpacing.y, u.giSpacing.z));
+  let g = clamp((samplePos - u.giOrigin) / u.giSpacing,
     vec3f(0.0), u.giDims - vec3f(1.0));
   let base = min(floor(g), u.giDims - vec3f(2.0));
-  let frac = g - base;
-  let n = normalize(nIn);
+  let f0 = g - base;
+  let frac = f0 * f0 * (vec3f(3.0) - 2.0 * f0);
   let basis = array<f32, 9>(0.28209479, 0.48860252*n.y, 0.48860252*n.z,
     0.48860252*n.x, 1.158825*(n.x*n.x - n.y*n.y), 2.31765*n.x*n.y,
     2.31765*n.z*n.x, 2.31765*n.y*n.z, 0.15769568*(3.0*n.z*n.z - 1.0));
@@ -2984,7 +2989,7 @@ fn giIrradiance(worldPos: vec3f, nIn: vec3f) -> vec3f {
             + i32(u.giDims.y) * (i32(base.z) + cz));
         let probePos = u.giOrigin
           + (base + vec3f(f32(cx), f32(cy), f32(cz))) * u.giSpacing;
-        let toPoint = worldPos - probePos;
+        let toPoint = samplePos - probePos;
         let dist = length(toPoint);
         let dir = toPoint / max(dist, 0.0001);
         let ad = abs(dir);
@@ -3516,11 +3521,16 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
   // Alpha texel k = visibility moment k (0..5 axis-bin mean
   // distance [-x,+x,-y,+y,-z,+z], 6..8 axis-pair variance),
   // alpha < 0 = no visibility data, weight 1.
-  vec3 g = clamp((worldPos - uGiOrigin) / uGiSpacing,
+  // #425 anti-tiling (mirrors sampleGIProbeGrid): normal-biased
+  // sample point (0.25 x min spacing) + smoothstep fractions.
+  vec3 n = normalize(nIn);
+  vec3 samplePos = worldPos + n * 0.25
+    * min(uGiSpacing.x, min(uGiSpacing.y, uGiSpacing.z));
+  vec3 g = clamp((samplePos - uGiOrigin) / uGiSpacing,
     vec3(0.0), uGiDims - vec3(1.0));
   vec3 base = min(floor(g), uGiDims - vec3(2.0));
-  vec3 frac = g - base;
-  vec3 n = normalize(nIn);
+  vec3 f0 = g - base;
+  vec3 frac = f0 * f0 * (vec3(3.0) - 2.0 * f0);
   float basis[9];
   basis[0] = 0.28209479; basis[1] = 0.48860252*n.y; basis[2] = 0.48860252*n.z;
   basis[3] = 0.48860252*n.x; basis[4] = 1.158825*(n.x*n.x - n.y*n.y);
@@ -3541,7 +3551,7 @@ vec3 giIrradiance(vec3 worldPos, vec3 nIn) {
             + int(uGiDims.y) * (int(base.z) + cz));
         vec3 probePos = uGiOrigin
           + (base + vec3(float(cx), float(cy), float(cz))) * uGiSpacing;
-        vec3 toPoint = worldPos - probePos;
+        vec3 toPoint = samplePos - probePos;
         float dist = length(toPoint);
         vec3 dir = toPoint / max(dist, 0.0001);
         vec3 ad = abs(dir);
@@ -4358,6 +4368,7 @@ export class WebGL2Renderer {
             "uKeyPos",
             "uKeyColor",
             "uTexel",
+            "uNormalBias",
             "uMetalness",
             "uUseFace",
             "uLightRadius",
@@ -7770,15 +7781,37 @@ export function bakeGIProbeGrid(input) {
  * interpolation, same visibility), so CPU checks predict GPU
  * pixels.
  */
-export function sampleGIProbeGrid(grid, position, normal) {
+export function sampleGIProbeGrid(grid, positionIn, normal) {
     const [dx, dy] = grid.dims;
+    // #425 anti-tiling, measured on the Cornell grid (floor+ceiling
+    // scanlines): plain trilinear is only C0, so derivative breaks
+    // at every cell boundary printed square tiles on flat surfaces,
+    // and receivers sitting 0.25 below the bottom probe row made
+    // the Chebyshev renormalization jump discontinuously (max
+    // adjacent-sample luminance step 1.30). Two changes, mirrored
+    // in both giIrradiance shaders: sample from a normal-biased
+    // point (0.25 x min spacing, DDGI practice; kills the jump,
+    // max step 0.04) and smoothstep the trilinear fractions (C1;
+    // boundary second-difference 0.00117 -> 0.00014). Colour bleed
+    // moves ~1%; cheb^2 kept for doorway-leak strength.
+    const nLen = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+    const bias = 0.25 *
+        Math.min(grid.spacing[0] ?? 1, grid.spacing[1] ?? 1, grid.spacing[2] ?? 1);
+    const position = [
+        (positionIn[0] ?? 0) + (normal[0] / nLen) * bias,
+        (positionIn[1] ?? 0) + (normal[1] / nLen) * bias,
+        (positionIn[2] ?? 0) + (normal[2] / nLen) * bias,
+    ];
     const g = [0, 1, 2].map((i) => {
         const dim = grid.dims[i] ?? 2;
         const raw = ((position[i] ?? 0) - (grid.origin[i] ?? 0)) / (grid.spacing[i] ?? 1);
         return Math.min(Math.max(raw, 0), dim - 1);
     });
     const base = g.map((v, i) => Math.min(Math.floor(v), (grid.dims[i] ?? 2) - 2));
-    const frac = g.map((v, i) => v - (base[i] ?? 0));
+    const frac = g.map((v, i) => {
+        const f = v - (base[i] ?? 0);
+        return f * f * (3 - 2 * f);
+    });
     const visibility = grid.visibility;
     const rawWeights = new Float64Array(8);
     const cornerWeights = new Float64Array(8);
@@ -11382,6 +11415,7 @@ export function buildPagedAssetFromGltf(jsonText, externalBuffers = {}, options 
  * proxies are invisible in the normal render.
  */
 
+
 const stone = [0.6, 0.57, 0.52];
 const wall = [0.72, 0.66, 0.55];
 const dark = [0.48, 0.45, 0.42];
@@ -11610,6 +11644,232 @@ export function proxyDebugGeometry(boxes) {
         indices: Uint32Array.from(indices),
         vertexCount: positions.length / 3,
         triangleCount: indices.length / 3,
+    };
+}
+/**
+ * #434 Sponza lighting rig, derived from measured asset bounds.
+ *
+ * The authored hall above (20x16x6 m) is not the staged building:
+ * the derivative's volumetric world bounds measure
+ * x[-16.25,20.00] y[-1.13,18.76] z[-9.40,10.40] (405 primitives,
+ * zero-thickness swatch strips excluded — see
+ * `measuredBoundsFromPrimitives`), and its interior hall measures
+ * about x[-11.5,11.5] y[0,15.7] z[-6.15,6.15] (1st-floor walls /
+ * stonewalls / 3rd-floor walls unions). The old demo rig therefore
+ * put the GI ceiling proxy at y=6 inside a 15.7 m hall, stopped
+ * probes at y=4.5, fit CSM to a 12 m half-extent around y=2, and
+ * ran Cornell-scale GTAO (0.6 m) — the "horrible top and bottom"
+ * hallway. `deriveSponzaRig` is the single definition that maps
+ * measured bounds to grid / proxies / sun / CSM / GTAO; the demo
+ * re-measures the staged asset at load and publishes the counters.
+ * `mode: "legacy"` reproduces the pre-#434 constants exactly, as
+ * the negative control (`?rig=legacy` in the demo).
+ */
+/** Measured exterior bounds of the staged derivative (see header). */
+export const SPONZA_MEASURED_BOUNDS = {
+    min: [-16.246, -1.131, -9.402],
+    max: [20.001, 18.757, 10.395],
+};
+/**
+ * Interior hall extent as fractions along each measured axis
+ * (interior [-11.5,0,-6.15]..[11.5,15.7,6.15] over the measured
+ * exterior above). Fractions, not metres, so the rig follows the
+ * asset if the derivative is ever re-staged at another scale.
+ */
+const INTERIOR_FRACTIONS = {
+    lo: [0.1309, 0.0569, 0.1643],
+    hi: [0.7654, 0.8463, 0.7856],
+};
+/**
+ * Unit direction toward the sun, from the asset's own SUN node
+ * (position [-21.70,43.41,-6.15], SUN.Target [6.48,1.02,-0.76]):
+ * normalize(position - target). The legacy key light at
+ * [-14,12,-14] pointed from a much lower, corner-on angle.
+ */
+const SUN_RAW = [-28.183, 42.392, -5.39];
+const SUN_LEN = Math.hypot(SUN_RAW[0], SUN_RAW[1], SUN_RAW[2]);
+const SPONZA_SUN_DIR = [
+    SUN_RAW[0] / SUN_LEN,
+    SUN_RAW[1] / SUN_LEN,
+    SUN_RAW[2] / SUN_LEN,
+];
+/**
+ * Sponza-scale GTAO radius (m): indirect/contact scale of a
+ * 23 m hall, vs the 0.6 m Cornell calibration (unchanged there).
+ */
+export const SPONZA_GTAO_RADIUS = 2.5;
+/**
+ * World bounds of a primitive set, excluding zero-thickness
+ * primitives (material-swatch strips and decals lie in a plane and
+ * do not define building extent; in the derivative the flat
+ * `master_material` strip at z~13.9 otherwise stretches the union
+ * 3 m past the building). Throws when nothing volumetric remains.
+ */
+export function measuredBoundsFromPrimitives(primBounds) {
+    const volumetric = primBounds.filter((b) => b.max[0] > b.min[0] && b.max[1] > b.min[1] && b.max[2] > b.min[2]);
+    if (volumetric.length === 0)
+        throw new RangeError("measuredBoundsFromPrimitives: no volumetric prims");
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (const b of volumetric) {
+        for (let i = 0; i < 3; i++) {
+            min[i] = Math.min(min[i], b.min[i]);
+            max[i] = Math.max(max[i], b.max[i]);
+        }
+    }
+    return { min, max };
+}
+function rigProxies(interior) {
+    const { min, max } = interior;
+    const size = [
+        max[0] - min[0],
+        max[1] - min[1],
+        max[2] - min[2],
+    ];
+    const cz = (min[2] + max[2]) / 2;
+    const wallT = Math.max(0.2, size[2] * 0.03);
+    // Roof slabs cover the side aisles; the central skylight stays
+    // open (measured roof inner edge z~±2.8 of ±6.15 half-depth) so
+    // sky/sun GI enters the atrium instead of a sealed ceiling.
+    const skylightHalf = size[2] * 0.227;
+    const boxes = [
+        box("floor", "floor", [min[0], min[1] - 0.2, min[2]], [max[0], min[1], max[2]], stone),
+        box("ceiling-north", "ceiling", [min[0], max[1], cz + skylightHalf], [max[0], max[1] + 0.2, max[2]], wall),
+        box("ceiling-south", "ceiling", [min[0], max[1], min[2]], [max[0], max[1] + 0.2, cz - skylightHalf], wall),
+        box("west-wall", "wall", [min[0] - wallT, min[1], min[2]], [min[0], max[1], max[2]], wall),
+        box("east-wall", "wall", [max[0], min[1], min[2]], [max[0] + wallT, max[1], max[2]], wall),
+        box("south-wall", "wall", [min[0], min[1], min[2] - wallT], [max[0], max[1], min[2]], wall),
+        box("north-wall", "wall", [min[0], min[1], max[2]], [max[0], max[1], max[2] + wallT], wall),
+    ];
+    // Two arcade rows at z=±half-depth/2 (measured column rows
+    // z~±3.1), five piers per row (measured centres x~-8.1..8.3),
+    // pier tops at the 2nd-floor arch band (~0.72 of hall height),
+    // arch lintel bands between piers at both floor levels
+    // (~0.28-0.33 and ~0.66-0.72 of height). Gaps stay open.
+    const pierTop = min[1] + size[1] * 0.72;
+    const pierW = size[0] / 23;
+    const pierCentres = [0.148, 0.33, 0.507, 0.683, 0.861].map((f) => min[0] + size[0] * f);
+    for (const [row, rowZ] of [
+        ["south", cz - size[2] / 4],
+        ["north", cz + size[2] / 4],
+    ]) {
+        pierCentres.forEach((px, i) => {
+            boxes.push(box(`pier-${row}-${i + 1}`, "pier", [px - pierW / 2, min[1], rowZ - pierW / 2], [px + pierW / 2, pierTop, rowZ + pierW / 2], stone));
+        });
+        for (let i = 0; i + 1 < pierCentres.length; i++) {
+            const a = pierCentres[i] + pierW / 2;
+            const b = pierCentres[i + 1] - pierW / 2;
+            for (const [band, lo, hi] of [
+                ["low", 0.28, 0.33],
+                ["high", 0.66, 0.72],
+            ]) {
+                boxes.push(box(`arch-${row}-${band}-${i + 1}`, "arch", [a, min[1] + size[1] * lo, rowZ - pierW / 2], [b, min[1] + size[1] * hi, rowZ + pierW / 2], stone));
+            }
+        }
+    }
+    return boxes;
+}
+/**
+ * Derive the Sponza rig from measured exterior bounds.
+ * `mode: "legacy"` ignores `measured` and returns the pre-#434
+ * hand-guessed constants verbatim (negative control).
+ */
+export function deriveSponzaRig(measured = SPONZA_MEASURED_BOUNDS, mode = "measured") {
+    if (mode === "legacy") {
+        const keyPosition = [-14, 12, -14];
+        const csmTarget = [0, 2, 0];
+        const d = [
+            keyPosition[0] - csmTarget[0],
+            keyPosition[1] - csmTarget[1],
+            keyPosition[2] - csmTarget[2],
+        ];
+        const len = Math.hypot(d[0], d[1], d[2]);
+        return {
+            mode,
+            measuredBounds: {
+                min: [...SPONZA_SCENE_BOUNDS.min],
+                max: [...SPONZA_SCENE_BOUNDS.max],
+            },
+            interiorBounds: {
+                min: [...SPONZA_SCENE_BOUNDS.min],
+                max: [...SPONZA_SCENE_BOUNDS.max],
+            },
+            grid: {
+                origin: [-10, 0, -8],
+                spacing: [1.5, 1.5, 1.5],
+                dims: [14, 4, 11],
+                probeCount: 14 * 4 * 11,
+            },
+            proxies: SPONZA_PROXIES,
+            sunDir: [d[0] / len, d[1] / len, d[2] / len],
+            keyPosition,
+            csmTarget,
+            csmHalfExtent: 12,
+            csmNear: 0.1,
+            csmFar: 30,
+            gtaoRadius: GTAO_RADIUS,
+            lightPosition: [0, 3.2, 0],
+        };
+    }
+    const size = [
+        measured.max[0] - measured.min[0],
+        measured.max[1] - measured.min[1],
+        measured.max[2] - measured.min[2],
+    ];
+    if (size.some((s) => !(s > 0)))
+        throw new RangeError(`deriveSponzaRig: degenerate measured bounds ${size}`);
+    const interiorBounds = {
+        min: [0, 1, 2].map((i) => measured.min[i] + size[i] * INTERIOR_FRACTIONS.lo[i]),
+        max: [0, 1, 2].map((i) => measured.min[i] + size[i] * INTERIOR_FRACTIONS.hi[i]),
+    };
+    const interiorSize = [
+        interiorBounds.max[0] - interiorBounds.min[0],
+        interiorBounds.max[1] - interiorBounds.min[1],
+        interiorBounds.max[2] - interiorBounds.min[2],
+    ];
+    const centre = [
+        (interiorBounds.min[0] + interiorBounds.max[0]) / 2,
+        (interiorBounds.min[1] + interiorBounds.max[1]) / 2,
+        (interiorBounds.min[2] + interiorBounds.max[2]) / 2,
+    ];
+    // Grid: ~10 probe rows over the hall height (legacy had 4 rows
+    // stopping at y=4.5), inset half a spacing from the walls so no
+    // probe sits inside a proxy.
+    const targetSpacing = interiorSize[1] / 10;
+    const dims = interiorSize.map((s) => Math.max(2, Math.floor(s / targetSpacing)));
+    const spacing = interiorSize.map((s, i) => s / dims[i]);
+    const origin = interiorBounds.min.map((v, i) => v + spacing[i] / 2);
+    // CSM: ortho half-extent = half the interior diagonal, so every
+    // hall corner is inside every cascade; key placed one diagonal
+    // out along the measured sun direction, far plane past the hall.
+    const diagonal = Math.hypot(interiorSize[0], interiorSize[1], interiorSize[2]);
+    const keyPosition = centre.map((v, i) => v + SPONZA_SUN_DIR[i] * diagonal);
+    return {
+        mode,
+        measuredBounds: {
+            min: [...measured.min],
+            max: [...measured.max],
+        },
+        interiorBounds,
+        grid: {
+            origin,
+            spacing,
+            dims,
+            probeCount: dims[0] * dims[1] * dims[2],
+        },
+        proxies: rigProxies(interiorBounds),
+        sunDir: [...SPONZA_SUN_DIR],
+        keyPosition,
+        csmTarget: centre,
+        csmHalfExtent: diagonal / 2,
+        csmNear: 0.1,
+        csmFar: diagonal * 2,
+        gtaoRadius: SPONZA_GTAO_RADIUS,
+        lightPosition: [
+            centre[0],
+            interiorBounds.min[1] + interiorSize[1] * 0.2,
+            centre[2],
+        ],
     };
 }
 
